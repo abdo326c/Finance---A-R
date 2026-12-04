@@ -7,6 +7,7 @@ import { useLookups } from '../context/useLookups';
 import { useToast } from '../context/useToast';
 import { isEditorOrAdmin } from '../utils/auth';
 import { getApiErrorMessage } from '../utils/apiError';
+import PageHeader from '../components/PageHeader';
 
 interface StudentSearchItem {
   id: number;
@@ -173,206 +174,227 @@ export default function StudentExplorer() {
   };
 
   return (
-    <div className="page-container explorer-page animate-fade-in">
-      <div className="page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <div>
-          <h1><Search size={28} style={{ marginRight: '10px' }} /> Student Data Explorer</h1>
-          <p>Comprehensive CRM view for individual student profiles, financials, and master data.</p>
-        </div>
-        <button className="btn-secondary" onClick={async () => {
-          try {
-            const res = await api.get('/api/explorer/export', { responseType: 'blob' });
-            const url = window.URL.createObjectURL(new Blob([res.data]));
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = 'All_Students_Master_Data.xlsx';
-            a.click();
-          } catch (e: unknown) {
-            toast.error(getApiErrorMessage(e, 'Failed to export students.'));
-          }
-        }}><Download size={18}/> Export All Students</button>
-      </div>
+    <div className="page-container">
+      <PageHeader
+        title="Student Data Explorer"
+        subtitle="Comprehensive CRM view for individual student profiles, financials, and master data."
+        actions={
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={async () => {
+              try {
+                const res = await api.get('/api/explorer/export', { responseType: 'blob' });
+                const url = window.URL.createObjectURL(new Blob([res.data]));
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'All_Students_Master_Data.xlsx';
+                a.click();
+              } catch (e: unknown) {
+                toast.error(getApiErrorMessage(e, 'Failed to export students.'));
+              }
+            }}
+          >
+            <Download size={16} /> Export All Students
+          </button>
+        }
+      />
 
-      <div className="glass-panel" style={{ padding: '24px', marginBottom: '24px', position: 'relative', zIndex: 50 }}>
-        <div className="form-group" style={{ marginBottom: 0 }}>
-          <label>Search Student ID, Name, or Email</label>
-          <form onSubmit={handleSearchSubmit} style={{ display: 'flex', gap: '10px' }}>
-          <div style={{ flex: 1, position: 'relative', display: 'flex', alignItems: 'center' }}>
-            <input 
-              type="text" 
-              placeholder="e.g. 211001234, 'Ahmed', or email@nu.edu.eg" 
+      <div className="card exp-search-card">
+        <form onSubmit={handleSearchSubmit} className="filter-bar">
+          <div className="form-group">
+            <label htmlFor="exp-search-input">Search Student ID, Name, or Email</label>
+            <input
+              id="exp-search-input"
+              type="text"
+              placeholder="e.g. 211001234, 'Ahmed', or email@nu.edu.eg"
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
-              style={{ width: '100%', padding: '12px 15px', borderRadius: '8px', border: '1px solid var(--border-color)', fontSize: '15px' }}
             />
           </div>
           <button type="submit" className="btn-primary" disabled={isSearching}>
-            {isSearching ? <div className="spinner-small" style={{ borderColor: 'white', borderRightColor: 'transparent', width: '16px', height: '16px' }}></div> : "Search"}
+            {isSearching ? <span className="spinner-small" /> : <><Search size={15} /> Search</>}
           </button>
         </form>
-        </div>
-        
+
         {searchResults.length > 0 && (
-          <div style={{ position: 'absolute', top: '100%', left: '24px', right: '24px', background: 'var(--surface-color)', border: '1px solid var(--border-color)', borderRadius: '8px', zIndex: 10, maxHeight: '300px', overflowY: 'auto', boxShadow: '0 10px 25px rgba(0,0,0,0.1)' }}>
+          <div className="exp-dropdown">
             {searchResults.map(s => (
-              <div 
-                key={s.id} 
+              <button
+                key={s.id}
+                type="button"
+                className="exp-dropdown-item"
                 onClick={() => loadProfile(s.id)}
-                style={{ padding: '12px 20px', borderBottom: '1px solid var(--border-color)', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', transition: 'var(--transition)' }}
-                onMouseOver={e => (e.currentTarget.style.background = 'var(--surface-hover)')}
-                onMouseOut={e => (e.currentTarget.style.background = 'transparent')}
               >
-                <div style={{ fontWeight: 'bold', color: 'var(--text-primary)' }}>{s.id} - {s.name}</div>
-                <div style={{ color: 'var(--text-secondary)' }}>{s.email}</div>
-              </div>
+                <strong>{s.id} — {s.name}</strong>
+                <span className="text-muted">{s.email}</span>
+              </button>
             ))}
           </div>
         )}
       </div>
 
       {profile && (
-        <div className="animate-fade-in">
-          {/* Premium Header */}
-          <div className="premium-header">
-            <div className="avatar-wrapper">
-              <div className="premium-avatar">{getInitials(profile.student.name)}</div>
-              <div className="student-identity">
-                <div style={{ display: 'flex', alignItems: 'center', gap: '15px' }}>
-                    <h2 style={{ margin: 0 }}>{profile.student.name}</h2>
-                    {profile.financial_status === 'Financial Hold' && (
-                        <div style={{ background: '#dc3545', color: 'white', padding: '4px 12px', borderRadius: '50px', fontSize: '12px', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '6px', letterSpacing: '0.5px' }}>
-                            <AlertTriangle size={14} /> FINANCIAL HOLD
-                        </div>
-                    )}
+        <div className="stack-lg animate-fade-in">
+          <div className="exp-profile-banner">
+            <div className="exp-avatar-wrap">
+              <div className="exp-avatar">{getInitials(profile.student.name)}</div>
+              <div className="exp-identity">
+                <div className="row-gap">
+                  <h2>{profile.student.name}</h2>
+                  {profile.financial_status === 'Financial Hold' && (
+                    <span className="badge badge-danger">
+                      <AlertTriangle size={12} /> FINANCIAL HOLD
+                    </span>
+                  )}
                 </div>
-                <p>🆔 Student ID: <b>{profile.student.id}</b> &nbsp;|&nbsp; admit: {profile.student.admit_year}</p>
+                <p>Student ID: <b>{profile.student.id}</b> &middot; Admit Year: {profile.student.admit_year || '—'}</p>
               </div>
             </div>
-            
-            <div className="balance-wrapper">
-              <div className="status-pill" style={{ ...(STATUS_COLORS[profile.status] ? Object.fromEntries(STATUS_COLORS[profile.status].split(';').filter(Boolean).map(s => s.split(':').map(v => v.trim()))) : { backgroundColor: '#e2e3e5', color: '#383d41' }) }}>
-                ● {profile.status}
-              </div>
-            </div>
+
+            <span
+              className="badge"
+              style={{
+                padding: '6px 14px',
+                fontSize: '0.78rem',
+                ...(STATUS_COLORS[profile.status]
+                  ? Object.fromEntries(STATUS_COLORS[profile.status].split(';').filter(Boolean).map(s => s.split(':').map(v => v.trim())))
+                  : { backgroundColor: '#e2e3e5', color: '#383d41' })
+              }}
+            >
+              {profile.status}
+            </span>
           </div>
-          
+
           {profile.financial_status === 'Financial Hold' && (
-            <div style={{ padding: '15px 20px', background: '#fff3cd', borderLeft: '5px solid #ffc107', borderRadius: '8px', marginBottom: '24px', display: 'flex', alignItems: 'center', gap: '15px', boxShadow: '0 4px 15px rgba(255, 193, 7, 0.15)' }}>
-              <AlertTriangle size={28} color="#856404" />
-              <div>
-                <strong style={{ color: '#856404', fontSize: '16px', display: 'block', marginBottom: '4px' }}>Financial Hold Active</strong>
-                <div style={{ color: '#856404', fontSize: '14px', opacity: 0.9 }}>This student is strictly prohibited from registering for new semesters.</div>
+            <div className="alert alert-warning" style={{ marginBottom: 0 }}>
+              <div className="alert-body">
+                <AlertTriangle size={18} />
+                <div>
+                  <strong>Financial Hold Active</strong>
+                  <div>This student is strictly prohibited from registering for new semesters.</div>
+                </div>
               </div>
             </div>
           )}
 
-          {/* Quick Actions */}
-          <div style={{ display: 'flex', gap: '12px', marginBottom: '24px', flexWrap: 'wrap' }}>
-            <button className="btn-secondary" style={{ flex: 1, minWidth: '170px', justifyContent: 'center' }} onClick={() => navigate(`/statement?sid=${profile.student.id}`)}>
-              <FileText size={18}/> Statement of Account
+          <div className="row-gap">
+            <button type="button" className="btn-secondary" onClick={() => navigate(`/statement?sid=${profile.student.id}`)}>
+              <FileText size={15} /> Statement of Account
             </button>
-            <button className="btn-secondary" style={{ flex: 1, minWidth: '170px', justifyContent: 'center' }} onClick={() => navigate(`/scholarships?sid=${profile.student.id}`)}>
-              <Medal size={18}/> Scholarships
+            <button type="button" className="btn-secondary" onClick={() => navigate(`/scholarships?sid=${profile.student.id}`)}>
+              <Medal size={15} /> Scholarships
             </button>
             {canEdit && (
-              <button className="btn-secondary" style={{ flex: 1, minWidth: '170px', justifyContent: 'center' }} onClick={() => navigate(`/operations?sid=${profile.student.id}`)}>
-                <Calculator size={18}/> Post Transaction
+              <button type="button" className="btn-secondary" onClick={() => navigate(`/operations?sid=${profile.student.id}`)}>
+                <Calculator size={15} /> Post Transaction
               </button>
             )}
-            <button className="btn-secondary" style={{ flex: 1, minWidth: '170px', justifyContent: 'center' }} onClick={() => {
-              const csv = `Student ID,Name,College,Program,Email,Mobile\n${profile.student.id},"${profile.student.name}","${profile.student.college}","${profile.student.program}","${profile.student.email}","${profile.student.mobile}"`;
-              const url = window.URL.createObjectURL(new Blob([csv]));
-              const a = document.createElement('a'); a.href = url; a.download = `Student_${profile.student.id}_Profile.csv`; a.click();
-            }}>
-              <Download size={18}/> Export Profile CSV
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => {
+                const csv = `Student ID,Name,College,Program,Email,Mobile\n${profile.student.id},"${profile.student.name}","${profile.student.college}","${profile.student.program}","${profile.student.email}","${profile.student.mobile}"`;
+                const url = window.URL.createObjectURL(new Blob([csv]));
+                const a = document.createElement('a'); a.href = url; a.download = `Student_${profile.student.id}_Profile.csv`; a.click();
+              }}
+            >
+              <Download size={15} /> Export Profile CSV
             </button>
           </div>
 
-          {/* Tabs */}
-          <div className="admin-tabs">
-            <button className={`admin-tab ${activeTab === 'profile' ? 'active' : ''}`} onClick={() => setActiveTab('profile')}><User size={18} /> Profile Details</button>
-            <button className={`admin-tab ${activeTab === 'history' ? 'active' : ''}`} onClick={() => setActiveTab('history')}><FileText size={18} /> Academic History</button>
-            <button className={`admin-tab ${activeTab === 'fin_history' ? 'active' : ''}`} onClick={() => setActiveTab('fin_history')}><AlertTriangle size={18} /> Financial Status</button>
-            <button className={`admin-tab ${activeTab === 'scholarships' ? 'active' : ''}`} onClick={() => setActiveTab('scholarships')}><Medal size={18} /> Scholarships</button>
+          <div className="tabs" style={{ marginBottom: 0, alignSelf: 'flex-start' }}>
+            <button type="button" className={`tab-btn ${activeTab === 'profile' ? 'active' : ''}`} onClick={() => setActiveTab('profile')}><User size={15} /> Profile Details</button>
+            <button type="button" className={`tab-btn ${activeTab === 'history' ? 'active' : ''}`} onClick={() => setActiveTab('history')}><FileText size={15} /> Academic History</button>
+            <button type="button" className={`tab-btn ${activeTab === 'fin_history' ? 'active' : ''}`} onClick={() => setActiveTab('fin_history')}><AlertTriangle size={15} /> Financial Status</button>
+            <button type="button" className={`tab-btn ${activeTab === 'scholarships' ? 'active' : ''}`} onClick={() => setActiveTab('scholarships')}><Medal size={15} /> Scholarships</button>
           </div>
 
-
-
           {activeTab === 'profile' && (
-            <div className="animate-fade-in">
-              <div className="info-card-grid">
-                <div className="info-card">
-                  <span className="info-card-label"><GraduationCap size={14}/> College</span>
-                  <span className="info-card-value">{profile.student.college || '—'}</span>
+            <div className="stack-md animate-fade-in">
+              <div className="kpi-grid kpi-grid-3" style={{ marginBottom: 0 }}>
+                <div className="kpi-card">
+                  <span className="kpi-label"><GraduationCap size={13} style={{ verticalAlign: '-2px', marginRight: 5 }} />College</span>
+                  <div className="kpi-value" style={{ fontSize: '1.15rem' }}>{profile.student.college || '—'}</div>
                 </div>
-                <div className="info-card">
-                  <span className="info-card-label"><FileText size={14}/> Program</span>
-                  <span className="info-card-value">{profile.student.program || '—'}</span>
+                <div className="kpi-card">
+                  <span className="kpi-label"><FileText size={13} style={{ verticalAlign: '-2px', marginRight: 5 }} />Program</span>
+                  <div className="kpi-value" style={{ fontSize: '1.15rem' }}>{profile.student.program || '—'}</div>
                 </div>
-                <div className="info-card">
-                  <span className="info-card-label"><DollarSign size={14}/> Price / Credit Hour</span>
-                  <span className="info-card-value">{profile.student.price_per_hr ? `${profile.student.price_per_hr.toLocaleString()} EGP` : '—'}</span>
+                <div className="kpi-card">
+                  <span className="kpi-label"><DollarSign size={13} style={{ verticalAlign: '-2px', marginRight: 5 }} />Price / Credit Hour</span>
+                  <div className="kpi-value" style={{ fontSize: '1.15rem' }}>{profile.student.price_per_hr ? `${profile.student.price_per_hr.toLocaleString()} EGP` : '—'}</div>
                 </div>
               </div>
 
-              <div className="details-grid">
-                <div className="detail-box">
-                  <h4><Mail size={18}/> Contact Details</h4>
-                  <div className="detail-row"><b>Email</b> <span>{profile.student.email || '—'}</span></div>
-                  <div className="detail-row"><b>Mobile</b> <span>{profile.student.mobile || '—'}</span></div>
-                  <div className="detail-row"><b>Admit Year</b> <span>{profile.student.admit_year || '—'}</span></div>
+              <div className="form-grid cols-2">
+                <div className="card">
+                  <div className="card-header">
+                    <h3 className="card-title"><Mail size={16} /> Contact Details</h3>
+                  </div>
+                  <div className="exp-detail-row"><strong>Email</strong> <span>{profile.student.email || '—'}</span></div>
+                  <div className="exp-detail-row"><strong>Mobile</strong> <span>{profile.student.mobile || '—'}</span></div>
+                  <div className="exp-detail-row"><strong>Admit Year</strong> <span>{profile.student.admit_year || '—'}</span></div>
                 </div>
-                
-                <div className="detail-box">
-                  <h4><User size={18}/> Identification</h4>
-                  <div className="detail-row"><b>National ID</b> <span>{profile.student.national_id || '—'}</span></div>
-                  <div className="detail-row"><b>Nationality</b> <span>{profile.student.nationality || '—'}</span></div>
-                  <div className="detail-row"><b>Birth Date</b> <span>{profile.student.birth_date || '—'}</span></div>
+
+                <div className="card">
+                  <div className="card-header">
+                    <h3 className="card-title"><User size={16} /> Identification</h3>
+                  </div>
+                  <div className="exp-detail-row"><strong>National ID</strong> <span>{profile.student.national_id || '—'}</span></div>
+                  <div className="exp-detail-row"><strong>Nationality</strong> <span>{profile.student.nationality || '—'}</span></div>
+                  <div className="exp-detail-row"><strong>Birth Date</strong> <span>{profile.student.birth_date || '—'}</span></div>
                 </div>
-              </div>
-              
-              <div style={{ display: 'flex', gap: '20px', marginBottom: '20px' }}>
-                <div className="glass-panel" style={{ flex: 1, padding: '20px', background: profile.student.is_sponsored ? 'rgba(59, 130, 246, 0.1)' : 'rgba(255,255,255,0.02)' }}>
-                  <h4 style={{ margin: '0 0 10px 0', display: 'flex', alignItems: 'center', gap: '8px' }}><HeartHandshake size={18}/> Sponsorship</h4>
+
+                <div className="card">
+                  <div className="card-header">
+                    <h3 className="card-title"><HeartHandshake size={16} /> Sponsorship</h3>
+                  </div>
                   {profile.student.is_sponsored ? (
                     <div><b>Sponsored Student</b> (By: {profile.student.sponsor_name})</div>
                   ) : (
-                    <div>None</div>
+                    <div className="text-muted">None</div>
                   )}
                 </div>
-                <div className="glass-panel" style={{ flex: 1, padding: '20px', background: profile.student.sibling_id ? 'rgba(168, 85, 247, 0.1)' : 'rgba(255,255,255,0.02)' }}>
-                  <h4 style={{ margin: '0 0 10px 0', display: 'flex', alignItems: 'center', gap: '8px' }}><Users size={18}/> Sibling</h4>
+
+                <div className="card">
+                  <div className="card-header">
+                    <h3 className="card-title"><Users size={16} /> Sibling</h3>
+                  </div>
                   {profile.student.sibling_id ? (
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div className="row-between">
                       <b>Sibling ID: {profile.student.sibling_id}</b>
-                      <button className="btn-secondary" style={{ padding: '4px 10px', fontSize: '12px' }} onClick={() => profile.student.sibling_id && loadProfile(Number(profile.student.sibling_id))}>Jump to Sibling</button>
+                      <button type="button" className="btn-secondary btn-sm" onClick={() => profile.student.sibling_id && loadProfile(Number(profile.student.sibling_id))}>Jump to Sibling</button>
                     </div>
                   ) : (
-                    <div>None</div>
+                    <div className="text-muted">None</div>
                   )}
                 </div>
               </div>
-              
+
               {profile.student.general_notes && (
-                <div style={{ padding: '15px', background: 'rgba(245, 158, 11, 0.1)', border: '1px solid rgba(245, 158, 11, 0.3)', borderRadius: '8px', marginBottom: '24px' }}>
-                  <b style={{ color: '#f59e0b', display: 'flex', alignItems: 'center', gap: '5px' }}><FileText size={16}/> General Notes:</b>
-                  <p style={{ margin: '5px 0 0 0' }}>{profile.student.general_notes}</p>
+                <div className="alert alert-warning" style={{ marginBottom: 0 }}>
+                  <div className="alert-body">
+                    <FileText size={16} />
+                    <div>
+                      <strong>General Notes</strong>
+                      <div>{profile.student.general_notes}</div>
+                    </div>
+                  </div>
                 </div>
               )}
 
-
-              {/* Edit Master Data */}
               {canEdit && (
-                <div style={{ marginBottom: '40px' }}>
-                  <button className={`btn-${editMode ? 'primary' : 'secondary'}`} onClick={() => setEditMode(!editMode)}>
+                <div>
+                  <button type="button" className={editMode ? 'btn-primary' : 'btn-secondary'} onClick={() => setEditMode(!editMode)}>
                     {editMode ? 'Cancel Editing' : <><Unlock size={15} /> Unlock Edit Mode</>}
                   </button>
-                  
+
                   {editMode && (
-                    <div className="master-data-form animate-fade-in">
-                      <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: '8px', color: '#ffb300' }}><Edit3 size={20}/> Edit Master Data</h3>
-                      
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '15px', marginBottom: '15px' }}>
+                    <div className="exp-edit-panel stack-md animate-fade-in">
+                      <h3 className="card-title"><Edit3 size={17} /> Edit Master Data</h3>
+
+                      <div className="form-grid cols-3">
                         <div className="form-group">
                           <label>Full Name</label>
                           <input type="text" value={editData.name || ''} onChange={e => setEditData({...editData, name: e.target.value})} />
@@ -388,9 +410,6 @@ export default function StudentExplorer() {
                           <label>Price/Hr (EGP)</label>
                           <input type="number" value={editData.price_per_hr || ''} onChange={e => setEditData({...editData, price_per_hr: parseFloat(e.target.value)})} />
                         </div>
-                      </div>
-                      
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '15px', marginBottom: '15px' }}>
                         <div className="form-group">
                           <label>Email</label>
                           <input type="email" value={editData.email || ''} onChange={e => setEditData({...editData, email: e.target.value})} />
@@ -403,31 +422,32 @@ export default function StudentExplorer() {
                           <label>Program</label>
                           <input type="text" value={editData.program || ''} onChange={e => setEditData({...editData, program: e.target.value})} />
                         </div>
-                      </div>
-
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr 1fr', gap: '15px', marginBottom: '15px', alignItems: 'center' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                          <input type="checkbox" id="is_sponsored" checked={editData.is_sponsored || false} onChange={e => setEditData({...editData, is_sponsored: e.target.checked})} />
-                          <label htmlFor="is_sponsored" style={{ margin: 0, cursor: 'pointer' }}>Is Sponsored?</label>
+                        <div className="form-group" style={{ justifyContent: 'flex-end' }}>
+                          <label className="checkbox-label">
+                            <input type="checkbox" id="is_sponsored" checked={editData.is_sponsored || false} onChange={e => setEditData({...editData, is_sponsored: e.target.checked})} />
+                            Is Sponsored?
+                          </label>
                         </div>
-                        <div className="form-group" style={{ marginBottom: 0 }}>
+                        <div className="form-group">
                           <label>Sponsor Name</label>
                           <input type="text" disabled={!editData.is_sponsored} value={editData.sponsor_name || ''} onChange={e => setEditData({...editData, sponsor_name: e.target.value})} />
                         </div>
-                        <div className="form-group" style={{ marginBottom: 0 }}>
+                        <div className="form-group">
                           <label>Sibling ID</label>
                           <input type="text" value={editData.sibling_id || ''} onChange={e => setEditData({...editData, sibling_id: e.target.value})} />
                         </div>
                       </div>
-                      
+
                       <div className="form-group">
                         <label>General Notes (Internal use)</label>
-                        <textarea value={editData.general_notes || ''} onChange={e => setEditData({...editData, general_notes: e.target.value})} rows={3} style={{ width: '100%', background: 'var(--bg-color)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '10px', fontFamily: 'inherit' }} />
+                        <textarea value={editData.general_notes || ''} onChange={e => setEditData({...editData, general_notes: e.target.value})} rows={3} />
                       </div>
-                      
-                      <button className="btn-primary" onClick={handleSaveMasterData} style={{ width: '100%', justifyContent: 'center' }}>
-                        <Save size={18}/> Save Master Data Changes
-                      </button>
+
+                      <div className="form-actions" style={{ marginTop: 0 }}>
+                        <button type="button" className="btn-primary" onClick={handleSaveMasterData}>
+                          <Save size={16} /> Save Master Data Changes
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -436,46 +456,50 @@ export default function StudentExplorer() {
           )}
 
           {activeTab === 'history' && (
-            <div className="glass-panel animate-fade-in" style={{ padding: '24px', marginBottom: '24px' }}>
-              <h3 style={{ marginTop: 0 }}>Academic Status History</h3>
+            <div className="card stack-md animate-fade-in">
+              <div className="card-header" style={{ marginBottom: 0 }}>
+                <h3 className="card-title">Academic Status History</h3>
+              </div>
               {profile.status_history.length > 0 ? (
-                <table className="data-table">
-                  <thead><tr><th>Term</th><th>Year</th><th>Status</th></tr></thead>
-                  <tbody>
-                    {profile.status_history.map((s, idx) => (
-                      <tr key={idx}>
-                        <td>{s.term}</td>
-                        <td>{s.year}</td>
-                        <td><span className="status-pill" style={{ padding: '4px 10px', fontSize: '11px', ...(STATUS_COLORS[s.status] ? Object.fromEntries(STATUS_COLORS[s.status].split(';').filter(Boolean).map(st => st.split(':').map(v => v.trim()))) : {}) }}>{s.status}</span></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <div className="table-wrapper">
+                  <table className="data-table">
+                    <thead><tr><th>Term</th><th>Year</th><th>Status</th></tr></thead>
+                    <tbody>
+                      {profile.status_history.map((s, idx) => (
+                        <tr key={idx}>
+                          <td>{s.term}</td>
+                          <td>{s.year}</td>
+                          <td><span className="badge" style={{ ...(STATUS_COLORS[s.status] ? Object.fromEntries(STATUS_COLORS[s.status].split(';').filter(Boolean).map(st => st.split(':').map(v => v.trim()))) : {}) }}>{s.status}</span></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               ) : (
-                <p style={{ color: 'gray' }}>No status history yet.</p>
+                <p className="text-muted">No status history yet.</p>
               )}
-              
+
               {canEdit && (
-                <div style={{ marginTop: '20px', padding: '15px', border: '1px solid var(--border-color)', borderRadius: '8px' }}>
-                  <h4 style={{ margin: '0 0 15px 0' }}>Update / Add Status</h4>
-                  <div style={{ display: 'flex', gap: '15px', alignItems: 'flex-end', flexWrap: 'wrap' }}>
-                    <div className="form-group" style={{ marginBottom: 0, flex: 1 }}>
+                <div className="exp-inline-form stack-md">
+                  <h4 className="card-title">Update / Add Status</h4>
+                  <div className="filter-bar">
+                    <div className="form-group">
                       <label>Term</label>
                       <select value={newStatus.term} onChange={e => setNewStatus({...newStatus, term: e.target.value})}>
                         {validTerms.map(t => <option key={t} value={t}>{t}</option>)}
                       </select>
                     </div>
-                    <div className="form-group" style={{ marginBottom: 0, flex: 1 }}>
+                    <div className="form-group">
                       <label>Year</label>
                       <input type="number" value={newStatus.year} onChange={e => setNewStatus({...newStatus, year: parseInt(e.target.value)})} />
                     </div>
-                    <div className="form-group" style={{ marginBottom: 0, flex: 1 }}>
+                    <div className="form-group">
                       <label>Status</label>
                       <select value={newStatus.status} onChange={e => setNewStatus({...newStatus, status: e.target.value})}>
                         {validStatuses.map(s => <option key={s} value={s}>{s}</option>)}
                       </select>
                     </div>
-                    <button className="btn-primary" onClick={handleUpdateStatus}>Update</button>
+                    <button type="button" className="btn-primary" onClick={handleUpdateStatus}>Update</button>
                   </div>
                 </div>
               )}
@@ -483,48 +507,51 @@ export default function StudentExplorer() {
           )}
 
           {activeTab === 'fin_history' && (
-            <div className="glass-panel animate-fade-in" style={{ padding: '24px', marginBottom: '24px' }}>
-              <h3 style={{ marginTop: 0 }}>Financial Status History</h3>
+            <div className="card stack-md animate-fade-in">
+              <div className="card-header" style={{ marginBottom: 0 }}>
+                <h3 className="card-title">Financial Status History</h3>
+              </div>
               {profile.financial_history && profile.financial_history.length > 0 ? (
-                <table className="data-table">
-                  <thead><tr><th>Term</th><th>Year</th><th>Status</th><th>Comment</th><th>Date</th><th>User</th></tr></thead>
-                  <tbody>
-                    {profile.financial_history.map((h, idx) => (
-                      <tr key={idx}>
-                        <td>{h.term}</td>
-                        <td>{h.year}</td>
-                        <td>
-                          <span className="badge" style={{ 
-                            background: h.status === 'Good Standing' ? 'var(--success-transparent)' : (h.status === 'Financial Hold' ? 'var(--danger-transparent)' : 'var(--primary-transparent)'), 
-                            color: h.status === 'Good Standing' ? 'var(--success-color)' : (h.status === 'Financial Hold' ? 'var(--danger-color)' : 'var(--primary-color)') 
-                          }}>{h.status}</span>
-                        </td>
-                        <td>{h.comment}</td>
-                        <td>{new Date(h.created_at).toLocaleString()}</td>
-                        <td>{h.created_by}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <div className="table-wrapper">
+                  <table className="data-table">
+                    <thead><tr><th>Term</th><th>Year</th><th>Status</th><th>Comment</th><th>Date</th><th>User</th></tr></thead>
+                    <tbody>
+                      {profile.financial_history.map((h, idx) => (
+                        <tr key={idx}>
+                          <td>{h.term}</td>
+                          <td>{h.year}</td>
+                          <td>
+                            <span className={`badge ${h.status === 'Good Standing' || h.status === 'Cleared' ? 'badge-success' : h.status === 'Financial Hold' ? 'badge-danger' : 'badge-info'}`}>
+                              {h.status}
+                            </span>
+                          </td>
+                          <td>{h.comment}</td>
+                          <td>{new Date(h.created_at).toLocaleString()}</td>
+                          <td>{h.created_by}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               ) : (
-                <p style={{ color: 'var(--text-secondary)' }}>No financial status history found. Student is implicitly in Good Standing.</p>
+                <p className="text-muted">No financial status history found. Student is implicitly in Good Standing.</p>
               )}
-              
+
               {canEdit && (
-                <div style={{ marginTop: '20px', padding: '15px', border: '1px solid var(--border-color)', borderRadius: '8px' }}>
-                  <h4 style={{ margin: '0 0 15px 0' }}>Update Financial Status</h4>
-                  <div style={{ display: 'flex', gap: '15px', alignItems: 'flex-end', flexWrap: 'wrap' }}>
-                    <div className="form-group" style={{ marginBottom: 0, minWidth: '100px' }}>
+                <div className="exp-inline-form stack-md">
+                  <h4 className="card-title">Update Financial Status</h4>
+                  <div className="filter-bar">
+                    <div className="form-group">
                       <label>Term</label>
                       <select value={newFinStatus.term} onChange={e => setNewFinStatus({...newFinStatus, term: e.target.value})}>
                         {validTerms.map(t => <option key={t} value={t}>{t}</option>)}
                       </select>
                     </div>
-                    <div className="form-group" style={{ marginBottom: 0, width: '80px' }}>
+                    <div className="form-group" style={{ maxWidth: '110px' }}>
                       <label>Year</label>
                       <input type="number" value={newFinStatus.year} onChange={e => setNewFinStatus({...newFinStatus, year: parseInt(e.target.value)})} />
                     </div>
-                    <div className="form-group" style={{ marginBottom: 0, minWidth: '150px' }}>
+                    <div className="form-group">
                       <label>Status</label>
                       <select value={newFinStatus.status} onChange={e => setNewFinStatus({...newFinStatus, status: e.target.value})}>
                         <option value="Good Standing">Good Standing</option>
@@ -532,22 +559,28 @@ export default function StudentExplorer() {
                         <option value="Cleared">Cleared</option>
                       </select>
                     </div>
-                    <div className="form-group" style={{ marginBottom: 0, flex: 1, minWidth: '200px' }}>
+                    <div className="form-group" style={{ flex: '2 1 240px' }}>
                       <label>Comment (Required)</label>
                       <input type="text" placeholder="Reason for hold or clearance..." value={newFinStatus.comment} onChange={e => setNewFinStatus({...newFinStatus, comment: e.target.value})} />
                     </div>
-                    <button className="btn-primary" onClick={async () => {
-                      if (!newFinStatus.comment.trim()) {
-                        toast.warning("Comment is required to update financial status.");
-                        return;
-                      }
-                      try {
-                        await api.post(`/api/explorer/financial_status/${profile.student.id}`, newFinStatus);
-                        toast.success("Financial status updated");
-                        void loadProfile(profile.student.id);
-                        setNewFinStatus({...newFinStatus, comment: ''});
-                      } catch (e: unknown) { toast.error(getApiErrorMessage(e, "Failed to update financial status")); }
-                    }}>Update</button>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      onClick={async () => {
+                        if (!newFinStatus.comment.trim()) {
+                          toast.warning("Comment is required to update financial status.");
+                          return;
+                        }
+                        try {
+                          await api.post(`/api/explorer/financial_status/${profile.student.id}`, newFinStatus);
+                          toast.success("Financial status updated");
+                          void loadProfile(profile.student.id);
+                          setNewFinStatus({...newFinStatus, comment: ''});
+                        } catch (e: unknown) { toast.error(getApiErrorMessage(e, "Failed to update financial status")); }
+                      }}
+                    >
+                      Update
+                    </button>
                   </div>
                 </div>
               )}
@@ -555,29 +588,32 @@ export default function StudentExplorer() {
           )}
 
           {activeTab === 'scholarships' && (
-            <div className="animate-fade-in glass-panel" style={{ padding: '24px' }}>
-              <h3 style={{ marginTop: 0 }}>Scholarships (All Terms)</h3>
+            <div className="card stack-md animate-fade-in">
+              <div className="card-header" style={{ marginBottom: 0 }}>
+                <h3 className="card-title">Scholarships (All Terms)</h3>
+              </div>
               {profile.scholarships.length > 0 ? (
-                <table className="data-table">
-                  <thead><tr><th>Term</th><th>Year</th><th>Scholarship</th><th>Percentage</th><th>Status</th></tr></thead>
-                  <tbody>
-                    {profile.scholarships.map((s, idx) => (
-                      <tr key={idx}>
-                        <td>{s.term}</td>
-                        <td>{s.year}</td>
-                        <td>{s.name}</td>
-                        <td>{s.percentage.toFixed(1)}%</td>
-                        <td><span className={`badge ${s.is_active ? 'badge-active' : 'badge-inactive'}`}>{s.is_active ? 'Active' : 'Inactive'}</span></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <div className="table-wrapper">
+                  <table className="data-table">
+                    <thead><tr><th>Term</th><th>Year</th><th>Scholarship</th><th className="num-col">Percentage</th><th>Status</th></tr></thead>
+                    <tbody>
+                      {profile.scholarships.map((s, idx) => (
+                        <tr key={idx}>
+                          <td>{s.term}</td>
+                          <td>{s.year}</td>
+                          <td>{s.name}</td>
+                          <td className="num-col">{s.percentage.toFixed(1)}%</td>
+                          <td><span className={`badge ${s.is_active ? 'badge-active' : 'badge-inactive'}`}>{s.is_active ? 'Active' : 'Inactive'}</span></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               ) : (
-                <p style={{ color: 'gray' }}>No scholarships found for this student.</p>
+                <p className="text-muted">No scholarships found for this student.</p>
               )}
             </div>
           )}
-
         </div>
       )}
     </div>

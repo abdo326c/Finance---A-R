@@ -10,6 +10,7 @@ import { isEditorOrAdmin } from '../utils/auth';
 import { downloadRowsAsExcel } from '../utils/exportExcel';
 import { getApiErrorMessage } from '../utils/apiError';
 import StudentAutocomplete from '../components/StudentAutocomplete';
+import PageHeader from '../components/PageHeader';
 
 interface Scholarship {
   id: number;
@@ -59,23 +60,23 @@ export default function Scholarships() {
 
   return (
     <div className="page-container">
-      <header className="page-header">
-        <h1 className="page-title"><GraduationCap size={28} /> Student Scholarships Management</h1>
-        <p className="page-subtitle">Assign scholarships, manage student coverage limits, and synchronize past discounts.</p>
-      </header>
+      <PageHeader
+        title="Scholarships Management"
+        subtitle="Assign scholarships, manage student coverage limits, and synchronize past discounts."
+      />
 
-      <div className="tabs-container">
-        <button className={`tab-btn ${activeTab === 'manage' ? 'active' : ''}`} onClick={() => setActiveTab('manage')}>Search & Manage</button>
+      <div className="tabs">
+        <button type="button" className={`tab-btn ${activeTab === 'manage' ? 'active' : ''}`} onClick={() => setActiveTab('manage')}>Search &amp; Manage</button>
         {canEdit && (
           <>
-            <button className={`tab-btn ${activeTab === 'assign' ? 'active' : ''}`} onClick={() => setActiveTab('assign')}>Assign Scholarship</button>
-            <button className={`tab-btn ${activeTab === 'bulk' ? 'active' : ''}`} onClick={() => setActiveTab('bulk')}>Bulk Upload</button>
+            <button type="button" className={`tab-btn ${activeTab === 'assign' ? 'active' : ''}`} onClick={() => setActiveTab('assign')}>Assign Scholarship</button>
+            <button type="button" className={`tab-btn ${activeTab === 'bulk' ? 'active' : ''}`} onClick={() => setActiveTab('bulk')}>Bulk Upload</button>
           </>
         )}
-        <button className={`tab-btn ${activeTab === 'tools' ? 'active' : ''}`} onClick={() => setActiveTab('tools')}>Tools & Reports</button>
+        <button type="button" className={`tab-btn ${activeTab === 'tools' ? 'active' : ''}`} onClick={() => setActiveTab('tools')}>Tools &amp; Reports</button>
       </div>
 
-      <div className="tab-content glass-panel">
+      <div className="card">
         {activeTab === 'manage' && <ManageTab lookups={lookups} canEdit={canEdit} initialSid={initialSid} showFlash={showFlash} />}
         {activeTab === 'assign' && canEdit && <AssignTab lookups={lookups} initialSid={initialSid} showFlash={showFlash} />}
         {activeTab === 'bulk' && canEdit && <BulkUploadTab lookups={lookups} showFlash={showFlash} />}
@@ -173,9 +174,10 @@ function ManageTab({ lookups, canEdit = false, initialSid = '', showFlash }: Tab
   const totalActivePct = scholarships.filter(s => s.is_active).reduce((sum, s) => sum + s.percentage, 0);
 
   return (
-    <div className="manage-tab">
-      <form className="search-bar" onSubmit={handleSearchSubmit}>
-        <div className="form-group flex-1">
+    <div className="stack-lg">
+      <form className="filter-bar" onSubmit={handleSearchSubmit}>
+        <div className="form-group">
+          <label>Student (ID or Name)</label>
           <StudentAutocomplete
             value={studentId}
             onChange={setStudentId}
@@ -183,45 +185,61 @@ function ManageTab({ lookups, canEdit = false, initialSid = '', showFlash }: Tab
             required
           />
         </div>
-        <div className="form-group flex-1">
+        <div className="form-group">
+          <label>Term</label>
           <select value={term} onChange={e => setTerm(e.target.value)} required>
             {lookups?.terms?.map((t: string) => <option key={t} value={t}>{t}</option>)}
           </select>
         </div>
-        <div className="form-group flex-1">
+        <div className="form-group" style={{ maxWidth: '140px' }}>
+          <label>Year</label>
           <input type="number" placeholder="Year" value={year} onChange={e => setYear(Number(e.target.value))} required />
         </div>
-        <button id="search-btn" type="submit" className="btn-primary"><Search size={18} /> Load</button>
+        <button id="search-btn" type="submit" className="btn-primary">
+          <Search size={16} /> Load
+        </button>
       </form>
 
-      {loading && <div className="spinner-large mt-4"></div>}
+      {loading && (
+        <div className="empty-state">
+          <div className="spinner-large" />
+          <p>Loading student scholarships...</p>
+        </div>
+      )}
 
       {!loading && searched && (
-        <div className="sch-results animate-fade-in mt-4">
+        <div className="stack-md animate-fade-in">
           {scholarships.length === 0 ? (
-            <div className="empty-state-small">No scholarships found for this term.</div>
+            <div className="empty-state">
+              <div className="empty-state-icon"><GraduationCap size={20} /></div>
+              <h3>No Scholarships Found</h3>
+              <p>No scholarships found for this student in {term} {year}.</p>
+            </div>
           ) : (
             <>
-              {/* Gauge */}
-              <div className="gauge-container mb-4">
-                <h4 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><GraduationCap size={18} /> Scholarship Stacking Gauge</h4>
-                <div className="progress-bg">
-                  <div 
-                    className={`progress-fill ${totalActivePct > 100 ? 'bg-danger' : 'bg-success'}`} 
+              <div className="card">
+                <h4 className="card-title"><GraduationCap size={17} /> Scholarship Stacking Gauge</h4>
+                <div className="sch-progress-bg">
+                  <div
+                    className={`sch-progress-fill ${totalActivePct > 100 ? 'is-over' : 'is-ok'}`}
                     style={{ width: `${Math.min(totalActivePct, 100)}%` }}
-                  ></div>
+                  />
                 </div>
                 {totalActivePct <= 100 ? (
-                  <p className="gauge-text">Combined active scholarships cover <strong>{totalActivePct}%</strong> of tuition. Student pays {100 - totalActivePct}%.</p>
-                ) : (
-                  <p className="gauge-text text-danger" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <AlertTriangle size={16} /> <strong>Capping Alert:</strong> Combined active scholarships ({totalActivePct}%) exceed the 100% cap. Excess will be capped at 100% during invoice runs.
+                  <p className="text-muted" style={{ margin: 0, fontSize: '0.875rem' }}>
+                    Combined active scholarships cover <strong>{totalActivePct}%</strong> of tuition. Student pays {100 - totalActivePct}%.
                   </p>
+                ) : (
+                  <div className="alert alert-danger" style={{ margin: '8px 0 0' }}>
+                    <div className="alert-body">
+                      <AlertTriangle size={16} />
+                      <span><strong>Capping Alert:</strong> Combined active scholarships ({totalActivePct}%) exceed the 100% cap. Excess will be capped at 100% during invoice runs.</span>
+                    </div>
+                  </div>
                 )}
               </div>
 
-              {/* List */}
-              <div className="sch-list">
+              <div className="stack-md">
                 {scholarships.map(sch => (
                   <div key={sch.id} className="sch-item">
                     <div className="sch-item-header">
@@ -229,36 +247,38 @@ function ManageTab({ lookups, canEdit = false, initialSid = '', showFlash }: Tab
                         <span className="sch-name">{sch.scholarship_name}</span>
                         <span className="sch-pct">{sch.percentage}%</span>
                       </div>
-                      <span className={`status-badge ${sch.is_active ? 'active' : 'inactive'}`}>
+                      <span className={`badge ${sch.is_active ? 'badge-active' : 'badge-inactive'}`}>
                         {sch.is_active ? 'Active' : 'Inactive'}
                       </span>
                     </div>
                     <div className="sch-item-body">
                       {editingId === sch.id ? (
-                        <div className="edit-note-form">
+                        <div className="sch-edit-note">
                           <input type="text" value={editNote} onChange={e => setEditNote(e.target.value)} placeholder="Internal Note (Hidden from PDF)" />
-                          <button className="btn-icon text-success" onClick={() => handleSaveNote(sch)}><Save size={18} /></button>
-                          <button className="btn-icon" onClick={() => setEditingId(null)}><XCircle size={18} /></button>
+                          <button type="button" className="btn-icon text-success" onClick={() => handleSaveNote(sch)} title="Save"><Save size={16} /></button>
+                          <button type="button" className="btn-icon" onClick={() => setEditingId(null)} title="Cancel"><XCircle size={16} /></button>
                         </div>
                       ) : (
-                        <div className="note-display">
+                        <div className="sch-note-row">
                           {sch.internal_note ? (
-                            <span className="note-text"><Info size={14} /> Note: {sch.internal_note}</span>
+                            <span className="row-gap text-muted" style={{ fontSize: '0.85rem' }}><Info size={14} /> Note: {sch.internal_note}</span>
                           ) : (
-                            <span className="note-empty">No internal note</span>
+                            <span className="text-muted" style={{ fontSize: '0.85rem', fontStyle: 'italic' }}>No internal note</span>
                           )}
                           {canEdit && (
-                            <button className="btn-link" onClick={() => { setEditingId(sch.id); setEditNote(sch.internal_note || ''); }}>Edit Note</button>
+                            <button type="button" className="btn-ghost btn-sm" onClick={() => { setEditingId(sch.id); setEditNote(sch.internal_note || ''); }}>
+                              Edit Note
+                            </button>
                           )}
                         </div>
                       )}
-                      
+
                       {canEdit && (
-                        <div className="sch-item-actions">
+                        <div className="row-gap">
                           {sch.is_active ? (
-                            <button className="btn-secondary text-danger" onClick={() => handleToggleActive(sch, false)}>Deactivate</button>
+                            <button type="button" className="btn-danger btn-sm" onClick={() => handleToggleActive(sch, false)}>Deactivate</button>
                           ) : (
-                            <button className="btn-primary" onClick={() => handleToggleActive(sch, true)}>Activate</button>
+                            <button type="button" className="btn-primary btn-sm" onClick={() => handleToggleActive(sch, true)}>Activate</button>
                           )}
                         </div>
                       )}
@@ -317,9 +337,9 @@ function AssignTab({ lookups, initialSid = '', showFlash }: TabProps) {
   };
 
   return (
-    <div className="assign-tab">
-      <form className="assign-form" onSubmit={handleAssign}>
-        <div className="form-row">
+    <div className="sch-assign-wrap">
+      <form className="stack-md" onSubmit={handleAssign}>
+        <div className="form-grid cols-3">
           <div className="form-group">
             <label>Student (ID or Name)</label>
             <StudentAutocomplete value={studentId} onChange={setStudentId} placeholder="Search ID or name..." required />
@@ -335,8 +355,8 @@ function AssignTab({ lookups, initialSid = '', showFlash }: TabProps) {
             <input type="number" required value={year} onChange={e => setYear(Number(e.target.value))} />
           </div>
         </div>
-        
-        <div className="form-row">
+
+        <div className="form-grid cols-2">
           <div className="form-group">
             <label>Scholarship Type</label>
             <select required value={schType} onChange={e => setSchType(e.target.value)}>
@@ -351,22 +371,22 @@ function AssignTab({ lookups, initialSid = '', showFlash }: TabProps) {
         </div>
 
         {schType === 'SCH: Sibiling %' && (
-          <div className="form-group mb-4">
-            <label className="text-warning" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <AlertTriangle size={15} /> Sibling ID (Required)
-            </label>
+          <div className="form-group">
+            <label className="text-warning"><AlertTriangle size={13} style={{ verticalAlign: '-2px', marginRight: 4 }} />Sibling ID (Required)</label>
             <input type="number" required placeholder="e.g. 25100999" value={siblingId} onChange={e => setSiblingId(e.target.value)} />
           </div>
         )}
 
-        <div className="form-group mb-4">
+        <div className="form-group">
           <label>Internal Note (Hidden from PDF)</label>
           <input type="text" placeholder="e.g. Approved by Dean on May 2026" value={note} onChange={e => setNote(e.target.value)} />
         </div>
 
-        <button type="submit" className="btn-primary w-100" disabled={submitting}>
-          {submitting ? <div className="spinner-small"></div> : <Plus size={18} />} Assign Scholarship
-        </button>
+        <div className="form-actions">
+          <button type="submit" className="btn-primary" disabled={submitting}>
+            {submitting ? <span className="spinner-small" /> : <Plus size={16} />} Assign Scholarship
+          </button>
+        </div>
       </form>
     </div>
   );
@@ -426,41 +446,41 @@ function ToolsTab({ lookups, canEdit = false, showFlash }: TabProps) {
   };
 
   return (
-    <div className="tools-tab">
-      <div className="tools-grid">
-        <div className="tool-card">
-          <div className="tool-header">
-            <h3><RefreshCw size={20} /> Sync & Recalculate</h3>
+    <div className="sch-tools-grid">
+      <div className="card stack-md">
+        <div className="card-header" style={{ marginBottom: 0 }}>
+          <h3 className="card-title"><RefreshCw size={17} /> Sync &amp; Recalculate</h3>
+        </div>
+        <p className="text-muted" style={{ margin: 0, fontSize: '0.875rem' }}>
+          Scan a specific term and apply any missing retroactive discounts for currently active scholarships.
+        </p>
+        <div className="form-grid cols-2">
+          <div className="form-group">
+            <label>Term</label>
+            <select value={term} onChange={e => setTerm(e.target.value)}>
+              {lookups?.terms?.map((t: string) => <option key={t} value={t}>{t}</option>)}
+            </select>
           </div>
-          <div className="tool-body">
-            <p>Scan a specific term and apply any missing retroactive discounts for currently active scholarships.</p>
-            <div className="form-row mt-3">
-              <div className="form-group flex-1">
-                <select value={term} onChange={e => setTerm(e.target.value)}>
-                  {lookups?.terms?.map((t: string) => <option key={t} value={t}>{t}</option>)}
-                </select>
-              </div>
-              <div className="form-group flex-1">
-                <input type="number" value={year} onChange={e => setYear(Number(e.target.value))} />
-              </div>
-            </div>
-            <button className="btn-primary w-100 mt-3" onClick={handleSync} disabled={syncing || !canEdit}>
-              {syncing ? <div className="spinner-small"></div> : (canEdit ? 'Run Sync' : 'Read-Only Access')}
-            </button>
+          <div className="form-group">
+            <label>Year</label>
+            <input type="number" value={year} onChange={e => setYear(Number(e.target.value))} />
           </div>
         </div>
+        <button type="button" className="btn-primary btn-block" onClick={handleSync} disabled={syncing || !canEdit}>
+          {syncing ? <span className="spinner-small" /> : (canEdit ? 'Run Sync' : 'Read-Only Access')}
+        </button>
+      </div>
 
-        <div className="tool-card">
-          <div className="tool-header">
-            <h3><Download size={20} /> Scholarships Report</h3>
-          </div>
-          <div className="tool-body">
-            <p>Generate a comprehensive CSV report comparing configured scholarship percentages against actual billed tuition and discounts.</p>
-            <button className="btn-secondary w-100 mt-4" onClick={handleReport} disabled={downloading}>
-              {downloading ? <div className="spinner-small"></div> : 'Generate Report'}
-            </button>
-          </div>
+      <div className="card stack-md">
+        <div className="card-header" style={{ marginBottom: 0 }}>
+          <h3 className="card-title"><Download size={17} /> Scholarships Report</h3>
         </div>
+        <p className="text-muted" style={{ margin: 0, fontSize: '0.875rem' }}>
+          Generate a comprehensive CSV report comparing configured scholarship percentages against actual billed tuition and discounts.
+        </p>
+        <button type="button" className="btn-secondary btn-block" onClick={handleReport} disabled={downloading}>
+          {downloading ? <span className="spinner-small" /> : 'Generate Report'}
+        </button>
       </div>
     </div>
   );
@@ -532,98 +552,99 @@ function BulkUploadTab({ lookups, showFlash }: TabProps) {
   };
 
   return (
-    <div className="tools-tab">
-      <div className="tools-grid">
-        <div className="tool-card">
-          <div className="tool-header">
-            <h3><Upload size={20} /> Bulk Scholarships Import</h3>
-          </div>
-          <div className="tool-body bulk-upload-area">
-            <p>Upload an Excel file to assign bulk scholarships. Make sure to use the exact scholarship names listed below.</p>
-            <button className="download-template-btn" onClick={handleDownloadTemplate}>
-              <Download size={18} /> Download Template
-            </button>
-            <form onSubmit={handleUpload}>
-              <label className={`upload-btn-styled ${file ? 'file-selected' : ''} w-100 mb-3`}>
-                <input type="file" accept=".xlsx" onChange={(e) => setFile(e.target.files?.[0] || null)} className="hidden-file-input" />
-                <Upload size={24} />
-                <span>{file ? file.name : "Choose an Excel file (.xlsx)"}</span>
-              </label>
-              <button type="submit" className="process-upload-btn" disabled={uploading || !file}>
-                {uploading ? <div className="spinner-small"></div> : 'Process Bulk Upload'}
-              </button>
-            </form>
-          </div>
-          {result && (
-            <div className="tool-body bulk-results-section animate-fade-in" style={{marginTop: '15px', borderTop: '1px solid var(--border-color)', paddingTop: '15px'}}>
-              <h4 style={{marginBottom: '10px'}}>Batch Results (ID: {result.batch_id})</h4>
-              <div style={{display: 'flex', gap: '15px', marginBottom: '15px'}}>
-                <div style={{flex: 1, background: 'rgba(39, 174, 96, 0.1)', color: '#27ae60', padding: '10px', borderRadius: '8px', textAlign: 'center'}}>
-                  <div style={{fontSize: '24px', fontWeight: 'bold'}}>{result.success_count}</div>
-                  <div style={{fontSize: '12px', textTransform: 'uppercase'}}>Successful</div>
-                </div>
-                <div style={{flex: 1, background: 'rgba(231, 76, 60, 0.1)', color: '#e74c3c', padding: '10px', borderRadius: '8px', textAlign: 'center'}}>
-                  <div style={{fontSize: '24px', fontWeight: 'bold'}}>{result.failed_count}</div>
-                  <div style={{fontSize: '12px', textTransform: 'uppercase'}}>Failed</div>
-                </div>
-              </div>
-
-              {result.failed_count > 0 && result.failed_rows && (
-                <div className="failed-rows-container">
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', gap: '10px', flexWrap: 'wrap' }}>
-                    <h5 style={{color: '#e74c3c', margin: 0}}><AlertTriangle size={14} style={{verticalAlign: 'middle'}}/> Failed Rows Details</h5>
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      onClick={() => downloadRowsAsExcel(result.failed_rows || [], `Failed_Scholarships_${result.batch_id}.xlsx`)}
-                    >
-                      <Download size={15} /> Download Failed Rows (.xlsx)
-                    </button>
-                  </div>
-                  <div className="table-responsive" style={{maxHeight: '300px', overflowY: 'auto'}}>
-                    <table className="data-table" style={{fontSize: '13px'}}>
-                      <thead>
-                        <tr>
-                          <th>Row Data (JSON)</th>
-                          <th>Error Reason</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {result.failed_rows.map((r, idx) => {
-                          const { "Error Reason": err, ...rowData } = r;
-                          return (
-                            <tr key={idx}>
-                              <td style={{fontFamily: 'monospace', maxWidth: '300px', overflowX: 'auto', whiteSpace: 'nowrap'}}>{JSON.stringify(rowData)}</td>
-                              <td style={{color: '#e74c3c', fontWeight: '500'}}>{String(err ?? '')}</td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
+    <div className="sch-tools-grid">
+      <div className="card stack-md">
+        <div className="card-header" style={{ marginBottom: 0 }}>
+          <h3 className="card-title"><Upload size={17} /> Bulk Scholarships Import</h3>
         </div>
+        <p className="text-muted" style={{ margin: 0, fontSize: '0.875rem' }}>
+          Upload an Excel file to assign bulk scholarships using the exact scholarship names listed on the right.
+        </p>
+        <button type="button" className="btn-secondary btn-block" onClick={handleDownloadTemplate}>
+          <Download size={16} /> Download Template
+        </button>
 
-        <div className="tool-card" style={{ gridRow: 'span 2' }}>
-          <div className="tool-header">
-            <h3><Info size={20} /> Valid Scholarship Names</h3>
-          </div>
-          <div className="tool-body">
-            <p style={{marginBottom: '10px'}}>Click any name below to copy it exactly as it must appear in your Excel file.</p>
-            <div style={{maxHeight: '300px', overflowY: 'auto', background: 'var(--bg-card)', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-color)'}}>
-              {lookups?.scholarships ? Object.keys(lookups.scholarships).map(name => (
-                <div key={name} style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px', borderBottom: '1px solid var(--border-color)'}}>
-                  <span style={{fontWeight: '500', fontSize: '13px'}}>{name}</span>
-                  <button onClick={() => copyToClipboard(name)} className="btn-icon" title="Copy to clipboard">
-                    <Copy size={16} />
+        <form onSubmit={handleUpload} className="stack-md">
+          <label className={`dropzone ${file ? 'has-file' : ''}`}>
+            <input type="file" accept=".xlsx" onChange={(e) => setFile(e.target.files?.[0] || null)} className="dropzone-input" />
+            <Upload size={22} />
+            <span className="dropzone-title">{file ? file.name : 'Choose an Excel file (.xlsx)'}</span>
+            <span className="dropzone-sub">Click or drag spreadsheet here</span>
+          </label>
+          <button type="submit" className="btn-primary btn-block" disabled={uploading || !file}>
+            {uploading ? <span className="spinner-small" /> : 'Process Bulk Upload'}
+          </button>
+        </form>
+
+        {result && (
+          <div className="stack-md animate-fade-in" style={{ borderTop: '1px solid var(--border-color)', paddingTop: '16px' }}>
+            <h4 className="card-title">Batch Results (ID: {result.batch_id})</h4>
+            <div className="kpi-grid kpi-grid-2" style={{ marginBottom: 0 }}>
+              <div className="kpi-card">
+                <span className="kpi-label">Successful</span>
+                <div className="kpi-value text-success">{result.success_count}</div>
+              </div>
+              <div className="kpi-card">
+                <span className="kpi-label">Failed</span>
+                <div className={`kpi-value ${result.failed_count > 0 ? 'text-danger' : ''}`}>{result.failed_count}</div>
+              </div>
+            </div>
+
+            {result.failed_count > 0 && result.failed_rows && (
+              <div className="stack-sm">
+                <div className="row-between">
+                  <h5 className="text-danger row-gap" style={{ margin: 0 }}><AlertTriangle size={14} /> Failed Rows Details</h5>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    onClick={() => downloadRowsAsExcel(result.failed_rows || [], `Failed_Scholarships_${result.batch_id}.xlsx`)}
+                  >
+                    <Download size={14} /> Download Failed Rows (.xlsx)
                   </button>
                 </div>
-              )) : <p>No scholarships found.</p>}
-            </div>
+                <div className="table-wrapper" style={{ maxHeight: '280px', overflowY: 'auto' }}>
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Row Data (JSON)</th>
+                        <th>Error Reason</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {result.failed_rows.map((r, idx) => {
+                        const { "Error Reason": err, ...rowData } = r;
+                        return (
+                          <tr key={idx}>
+                            <td className="mono" style={{ maxWidth: '300px', overflowX: 'auto', whiteSpace: 'nowrap', fontSize: '0.78rem' }}>{JSON.stringify(rowData)}</td>
+                            <td className="text-danger" style={{ fontWeight: 500 }}>{String(err ?? '')}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
           </div>
+        )}
+      </div>
+
+      <div className="card stack-md">
+        <div className="card-header" style={{ marginBottom: 0 }}>
+          <h3 className="card-title"><Info size={17} /> Valid Scholarship Names</h3>
+        </div>
+        <p className="text-muted" style={{ margin: 0, fontSize: '0.875rem' }}>
+          Click any name below to copy it exactly as it must appear in your Excel file.
+        </p>
+        <div className="sch-names-list">
+          {lookups?.scholarships ? Object.keys(lookups.scholarships).map(name => (
+            <div key={name} className="sch-name-row">
+              <span style={{ fontWeight: 500 }}>{name}</span>
+              <button type="button" onClick={() => copyToClipboard(name)} className="btn-icon" title="Copy to clipboard">
+                <Copy size={15} />
+              </button>
+            </div>
+          )) : <p className="text-muted" style={{ padding: '12px' }}>No scholarships found.</p>}
         </div>
       </div>
     </div>

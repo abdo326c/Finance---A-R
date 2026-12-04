@@ -1,174 +1,81 @@
-.policies-container {
+.pol-layout {
+  display: grid;
+  grid-template-columns: 340px 1fr;
+  gap: 20px;
+  align-items: start;
+}
+
+.pol-sidebar {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 80px); /* Fill available space minus some padding */
+  gap: 16px;
 }
 
-.policies-layout {
-  display: flex;
-  gap: 24px;
-  flex: 1;
-  min-height: 0;
-}
-
-.policies-sidebar {
-  width: 350px;
-  display: flex;
-  flex-direction: column;
-  overflow-y: auto;
-  padding-right: 8px;
-}
-
-.policies-main {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.policies-card {
-  display: flex;
-  flex-direction: column;
-  padding: 0; /* Override glass-panel default to allow seamless headers */
-}
-
-.card-header {
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--border-color);
-  background: var(--surface-hover);
-  border-radius: var(--glass-radius) var(--glass-radius) 0 0;
-}
-
-.card-header h3 {
-  margin: 0;
-  font-size: 1.1rem;
-  color: var(--primary-color);
-}
-
-.card-body {
-  padding: 20px;
-  display: flex;
-  flex-direction: column;
-}
-
-.doc-list {
+.pol-doc-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-.doc-item {
+.pol-doc-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px;
-  background: var(--surface-color);
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--surface-subtle);
   border: 1px solid var(--border-color);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   transition: var(--transition);
 }
 
-.doc-item:hover, .doc-item.active {
-  background: var(--primary-transparent);
+.pol-doc-item:hover,
+.pol-doc-item.active {
+  background: var(--primary-light);
   border-color: var(--primary-color);
 }
 
-.doc-info {
+.pol-doc-info {
   flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
-.doc-info h4 {
+.pol-doc-info h4 {
   margin: 0;
-  font-size: 0.95rem;
-  color: var(--text-primary);
-}
-
-.doc-info span {
-  font-size: 0.8rem;
-  color: var(--text-secondary);
-}
-
-.doc-actions {
-  display: flex;
-  gap: 4px;
-}
-
-.file-input {
-  background: transparent !important;
-  border: 1px dashed var(--border-color) !important;
-  padding: 8px !important;
-  cursor: pointer;
-}
-
-.file-input::file-selector-button {
-  background: var(--primary-color);
-  color: white;
-  border: none;
-  padding: 6px 12px;
-  border-radius: 4px;
-  margin-right: 12px;
-  cursor: pointer;
+  font-size: 0.875rem;
   font-weight: 600;
-  transition: var(--transition);
-}
-
-.file-input::file-selector-button:hover {
-  background: var(--primary-hover);
-}
-
-.empty-viewer {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  color: var(--text-secondary);
-  padding: 40px;
-}
-
-.pdf-viewer-wrapper {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-}
-
-.pdf-header {
-  padding: 16px 24px;
-  border-bottom: 1px solid var(--border-color);
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  background: var(--surface-hover);
-  border-radius: var(--glass-radius) var(--glass-radius) 0 0;
-}
-
-.pdf-header h3 {
-  margin: 0;
   color: var(--text-primary);
 }
 
-.pdf-content {
-  flex: 1;
+.pol-doc-info span {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.pol-viewer-card {
+  min-height: calc(100vh - 200px);
   display: flex;
-  min-height: 0;
+  flex-direction: column;
 }
 
-.pdf-iframe {
+.pol-iframe {
   width: 100%;
-  height: 100%;
+  flex: 1;
+  min-height: 620px;
   border: none;
-  background: #ffffff; /* Explicit white for PDF rendering */
-  border-radius: 0 0 var(--glass-radius) var(--glass-radius);
+  background: #ffffff;
 }
 
-.empty-state-small {
-  text-align: center;
-  padding: 24px;
-  color: var(--text-secondary);
+@media (max-width: 980px) {
+  .pol-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .pol-viewer-card {
+    min-height: 500px;
+  }
 }

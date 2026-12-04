@@ -32,6 +32,7 @@ import { useLookups } from '../context/useLookups';
 import { useToast } from '../context/useToast';
 import { getApiErrorMessage } from '../utils/apiError';
 import { isEditorOrAdmin } from '../utils/auth';
+import PageHeader from '../components/PageHeader';
 
 interface DashboardData {
   metrics: {
@@ -118,63 +119,62 @@ export default function Dashboard() {
 
   return (
     <div className="page-container">
-      <div className="page-header">
-        <div>
-          <h1>Financial Overview</h1>
-          <p>University accounts receivable, scholarship impact, and tuition collections across cohorts.</p>
-        </div>
+      <PageHeader
+        title="Executive Overview"
+        subtitle="University accounts receivable, scholarship impact, and tuition collections across cohorts."
+        actions={
+          canWrite ? (
+            <>
+              <Link to="/operations" className="btn-primary">
+                <Calculator size={15} />
+                Post Transaction
+              </Link>
+              <Link to="/registration" className="btn-secondary">
+                <UserPlus size={15} />
+                Registration
+              </Link>
+              <Link to="/bulk" className="btn-secondary">
+                <FileSpreadsheet size={15} />
+                Bulk Upload
+              </Link>
+            </>
+          ) : undefined
+        }
+      />
 
-        {canWrite && (
-          <div className="dash-quick-actions">
-            <Link to="/operations" className="btn-primary">
-              <Calculator size={15} />
-              Post Transaction
-            </Link>
-            <Link to="/registration" className="btn-secondary">
-              <UserPlus size={15} />
-              Registration
-            </Link>
-            <Link to="/bulk" className="btn-secondary">
-              <FileSpreadsheet size={15} />
-              Bulk Upload
-            </Link>
+      <div className="card dash-filters-bar">
+        <div className="filter-bar">
+          <div className="form-group">
+            <label htmlFor="dash-term">Term</label>
+            <select id="dash-term" value={term} onChange={(e) => setTerm(e.target.value)}>
+              <option value="All Terms">All Terms</option>
+              {lookups.terms.map((t: string) => (
+                <option key={t} value={t}>{t}</option>
+              ))}
+            </select>
           </div>
-        )}
-      </div>
 
-      <div className="dash-filters-bar standard-card">
-        <div className="dash-filter-group">
-          <label className="form-label" htmlFor="dash-term">Term</label>
-          <select id="dash-term" value={term} onChange={(e) => setTerm(e.target.value)}>
-            <option value="All Terms">All Terms</option>
-            {lookups.terms.map((t: string) => (
-              <option key={t} value={t}>{t}</option>
-            ))}
-          </select>
-        </div>
+          <div className="form-group">
+            <label htmlFor="dash-year">Academic Year</label>
+            <select id="dash-year" value={year} onChange={(e) => setYear(e.target.value)}>
+              <option value="All Years">All Years</option>
+              {lookups.years.map((y: number) => (
+                <option key={y} value={y}>{y}</option>
+              ))}
+            </select>
+          </div>
 
-        <div className="dash-filter-group">
-          <label className="form-label" htmlFor="dash-year">Academic Year</label>
-          <select id="dash-year" value={year} onChange={(e) => setYear(e.target.value)}>
-            <option value="All Years">All Years</option>
-            {lookups.years.map((y: number) => (
-              <option key={y} value={y}>{y}</option>
-            ))}
-          </select>
-        </div>
+          <div className="form-group">
+            <label htmlFor="dash-college">College</label>
+            <select id="dash-college" value={college} onChange={(e) => setCollege(e.target.value)}>
+              <option value="All Colleges">All Colleges</option>
+              {lookups.colleges.map((c: string) => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
+          </div>
 
-        <div className="dash-filter-group">
-          <label className="form-label" htmlFor="dash-college">College</label>
-          <select id="dash-college" value={college} onChange={(e) => setCollege(e.target.value)}>
-            <option value="All Colleges">All Colleges</option>
-            {lookups.colleges.map((c: string) => (
-              <option key={c} value={c}>{c}</option>
-            ))}
-          </select>
-        </div>
-
-        {hasFilters && (
-          <div className="dash-filter-reset">
+          {hasFilters && (
             <button
               type="button"
               className="btn-ghost"
@@ -187,27 +187,27 @@ export default function Dashboard() {
               <RotateCcw size={14} />
               Reset
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       {loading ? (
-        <div className="dash-loading standard-card">
+        <div className="dash-loading card">
           <div className="spinner-large" />
           <p>Loading financial ledger metrics...</p>
         </div>
       ) : data ? (
         <>
           <div className="kpi-grid">
-            <div className="kpi-card standard-card">
+            <div className="kpi-card">
               <div className="kpi-top">
                 <span className="kpi-label">Gross Billed</span>
-                <span className="kpi-icon-badge kpi-icon-navy">
+                <span className="dash-icon-badge dash-icon-navy">
                   <Receipt size={16} />
                 </span>
               </div>
-              <div className="kpi-amount tabular-nums">
-                <span className="kpi-currency">EGP</span>
+              <div className="kpi-value dash-kpi-amount">
+                <span className="dash-kpi-currency">EGP</span>
                 <span>{formatNumber(data.metrics.gross_billed)}</span>
               </div>
               <div className="kpi-sub">
@@ -215,15 +215,15 @@ export default function Dashboard() {
               </div>
             </div>
 
-            <div className="kpi-card standard-card">
+            <div className="kpi-card">
               <div className="kpi-top">
                 <span className="kpi-label">Total Scholarships</span>
-                <span className="kpi-icon-badge kpi-icon-amber">
+                <span className="dash-icon-badge dash-icon-amber">
                   <Award size={16} />
                 </span>
               </div>
-              <div className="kpi-amount tabular-nums">
-                <span className="kpi-currency">EGP</span>
+              <div className="kpi-value dash-kpi-amount">
+                <span className="dash-kpi-currency">EGP</span>
                 <span>{formatNumber(data.metrics.total_discounts)}</span>
               </div>
               <div className="kpi-sub">
@@ -231,15 +231,15 @@ export default function Dashboard() {
               </div>
             </div>
 
-            <div className="kpi-card standard-card">
+            <div className="kpi-card">
               <div className="kpi-top">
                 <span className="kpi-label">Total Payments</span>
-                <span className="kpi-icon-badge kpi-icon-green">
+                <span className="dash-icon-badge dash-icon-green">
                   <Wallet size={16} />
                 </span>
               </div>
-              <div className="kpi-amount tabular-nums">
-                <span className="kpi-currency">EGP</span>
+              <div className="kpi-value dash-kpi-amount">
+                <span className="dash-kpi-currency">EGP</span>
                 <span>{formatNumber(data.metrics.total_payments)}</span>
               </div>
               <div className="kpi-sub">
@@ -247,15 +247,15 @@ export default function Dashboard() {
               </div>
             </div>
 
-            <div className="kpi-card standard-card">
+            <div className="kpi-card">
               <div className="kpi-top">
                 <span className="kpi-label">Net Balance Due</span>
-                <span className="kpi-icon-badge kpi-icon-slate">
+                <span className="dash-icon-badge dash-icon-slate">
                   <Scale size={16} />
                 </span>
               </div>
-              <div className="kpi-amount tabular-nums">
-                <span className="kpi-currency">EGP</span>
+              <div className="kpi-value dash-kpi-amount">
+                <span className="dash-kpi-currency">EGP</span>
                 <span>{formatNumber(data.metrics.net_balance)}</span>
               </div>
               <div className="kpi-sub">
@@ -265,7 +265,7 @@ export default function Dashboard() {
           </div>
 
           {breakdown.length === 0 ? (
-            <div className="empty-state dash-empty-state">
+            <div className="empty-state">
               <div className="empty-state-icon">
                 <BarChart3 size={22} />
               </div>
@@ -305,11 +305,10 @@ export default function Dashboard() {
             </div>
           ) : (
             <>
-              <div className="charts-grid">
-                <div className="chart-card standard-card">
-                  <div className="chart-header">
-                    <BarChart3 size={17} className="chart-header-icon" />
-                    <h3 className="chart-title">Revenue Breakdown by College</h3>
+              <div className="dash-charts-grid">
+                <div className="card">
+                  <div className="card-header">
+                    <h2 className="card-title"><BarChart3 size={16} /> Revenue Breakdown by College</h2>
                   </div>
                   <div style={{ width: '100%', height: 320 }}>
                     <ResponsiveContainer>
@@ -339,10 +338,9 @@ export default function Dashboard() {
                   </div>
                 </div>
 
-                <div className="chart-card standard-card">
-                  <div className="chart-header">
-                    <PieChartIcon size={17} className="chart-header-icon" />
-                    <h3 className="chart-title">Students by College</h3>
+                <div className="card">
+                  <div className="card-header">
+                    <h2 className="card-title"><PieChartIcon size={16} /> Students by College</h2>
                   </div>
                   <div style={{ width: '100%', height: 320 }}>
                     <ResponsiveContainer>
@@ -376,12 +374,11 @@ export default function Dashboard() {
                 </div>
               </div>
 
-              <div className="standard-card dash-table-card">
-                <div className="chart-header" style={{ marginBottom: '16px' }}>
-                  <Building2 size={17} className="chart-header-icon" />
-                  <h3 className="chart-title">Detailed Revenue Breakdown</h3>
+              <div className="card card-flush">
+                <div className="card-header" style={{ padding: '16px 20px', marginBottom: 0 }}>
+                  <h2 className="card-title"><Building2 size={16} /> Detailed Revenue Breakdown</h2>
                 </div>
-                <div className="table-wrapper">
+                <div className="table-wrapper" style={{ border: 'none', borderRadius: 0 }}>
                   <table className="data-table">
                     <thead>
                       <tr>

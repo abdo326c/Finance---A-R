@@ -7,6 +7,7 @@ import { useLookups } from '../context/useLookups';
 import { useToast } from '../context/useToast';
 import { getApiErrorMessage } from '../utils/apiError';
 import StudentAutocomplete from '../components/StudentAutocomplete';
+import PageHeader from '../components/PageHeader';
 
 interface Transaction {
   "Student ID": number;
@@ -114,131 +115,138 @@ export default function StudentStatement() {
 
   const getBadgeClass = (type: string) => {
     const t = type.toLowerCase();
-    if (t.includes('invoice')) return 'invoice';
-    if (t.includes('payment') || t.includes('receipt')) return 'payment-receipt';
-    if (t.includes('discount') || t.includes('scholarship')) return 'discount';
-    return 'other-fees';
+    if (t.includes('invoice')) return 'badge-info';
+    if (t.includes('payment') || t.includes('receipt')) return 'badge-success';
+    if (t.includes('discount') || t.includes('scholarship')) return 'badge-danger';
+    return 'badge-warning';
   };
 
   return (
-    <div className="statement-container">
-      <header className="page-header">
-        <h1 className="page-title">Statement of Account</h1>
-        <p className="page-subtitle">Search and generate financial statements for students or global transactions.</p>
-      </header>
+    <div className="page-container">
+      <PageHeader
+        title="Statement of Account"
+        subtitle="Search and generate financial statements for students or global transactions."
+        actions={
+          transactions.length > 0 && sid ? (
+            <>
+              <button type="button" onClick={() => downloadFile('pdf')} className="btn-danger">
+                <FileText size={16} /> Download PDF
+              </button>
+              <button type="button" onClick={() => downloadFile('excel')} className="btn-success">
+                <Download size={16} /> Download Excel
+              </button>
+            </>
+          ) : undefined
+        }
+      />
 
-      <form onSubmit={handleSearchSubmit} className="search-form glass-panel animate-fade-in">
-        <div className="search-grid">
-          <div className="input-group">
-            <label>Student (ID or Name)</label>
-            <StudentAutocomplete
-              value={sid}
-              onChange={setSid}
-              placeholder="Search student ID or name..."
-            />
-          </div>
-          <div className="input-group">
-            <label>System Ref No</label>
-            <input type="text" value={sysRef} onChange={e => setSysRef(e.target.value)} placeholder="e.g. INV-004751" />
-          </div>
-          <div className="input-group">
-            <label>Bank Ref / Desc</label>
-            <input type="text" value={bankRef} onChange={e => setBankRef(e.target.value)} placeholder="e.g. CIB or 12345" />
-          </div>
-          <div className="input-group">
-            <label>Term</label>
-            <select value={term} onChange={e => setTerm(e.target.value)}>
-              <option value="">All Terms</option>
-              {lookups.terms.map(t => <option key={t} value={t}>{t}</option>)}
-            </select>
-          </div>
-          <div className="input-group">
-            <label>Year</label>
-            <select value={year} onChange={e => setYear(e.target.value)}>
-              <option value="">All Years</option>
-              {lookups.years.map(y => <option key={y} value={String(y)}>{y}</option>)}
-            </select>
-          </div>
-        </div>
-        
-        <div className="form-actions">
-          <button type="submit" className="btn-search" disabled={loading || (!sid && !sysRef && !bankRef)}>
-            {loading ? <div className="spinner-small"></div> : <Search size={18} />}
-            Search Transactions
-          </button>
-        </div>
-      </form>
-
-      {hasSearched && !loading && transactions.length === 0 && (
-        <div className="empty-state glass-panel animate-fade-in">
-          <p>No transactions found matching your criteria.</p>
-        </div>
-      )}
-
-      {transactions.length > 0 && (
-        <div className="results-section animate-fade-in">
-          {sid && (
-            <div className="metrics-row">
-              <div className="metric-box glass-panel">
-                <p>Total Debit</p>
-                <h3 style={{color: '#dc2626', fontWeight: 800}}>{formatCurrency(metrics.total_debit)}</h3>
-              </div>
-              <div className="metric-box glass-panel">
-                <p>Total Credit</p>
-                <h3 style={{color: '#059669', fontWeight: 800}}>{formatCurrency(metrics.total_credit)}</h3>
-              </div>
-              <div className="metric-box glass-panel highlight">
-                <p>Net Balance Due</p>
-                <h3 style={{fontWeight: 800}}>{formatCurrency(metrics.net_balance)}</h3>
-              </div>
-              
-              <div className="action-buttons">
-                <button onClick={() => downloadFile('pdf')} className="btn-download pdf">
-                  <FileText size={18} /> Download PDF
-                </button>
-                <button onClick={() => downloadFile('excel')} className="btn-download excel">
-                  <Download size={18} /> Download Excel
-                </button>
-              </div>
+      <div className="stack-lg">
+        <form onSubmit={handleSearchSubmit} className="card">
+          <div className="form-grid cols-auto">
+            <div className="form-group">
+              <label>Student (ID or Name)</label>
+              <StudentAutocomplete
+                value={sid}
+                onChange={setSid}
+                placeholder="Search student ID or name..."
+              />
             </div>
-          )}
+            <div className="form-group">
+              <label>System Ref No</label>
+              <input type="text" value={sysRef} onChange={e => setSysRef(e.target.value)} placeholder="e.g. INV-004751" />
+            </div>
+            <div className="form-group">
+              <label>Bank Ref / Desc</label>
+              <input type="text" value={bankRef} onChange={e => setBankRef(e.target.value)} placeholder="e.g. CIB or 12345" />
+            </div>
+            <div className="form-group">
+              <label>Term</label>
+              <select value={term} onChange={e => setTerm(e.target.value)}>
+                <option value="">All Terms</option>
+                {lookups.terms.map(t => <option key={t} value={t}>{t}</option>)}
+              </select>
+            </div>
+            <div className="form-group">
+              <label>Year</label>
+              <select value={year} onChange={e => setYear(e.target.value)}>
+                <option value="">All Years</option>
+                {lookups.years.map(y => <option key={y} value={String(y)}>{y}</option>)}
+              </select>
+            </div>
+          </div>
 
-          <div className="table-container glass-panel">
-            <div className="table-wrapper">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Date</th>
-                    <th>Ref No</th>
-                    <th>Term/Yr</th>
-                    <th>Type</th>
-                    <th>Description</th>
-                    <th className="text-right">Debit</th>
-                    <th className="text-right">Credit</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {transactions.map((t, idx) => (
-                    <tr key={idx}>
-                      <td>{t.Date}</td>
-                      <td><strong>{t['Ref No']}</strong></td>
-                      <td>{t.Term} {t.Year}</td>
-                      <td><span className={`badge ${getBadgeClass(t.Type)}`}>{t.Type}</span></td>
-                      <td>{t.Description}</td>
-                      <td className="text-right" style={{color: t.Debit > 0 ? '#dc2626' : '', fontWeight: t.Debit > 0 ? 700 : 'normal'}}>
-                        {t.Debit > 0 ? formatCurrency(t.Debit) : '—'}
-                      </td>
-                      <td className="text-right" style={{color: t.Credit > 0 ? '#059669' : '', fontWeight: t.Credit > 0 ? 700 : 'normal'}}>
-                        {t.Credit > 0 ? formatCurrency(t.Credit) : '—'}
-                      </td>
+          <div className="form-actions">
+            <button type="submit" className="btn-primary" disabled={loading || (!sid && !sysRef && !bankRef)}>
+              {loading ? <span className="spinner-small" /> : <Search size={16} />}
+              Search Transactions
+            </button>
+          </div>
+        </form>
+
+        {hasSearched && !loading && transactions.length === 0 && (
+          <div className="empty-state">
+            <div className="empty-state-icon"><FileText size={20} /></div>
+            <h3>No Transactions Found</h3>
+            <p>No statement records matched the entered student or reference filters.</p>
+          </div>
+        )}
+
+        {transactions.length > 0 && (
+          <div className="stack-md animate-fade-in">
+            {sid && (
+              <div className="kpi-grid kpi-grid-3" style={{ marginBottom: 0 }}>
+                <div className="kpi-card">
+                  <span className="kpi-label">Total Debit</span>
+                  <div className="kpi-value text-danger">{formatCurrency(metrics.total_debit)}</div>
+                </div>
+                <div className="kpi-card">
+                  <span className="kpi-label">Total Credit</span>
+                  <div className="kpi-value text-success">{formatCurrency(metrics.total_credit)}</div>
+                </div>
+                <div className="kpi-card kpi-card-highlight">
+                  <span className="kpi-label">Net Balance Due</span>
+                  <div className="kpi-value">{formatCurrency(metrics.net_balance)}</div>
+                </div>
+              </div>
+            )}
+
+            <div className="card card-flush">
+              <div className="table-wrapper" style={{ border: 'none', borderRadius: 0 }}>
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>Ref No</th>
+                      <th>Term / Year</th>
+                      <th>Type</th>
+                      <th>Description</th>
+                      <th className="num-col">Debit</th>
+                      <th className="num-col">Credit</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {transactions.map((t, idx) => (
+                      <tr key={idx}>
+                        <td>{t.Date}</td>
+                        <td><strong>{t['Ref No']}</strong></td>
+                        <td>{t.Term} {t.Year}</td>
+                        <td><span className={`badge ${getBadgeClass(t.Type)}`}>{t.Type}</span></td>
+                        <td>{t.Description}</td>
+                        <td className={`num-col ${t.Debit > 0 ? 'text-danger' : 'text-muted'}`} style={{ fontWeight: t.Debit > 0 ? 600 : 400 }}>
+                          {t.Debit > 0 ? formatCurrency(t.Debit) : '—'}
+                        </td>
+                        <td className={`num-col ${t.Credit > 0 ? 'text-success' : 'text-muted'}`} style={{ fontWeight: t.Credit > 0 ? 600 : 400 }}>
+                          {t.Credit > 0 ? formatCurrency(t.Credit) : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

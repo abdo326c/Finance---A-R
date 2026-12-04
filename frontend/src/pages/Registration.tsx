@@ -6,6 +6,7 @@ import { useLookups } from '../context/useLookups';
 import { useToast } from '../context/useToast';
 import { downloadRowsAsExcel } from '../utils/exportExcel';
 import { getApiErrorMessage } from '../utils/apiError';
+import PageHeader from '../components/PageHeader';
 
 export default function Registration() {
   const { lookups } = useLookups();
@@ -19,18 +20,18 @@ export default function Registration() {
   }, [toast]);
 
   return (
-    <div className="page-container registration-container">
-      <header className="page-header">
-        <h1 className="page-title"><UserPlus size={28} /> Student Registration</h1>
-        <p className="page-subtitle">Register new students individually or via bulk Excel upload.</p>
-      </header>
+    <div className="page-container">
+      <PageHeader
+        title="Student Registration"
+        subtitle="Register new students individually or via bulk Excel upload."
+      />
 
-      <div className="tabs-container">
-        <button className={`tab-btn ${activeTab === 'manual' ? 'active' : ''}`} onClick={() => setActiveTab('manual')}>Manual Entry</button>
-        <button className={`tab-btn ${activeTab === 'bulk' ? 'active' : ''}`} onClick={() => setActiveTab('bulk')}>Bulk Upload (Excel)</button>
+      <div className="tabs">
+        <button type="button" className={`tab-btn ${activeTab === 'manual' ? 'active' : ''}`} onClick={() => setActiveTab('manual')}>Manual Entry</button>
+        <button type="button" className={`tab-btn ${activeTab === 'bulk' ? 'active' : ''}`} onClick={() => setActiveTab('bulk')}>Bulk Upload (Excel)</button>
       </div>
 
-      <div className="tab-content glass-panel">
+      <div className="card">
         {activeTab === 'manual' && <ManualEntryTab colleges={colleges} showFlash={showFlash} />}
         {activeTab === 'bulk' && <BulkUploadTab showFlash={showFlash} />}
       </div>
@@ -93,74 +94,63 @@ function ManualEntryTab({ colleges, showFlash }: { colleges: string[], showFlash
   };
 
   return (
-    <div className="manual-entry-tab">
-      <form className="registration-form" onSubmit={handleSubmit}>
-        <div className="form-row">
-          <div className="form-group flex-1">
-            <label>Student ID *</label>
-            <input type="number" name="id" required placeholder="e.g. 26100123" value={formData.id} onChange={handleChange} />
-          </div>
-          <div className="form-group flex-2">
-            <label>Full Name *</label>
-            <input type="text" name="name" required value={formData.name} onChange={handleChange} />
-          </div>
-          <div className="form-group flex-1">
-            <label>College *</label>
-            <select name="college" required value={selectedCollege} onChange={handleChange}>
-              <option value="">Select College</option>
-              {colleges.map(c => <option key={c} value={c}>{c}</option>)}
-            </select>
-          </div>
+    <form className="stack-md" onSubmit={handleSubmit}>
+      <div className="form-grid cols-3">
+        <div className="form-group">
+          <label>Student ID *</label>
+          <input type="number" name="id" required placeholder="e.g. 26100123" value={formData.id} onChange={handleChange} />
         </div>
+        <div className="form-group">
+          <label>Full Name *</label>
+          <input type="text" name="name" required value={formData.name} onChange={handleChange} />
+        </div>
+        <div className="form-group">
+          <label>College *</label>
+          <select name="college" required value={selectedCollege} onChange={handleChange}>
+            <option value="">Select College</option>
+            {colleges.map(c => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </div>
+        <div className="form-group">
+          <label>Program</label>
+          <input type="text" name="program" value={formData.program} onChange={handleChange} />
+        </div>
+        <div className="form-group">
+          <label>Price / Credit Hour (EGP) *</label>
+          <input type="number" name="price_per_hr" required min="0" step="100" value={formData.price_per_hr} onChange={handleChange} />
+        </div>
+        <div className="form-group">
+          <label>University Email</label>
+          <input type="email" name="email" value={formData.email} onChange={handleChange} />
+        </div>
+        <div className="form-group">
+          <label>Mobile</label>
+          <input type="text" name="mobile" value={formData.mobile} onChange={handleChange} />
+        </div>
+        <div className="form-group">
+          <label>National ID</label>
+          <input type="text" name="national_id" value={formData.national_id} onChange={handleChange} />
+        </div>
+        <div className="form-group">
+          <label>Nationality</label>
+          <input type="text" name="nationality" value={formData.nationality} onChange={handleChange} />
+        </div>
+        <div className="form-group">
+          <label>Birth Date</label>
+          <input type="date" name="birth_date" value={formData.birth_date} onChange={handleChange} />
+        </div>
+        <div className="form-group">
+          <label>Admit Year *</label>
+          <input type="number" name="admit_year" required value={formData.admit_year} onChange={handleChange} />
+        </div>
+      </div>
 
-        <div className="form-row">
-          <div className="form-group flex-1">
-            <label>Program</label>
-            <input type="text" name="program" value={formData.program} onChange={handleChange} />
-          </div>
-          <div className="form-group flex-1">
-            <label>Price / Credit Hour (EGP) *</label>
-            <input type="number" name="price_per_hr" required min="0" step="100" value={formData.price_per_hr} onChange={handleChange} />
-          </div>
-          <div className="form-group flex-1">
-            <label>University Email</label>
-            <input type="email" name="email" value={formData.email} onChange={handleChange} />
-          </div>
-        </div>
-
-        <div className="form-row">
-          <div className="form-group flex-1">
-            <label>Mobile</label>
-            <input type="text" name="mobile" value={formData.mobile} onChange={handleChange} />
-          </div>
-          <div className="form-group flex-1">
-            <label>National ID</label>
-            <input type="text" name="national_id" value={formData.national_id} onChange={handleChange} />
-          </div>
-          <div className="form-group flex-1">
-            <label>Nationality</label>
-            <input type="text" name="nationality" value={formData.nationality} onChange={handleChange} />
-          </div>
-        </div>
-
-        <div className="form-row">
-          <div className="form-group flex-1">
-            <label>Birth Date</label>
-            <input type="date" name="birth_date" value={formData.birth_date} onChange={handleChange} />
-          </div>
-          <div className="form-group flex-1">
-            <label>Admit Year *</label>
-            <input type="number" name="admit_year" required value={formData.admit_year} onChange={handleChange} />
-          </div>
-        </div>
-
-        <div className="form-actions mt-4">
-          <button type="submit" className="btn-primary" disabled={submitting}>
-            {submitting ? <div className="spinner-small"></div> : <UserPlus size={18} />} Register Student
-          </button>
-        </div>
-      </form>
-    </div>
+      <div className="form-actions">
+        <button type="submit" className="btn-primary" disabled={submitting}>
+          {submitting ? <span className="spinner-small" /> : <UserPlus size={16} />} Register Student
+        </button>
+      </div>
+    </form>
   );
 }
 
@@ -248,87 +238,85 @@ function BulkUploadTab({ showFlash }: { showFlash: (m: string, t: 'success'|'err
     }
   };
   return (
-    <div className="bulk-upload-tab">
-      <div className="upload-container">
-        
-        <div className="type-selector mb-4" style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', background: 'var(--surface-hover)', padding: '16px', borderRadius: '8px' }}>
-          {BULK_REG_TYPES.map(type => (
-            <label key={type} className={`type-radio ${bType === type ? 'active' : ''}`} style={{
-              display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 16px', background: bType === type ? 'var(--primary-color)' : 'transparent', color: bType === type ? '#fff' : 'var(--text-primary)', borderRadius: '20px', cursor: 'pointer', border: '1px solid var(--border-color)'
-            }}>
-              <input 
-                type="radio" 
-                name="bulkRegType" 
-                value={type} 
-                checked={bType === type}
-                onChange={(e) => setBType(e.target.value)} 
-                style={{ display: 'none' }}
-              />
-              {type}
-            </label>
-          ))}
-        </div>
-
-        <div className="template-section mb-4">
-          <p className="text-secondary mb-2">Download the template and fill it with data. Ensure codes match the system lookups exactly.</p>
-          <button className="btn-secondary" onClick={handleDownloadTemplate}><FileSpreadsheet size={18} /> Download Template</button>
-        </div>
-        
-        <form className="upload-form-box" onSubmit={handleUpload}>
-          <div className="file-drop-area">
-            <Upload size={48} className="upload-icon" />
-            <h3>Select Excel File</h3>
-            <p className="text-secondary">Supported format: .xlsx</p>
-            <input 
-              type="file" 
-              accept=".xlsx, .xls" 
-              className="file-input-overlay"
-              onChange={e => setFile(e.target.files?.[0] || null)}
+    <div className="stack-lg">
+      <div className="reg-pill-group">
+        {BULK_REG_TYPES.map(type => (
+          <label key={type} className={`reg-pill ${bType === type ? 'active' : ''}`}>
+            <input
+              type="radio"
+              name="bulkRegType"
+              value={type}
+              checked={bType === type}
+              onChange={(e) => setBType(e.target.value)}
             />
-            {file && <div className="selected-file mt-2 text-success">Selected: {file.name}</div>}
-          </div>
-          <button type="submit" className="btn-primary mt-4 w-100" disabled={!file || uploading}>
-            {uploading ? <div className="spinner-small"></div> : 'Process Bulk Upload'}
-          </button>
-        </form>
-
-        {failedRows.length > 0 && (
-          <div className="failed-rows mt-4">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', gap: '10px', flexWrap: 'wrap' }}>
-              <h4 className="text-danger" style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <AlertTriangle size={18} /> {failedRows.length} rows failed to import:
-              </h4>
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => downloadRowsAsExcel(failedRows, `Failed_${bType.replace(/ /g, '_')}.xlsx`)}
-              >
-                <Download size={15} /> Download Failed Rows (.xlsx)
-              </button>
-            </div>
-            <div className="table-responsive">
-              <table className="failed-table">
-                <thead>
-                  <tr>
-                    <th>ID</th>
-                    <th>Name</th>
-                    <th>Error Reason</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {failedRows.map((r, i) => (
-                    <tr key={i}>
-                      <td>{String(r.ID ?? r['Student ID'] ?? '')}</td>
-                      <td>{String(r.Name ?? '')}</td>
-                      <td className="text-danger">{String(r["Error Reason"] ?? '')}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
+            {type}
+          </label>
+        ))}
       </div>
+
+      <div className="reg-template-box">
+        <p>Download the template and fill it with data. Ensure codes match system lookups.</p>
+        <button type="button" className="btn-secondary" onClick={handleDownloadTemplate}>
+          <FileSpreadsheet size={16} /> Download Template
+        </button>
+      </div>
+
+      <form className="stack-md" onSubmit={handleUpload}>
+        <label className={`dropzone ${file ? 'has-file' : ''}`}>
+          <input
+            type="file"
+            accept=".xlsx, .xls"
+            className="dropzone-input"
+            onChange={e => setFile(e.target.files?.[0] || null)}
+          />
+          <Upload size={26} />
+          <span className="dropzone-title">{file ? file.name : 'Select or drop Excel file'}</span>
+          <span className="dropzone-sub">Supported format: .xlsx / .xls</span>
+        </label>
+
+        <div>
+          <button type="submit" className="btn-primary" disabled={!file || uploading}>
+            {uploading ? <span className="spinner-small" /> : <Upload size={16} />} Process Bulk Upload
+          </button>
+        </div>
+      </form>
+
+      {failedRows.length > 0 && (
+        <div className="stack-md">
+          <div className="row-between">
+            <h4 className="text-danger row-gap" style={{ margin: 0 }}>
+              <AlertTriangle size={17} /> {failedRows.length} rows failed to import
+            </h4>
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={() => downloadRowsAsExcel(failedRows, `Failed_${bType.replace(/ /g, '_')}.xlsx`)}
+            >
+              <Download size={14} /> Download Failed Rows (.xlsx)
+            </button>
+          </div>
+          <div className="table-wrapper">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Name</th>
+                  <th>Error Reason</th>
+                </tr>
+              </thead>
+              <tbody>
+                {failedRows.map((r, i) => (
+                  <tr key={i}>
+                    <td>{String(r.ID ?? r['Student ID'] ?? '')}</td>
+                    <td>{String(r.Name ?? '')}</td>
+                    <td className="text-danger">{String(r["Error Reason"] ?? '')}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

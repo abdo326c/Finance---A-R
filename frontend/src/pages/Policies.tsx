@@ -5,6 +5,7 @@ import { api } from '../utils/api';
 import { useToast } from '../context/useToast';
 import { isAdmin as checkIsAdmin } from '../utils/auth';
 import { getApiErrorMessage } from '../utils/apiError';
+import PageHeader from '../components/PageHeader';
 
 interface PolicyDoc {
   id: number;
@@ -147,125 +148,120 @@ export default function Policies() {
   };
 
   return (
-    <div className="page-container policies-container">
-      <header className="page-header">
-        <h1 className="page-title"><FileText size={28} /> University Financial Policies</h1>
-        <p className="page-subtitle">View and manage official scholarship policies, tuition guidelines, and procedural documents.</p>
-      </header>
+    <div className="page-container">
+      <PageHeader
+        title="University Financial Policies"
+        subtitle="View and manage official scholarship policies, tuition guidelines, and procedural documents."
+      />
 
-      <div className="policies-layout">
-        {/* Left Column: List & Upload */}
-        <div className="policies-sidebar">
-          
-          <div className="glass-panel policies-card">
-            <div className="card-header">
-              <h3>Browse Documents</h3>
+      <div className="pol-layout">
+        <div className="pol-sidebar">
+          <div className="card stack-md">
+            <div className="card-header" style={{ marginBottom: 0 }}>
+              <h3 className="card-title"><FileText size={16} /> Browse Documents</h3>
             </div>
-            <div className="card-body">
-              <div className="form-group mb-4">
-                <label>Academic Year</label>
-                <select value={selectedYear} onChange={e => { setLoading(true); setSelectedYear(e.target.value); }}>
-                  {years.map(y => <option key={y} value={y}>{y}</option>)}
-                </select>
+
+            <div className="form-group">
+              <label>Academic Year</label>
+              <select value={selectedYear} onChange={e => { setLoading(true); setSelectedYear(e.target.value); }}>
+                {years.map(y => <option key={y} value={y}>{y}</option>)}
+              </select>
+            </div>
+
+            {loading ? (
+              <div style={{ display: 'flex', justifyContent: 'center', padding: '20px' }}>
+                <span className="spinner-small" />
               </div>
-
-              {loading ? (
-                <div className="spinner-small" style={{ margin: '20px auto' }}></div>
-              ) : docs.length === 0 ? (
-                <div className="empty-state-small">
-                  <FileText size={24} style={{ opacity: 0.5, marginBottom: '8px' }} />
-                  <p>No documents found for this year.</p>
-                </div>
-              ) : (
-                <div className="doc-list">
-                  {docs.map(doc => (
-                    <div key={doc.id} className={`doc-item ${viewingDoc?.id === doc.id ? 'active' : ''}`}>
-                      <div className="doc-info" onClick={() => handleView(doc)}>
-                        <h4>{doc.title}</h4>
-                        <span>Uploaded {new Date(doc.uploaded_at).toLocaleDateString()}</span>
-                      </div>
-                      <div className="doc-actions">
-                        <button className="btn-icon" onClick={() => handleDownload(doc)} title="Download">
-                          <Download size={16} />
-                        </button>
-                        {isAdmin && (
-                          <button className="btn-icon text-danger" onClick={() => handleDelete(doc)} title="Delete">
-                            <Trash2 size={16} />
-                          </button>
-                        )}
-                      </div>
+            ) : docs.length === 0 ? (
+              <div className="empty-state" style={{ padding: '28px 16px' }}>
+                <div className="empty-state-icon"><FileText size={18} /></div>
+                <p>No documents found for this year.</p>
+              </div>
+            ) : (
+              <div className="pol-doc-list">
+                {docs.map(doc => (
+                  <div key={doc.id} className={`pol-doc-item ${viewingDoc?.id === doc.id ? 'active' : ''}`}>
+                    <div className="pol-doc-info" onClick={() => handleView(doc)}>
+                      <h4>{doc.title}</h4>
+                      <span>Uploaded {new Date(doc.uploaded_at).toLocaleDateString()}</span>
                     </div>
-                  ))}
-                </div>
-              )}
-            </div>
+                    <div className="row-gap" style={{ gap: '2px' }}>
+                      <button type="button" className="btn-icon" onClick={() => handleDownload(doc)} title="Download">
+                        <Download size={15} />
+                      </button>
+                      {isAdmin && (
+                        <button type="button" className="btn-icon btn-icon-danger" onClick={() => handleDelete(doc)} title="Delete">
+                          <Trash2 size={15} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           {isAdmin && (
-            <div className="glass-panel policies-card mt-4">
-              <div className="card-header">
-                <h3>Upload New Document</h3>
+            <div className="card stack-md">
+              <div className="card-header" style={{ marginBottom: 0 }}>
+                <h3 className="card-title"><Upload size={16} /> Upload New Document</h3>
               </div>
-              <div className="card-body">
-                <form onSubmit={handleUpload} className="upload-form">
-                  <div className="form-group">
-                    <label>Document Title</label>
-                    <input 
-                      type="text" 
-                      required 
-                      placeholder="e.g. 2025 Scholarship Policy" 
-                      value={uploadTitle}
-                      onChange={e => setUploadTitle(e.target.value)}
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label>Academic Year</label>
-                    <input 
-                      type="text" 
-                      required 
-                      placeholder="e.g. 2024/2025" 
-                      value={uploadYear}
-                      onChange={e => setUploadYear(e.target.value)}
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label>Select PDF File</label>
-                    <input 
-                      type="file" 
-                      accept=".pdf" 
-                      required 
+              <form onSubmit={handleUpload} className="stack-md">
+                <div className="form-group">
+                  <label>Document Title</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. 2025 Scholarship Policy"
+                    value={uploadTitle}
+                    onChange={e => setUploadTitle(e.target.value)}
+                  />
+                </div>
+                <div className="form-group">
+                  <label>Academic Year</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. 2024/2025"
+                    value={uploadYear}
+                    onChange={e => setUploadYear(e.target.value)}
+                  />
+                </div>
+                <div className="form-group">
+                  <label>Select PDF File</label>
+                  <label className={`dropzone ${uploadFile ? 'has-file' : ''}`} style={{ padding: '18px 12px' }}>
+                    <input
+                      type="file"
+                      accept=".pdf"
+                      required
+                      className="dropzone-input"
                       onChange={e => setUploadFile(e.target.files?.[0] || null)}
-                      style={{ padding: '8px 0' }}
                     />
-                  </div>
-                  <button type="submit" className="btn-primary w-100 mt-2" disabled={uploading}>
-                    {uploading ? <div className="spinner-small"></div> : <Upload size={18} />}
-                    Upload Document
-                  </button>
-                </form>
-              </div>
+                    <Upload size={18} />
+                    <span className="dropzone-title">{uploadFile ? uploadFile.name : 'Choose PDF file'}</span>
+                  </label>
+                </div>
+                <button type="submit" className="btn-primary btn-block" disabled={uploading}>
+                  {uploading ? <span className="spinner-small" /> : <Upload size={16} />}
+                  Upload Document
+                </button>
+              </form>
             </div>
           )}
-
         </div>
 
-        {/* Right Column: PDF Viewer */}
-        <div className="policies-main glass-panel">
+        <div className="card card-flush pol-viewer-card">
           {viewingDoc ? (
-            <div className="pdf-viewer-wrapper">
-              <div className="pdf-header">
-                <h3>{viewingDoc.title}</h3>
-                <button className="btn-secondary" onClick={() => setViewingDoc(null)}>Close Viewer</button>
+            <>
+              <div className="card-header" style={{ padding: '14px 20px', marginBottom: 0 }}>
+                <h3 className="card-title">{viewingDoc.title}</h3>
+                <button type="button" className="btn-secondary btn-sm" onClick={() => setViewingDoc(null)}>Close Viewer</button>
               </div>
-              <div className="pdf-content">
-                {/* Since we need auth, we can't just use an iframe src=url. 
-                    We can fetch it as blob, then create object URL for iframe */}
-                <PdfIframe doc={viewingDoc} />
-              </div>
-            </div>
+              <PdfIframe doc={viewingDoc} />
+            </>
           ) : (
-            <div className="empty-viewer">
-              <Eye size={48} style={{ opacity: 0.2, marginBottom: '16px' }} />
+            <div className="empty-state" style={{ flex: 1, border: 'none', background: 'transparent' }}>
+              <div className="empty-state-icon"><Eye size={20} /></div>
               <h3>Select a document to view</h3>
               <p>Click on any document from the list to preview it here.</p>
             </div>
@@ -304,9 +300,9 @@ function PdfIframe({ doc }: { doc: PolicyDoc }) {
   }, [doc.id]);
 
   if (loading) return <div className="spinner-large" style={{ margin: 'auto' }}></div>;
-  if (!blobUrl) return <div className="error-state">Failed to load PDF preview.</div>;
+  if (!blobUrl) return <div className="alert alert-danger" style={{ margin: '20px' }}>Failed to load PDF preview.</div>;
 
   return (
-    <iframe src={blobUrl} className="pdf-iframe" title={doc.title} />
+    <iframe src={blobUrl} className="pol-iframe" title={doc.title} />
   );
 }

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Shield, Users, Wrench, Settings, FileText, Upload, UserPlus, Plus, Trash2, User, Sparkles, Percent, Download, PieChart as PieChartIcon, Activity } from 'lucide-react';
+import { Users, Wrench, Settings, FileText, Upload, UserPlus, Plus, Trash2, User, Sparkles, Percent, Download, PieChart as PieChartIcon, Activity } from 'lucide-react';
 import DataTable from 'react-data-table-component';
 import { PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import './Admin.css';
@@ -7,6 +7,7 @@ import { api } from '../utils/api';
 import { useLookups } from '../context/useLookups';
 import { useToast } from '../context/useToast';
 import { getApiErrorMessage } from '../utils/apiError';
+import PageHeader from '../components/PageHeader';
 
 interface SystemUserItem {
   id: number;
@@ -205,27 +206,27 @@ export default function Admin() {
     {
       name: 'Actions',
       cell: (row: { value: string }) => (
-        <button className="btn-icon text-danger" onClick={() => handleDeleteLookup(key, row.value)} title="Remove">
-          <Trash2 size={16} />
+        <button type="button" className="btn-icon btn-icon-danger" onClick={() => handleDeleteLookup(key, row.value)} title="Remove">
+          <Trash2 size={15} />
         </button>
       ),
       button: true,
-      width: '100px',
+      width: '90px',
     }
   ];
 
   const schColumns = [
-    { name: 'ID', selector: (row: ScholarshipTypeItem) => row.id, sortable: true, width: '80px' },
+    { name: 'ID', selector: (row: ScholarshipTypeItem) => row.id, sortable: true, width: '70px' },
     { name: 'Scholarship Name', selector: (row: ScholarshipTypeItem) => row.name, sortable: true, grow: 2 },
     {
       name: 'Actions',
       cell: (row: ScholarshipTypeItem) => (
-        <button className="btn-icon text-danger" onClick={() => handleDeleteScholarship(row.id, row.name)} title="Remove">
-          <Trash2 size={16} />
+        <button type="button" className="btn-icon btn-icon-danger" onClick={() => handleDeleteScholarship(row.id, row.name)} title="Remove">
+          <Trash2 size={15} />
         </button>
       ),
       button: true,
-      width: '100px',
+      width: '90px',
     }
   ];
 
@@ -375,33 +376,35 @@ export default function Admin() {
   const userChartData = Object.keys(userCounts).map(k => ({ name: k, count: userCounts[k] })).sort((a,b) => b.count - a.count).slice(0,10);
 
   return (
-    <div className="page-container admin-page">
-      <div className="page-header">
-        <h1><Shield size={28} style={{ marginRight: '10px' }} /> System Administration</h1>
-        <p>Manage users, database health, system configs, and view audit logs.</p>
-      </div>
+    <div className="page-container">
+      <PageHeader
+        title="System Administration"
+        subtitle="Manage users, database health, system configs, and view audit logs."
+      />
 
-      <div className="admin-tabs">
-        <button className={`admin-tab ${activeTab === 'users' ? 'active' : ''}`} onClick={() => setActiveTab('users')}><Users size={18} /> Manage Users</button>
-        <button className={`admin-tab ${activeTab === 'fixes' ? 'active' : ''}`} onClick={() => setActiveTab('fixes')}><Wrench size={18} /> Database Fixes</button>
-        <button className={`admin-tab ${activeTab === 'settings' ? 'active' : ''}`} onClick={() => setActiveTab('settings')}><Settings size={18} /> System Settings</button>
-        <button className={`admin-tab ${activeTab === 'audit' ? 'active' : ''}`} onClick={() => setActiveTab('audit')}><FileText size={18} /> Audit Logs</button>
+      <div className="tabs">
+        <button type="button" className={`tab-btn ${activeTab === 'users' ? 'active' : ''}`} onClick={() => setActiveTab('users')}><Users size={15} /> Manage Users</button>
+        <button type="button" className={`tab-btn ${activeTab === 'fixes' ? 'active' : ''}`} onClick={() => setActiveTab('fixes')}><Wrench size={15} /> Database Fixes</button>
+        <button type="button" className={`tab-btn ${activeTab === 'settings' ? 'active' : ''}`} onClick={() => setActiveTab('settings')}><Settings size={15} /> System Settings</button>
+        <button type="button" className={`tab-btn ${activeTab === 'audit' ? 'active' : ''}`} onClick={() => setActiveTab('audit')}><FileText size={15} /> Audit Logs</button>
       </div>
 
       {activeTab === 'users' && (
-        <div className="animate-fade-in">
-          <div className="glass-panel" style={{ padding: '24px', marginBottom: '24px' }}>
-            <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: '8px' }}><UserPlus size={20}/> Add New User</h3>
-            <div style={{ display: 'flex', gap: '15px', alignItems: 'flex-end', flexWrap: 'wrap' }}>
-              <div className="form-group" style={{ flex: 1, minWidth: '200px' }}>
+        <div className="stack-lg animate-fade-in">
+          <div className="card stack-md">
+            <div className="card-header" style={{ marginBottom: 0 }}>
+              <h3 className="card-title"><UserPlus size={17} /> Add New User</h3>
+            </div>
+            <div className="filter-bar">
+              <div className="form-group">
                 <label>Username</label>
                 <input type="text" value={newUsername} onChange={e => setNewUsername(e.target.value)} />
               </div>
-              <div className="form-group" style={{ flex: 1, minWidth: '200px' }}>
+              <div className="form-group">
                 <label>Password</label>
                 <input type="password" value={newPassword} onChange={e => setNewPassword(e.target.value)} />
               </div>
-              <div className="form-group" style={{ flex: 1, minWidth: '150px' }}>
+              <div className="form-group" style={{ maxWidth: '180px' }}>
                 <label>Role</label>
                 <select value={newRole} onChange={e => setNewRole(e.target.value)}>
                   <option value="Admin">Admin</option>
@@ -409,144 +412,149 @@ export default function Admin() {
                   <option value="Viewer">Viewer</option>
                 </select>
               </div>
-              <button className="btn-primary" onClick={handleCreateUser} style={{ height: '42px', marginBottom: '4px' }}>Create User</button>
+              <button type="button" className="btn-primary" onClick={handleCreateUser}>Create User</button>
             </div>
           </div>
 
-          <h3 style={{ marginTop: '30px' }}>Existing Users</h3>
-          <div className="users-grid">
-            {users.map(u => (
-              <div key={u.id} className="user-card">
-                <div className="user-header">
-                  <div className="user-title">
-                    <User size={18} style={{ color: 'var(--primary-color)' }} /> {u.username}
+          <div className="stack-md">
+            <h3 className="card-title">Existing Users</h3>
+            <div className="adm-users-grid">
+              {users.map(u => (
+                <div key={u.id} className="card stack-md">
+                  <div className="row-between">
+                    <div className="card-title">
+                      <User size={17} className="text-primary" /> {u.username}
+                    </div>
+                    <span className={`badge ${u.is_active ? 'badge-active' : 'badge-inactive'}`}>
+                      {u.is_active ? 'Active' : 'Disabled'}
+                    </span>
                   </div>
-                  <span className={`badge ${u.is_active ? 'badge-active' : 'badge-inactive'}`}>
-                    {u.is_active ? 'Active' : 'Disabled'}
-                  </span>
-                </div>
-                
-                <div className="user-form-grid">
-                  <div className="form-group" style={{ marginBottom: 0 }}>
-                    <label>Role</label>
-                    <select 
-                      defaultValue={u.role} 
-                      onChange={(e) => handleUpdateUser(u.id, e.target.value, u.is_active)}
-                    >
-                      <option value="Admin">Admin</option>
-                      <option value="Editor">Editor</option>
-                      <option value="Viewer">Viewer</option>
-                    </select>
-                  </div>
-                  
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '5px' }}>
-                    <input 
-                      type="checkbox" 
-                      id={`active-${u.id}`} 
-                      defaultChecked={u.is_active}
-                      onChange={(e) => handleUpdateUser(u.id, u.role, e.target.checked)}
-                    />
-                    <label htmlFor={`active-${u.id}`} style={{ margin: 0, cursor: 'pointer' }}>Account Active</label>
-                  </div>
-                  
-                  <div className="form-group" style={{ marginTop: '10px', marginBottom: 0 }}>
-                    <label>Reset Password (leave blank to keep current)</label>
-                    <div style={{ display: 'flex', gap: '8px' }}>
-                      <input 
-                        type="password" 
-                        placeholder="New Password" 
-                        id={`pwd-${u.id}`}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            const val = (e.target as HTMLInputElement).value;
-                            if (val) handleUpdateUser(u.id, u.role, u.is_active, val);
-                          }
-                        }}
+
+                  <div className="stack-sm">
+                    <div className="form-group">
+                      <label>Role</label>
+                      <select
+                        defaultValue={u.role}
+                        onChange={(e) => handleUpdateUser(u.id, e.target.value, u.is_active)}
+                      >
+                        <option value="Admin">Admin</option>
+                        <option value="Editor">Editor</option>
+                        <option value="Viewer">Viewer</option>
+                      </select>
+                    </div>
+
+                    <label className="checkbox-label">
+                      <input
+                        type="checkbox"
+                        defaultChecked={u.is_active}
+                        onChange={(e) => handleUpdateUser(u.id, u.role, e.target.checked)}
                       />
-                      <button 
-                        className="btn-secondary" 
-                        onClick={() => {
-                          const val = (document.getElementById(`pwd-${u.id}`) as HTMLInputElement).value;
-                          if (val) handleUpdateUser(u.id, u.role, u.is_active, val);
-                        }}
-                      >Save</button>
+                      Account Active
+                    </label>
+
+                    <div className="form-group">
+                      <label>Reset Password (leave blank to keep)</label>
+                      <div className="row-gap" style={{ flexWrap: 'nowrap' }}>
+                        <input
+                          type="password"
+                          placeholder="New Password"
+                          id={`pwd-${u.id}`}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              const val = (e.target as HTMLInputElement).value;
+                              if (val) handleUpdateUser(u.id, u.role, u.is_active, val);
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={() => {
+                            const val = (document.getElementById(`pwd-${u.id}`) as HTMLInputElement).value;
+                            if (val) handleUpdateUser(u.id, u.role, u.is_active, val);
+                          }}
+                        >
+                          Save
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              ))}
+            </div>
           </div>
         </div>
       )}
 
       {activeTab === 'fixes' && (
-        <div className="animate-fade-in">
-          <div className="fix-card">
-            <div className="fix-header">
-              <Sparkles size={20} style={{ color: 'var(--primary-color)' }} />
-              <h3>College Name Normalisation</h3>
+        <div className="stack-md animate-fade-in">
+          <div className="card stack-sm">
+            <div className="card-header" style={{ marginBottom: 0 }}>
+              <h3 className="card-title"><Sparkles size={17} className="text-primary" /> College Name Normalisation</h3>
+              <button type="button" className="btn-primary btn-sm" onClick={() => runFix('college-names')}>Run Fix</button>
             </div>
-            <p style={{ color: 'var(--text-secondary)', marginBottom: '15px' }}>Strips whitespace and uppercases all college codes in the students table.</p>
-            <button className="btn-primary" onClick={() => runFix('college-names')}>Run Fix</button>
+            <p className="text-muted" style={{ margin: 0, fontSize: '0.875rem' }}>
+              Strips whitespace and uppercases all college codes in the students table.
+            </p>
           </div>
 
-          <div className="fix-card">
-            <div className="fix-header">
-              <Percent size={20} style={{ color: 'var(--primary-color)' }} />
-              <h3>Scholarship Percentage Normalisation</h3>
+          <div className="card stack-sm">
+            <div className="card-header" style={{ marginBottom: 0 }}>
+              <h3 className="card-title"><Percent size={17} className="text-primary" /> Scholarship Percentage Normalisation</h3>
+              <button type="button" className="btn-primary btn-sm" onClick={() => runFix('scholarships')}>Normalise Percentages</button>
             </div>
-            <p style={{ color: 'var(--text-secondary)', marginBottom: '15px' }}>Converts any percentage stored as a decimal (0.60 → 60.0) to 0–100 format.</p>
-            <button className="btn-primary" onClick={() => runFix('scholarships')}>Normalise Percentages</button>
+            <p className="text-muted" style={{ margin: 0, fontSize: '0.875rem' }}>
+              Converts any percentage stored as a decimal (0.60 &rarr; 60.0) to 0&ndash;100 format.
+            </p>
           </div>
 
-          <div className="fix-card">
-            <div className="fix-header">
-              <Wrench size={20} style={{ color: 'var(--primary-color)' }} />
-              <h3>Bulk Update: Financial Dimensions (D365)</h3>
+          <div className="card stack-md">
+            <div className="card-header" style={{ marginBottom: 0 }}>
+              <h3 className="card-title"><Wrench size={17} className="text-primary" /> Bulk Update: Financial Dimensions (D365)</h3>
+              <button type="button" className="btn-secondary btn-sm" onClick={handleDownloadTemplate}>
+                <Download size={14} /> Download Verified Template
+              </button>
             </div>
-            <p style={{ color: 'var(--text-secondary)', marginBottom: '15px' }}>Download the verified Excel template, fill your data, and upload it back to sync with the database.</p>
-            
-            <button className="btn-secondary" style={{ marginBottom: '20px' }} onClick={handleDownloadTemplate}>
-              <Download size={16} /> Download Verified Excel Template
-            </button>
+            <p className="text-muted" style={{ margin: 0, fontSize: '0.875rem' }}>
+              Download the verified Excel template, fill your data, and upload it back to sync with the database.
+            </p>
 
-            <label htmlFor="dim-upload" className="upload-zone" style={{ display: 'block' }}>
-              <Upload size={32} style={{ color: '#3b82f6', marginBottom: '10px' }} />
-              <div style={{ fontWeight: 'bold' }}>Click to Browse Excel File (.xlsx)</div>
-              <div style={{ fontSize: '12px', color: 'gray', marginTop: '5px' }}>Data will be processed and saved automatically</div>
+            <label htmlFor="dim-upload" className="dropzone">
+              <input
+                type="file"
+                id="dim-upload"
+                accept=".xlsx"
+                className="dropzone-input"
+                onChange={handleBulkDimensions}
+              />
+              <Upload size={22} />
+              <span className="dropzone-title">Click to Browse Excel File (.xlsx)</span>
+              <span className="dropzone-sub">Data will be processed and saved automatically</span>
             </label>
-            <input 
-              type="file" 
-              id="dim-upload" 
-              accept=".xlsx" 
-              style={{ display: 'none' }}
-              onChange={handleBulkDimensions}
-            />
           </div>
         </div>
       )}
 
       {activeTab === 'settings' && settings && (
-        <div className="animate-fade-in lookups-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '24px' }}>
-          <div style={{ gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(450px, 1fr))', gap: '24px' }}>
-            <section className="glass-panel" style={{ padding: '24px', display: 'flex', flexDirection: 'column', height: '100%' }}>
-              <div className="page-header" style={{ marginBottom: '20px' }}>
-                <h3 style={{ margin: 0 }}>Scholarship Types</h3>
+        <div className="stack-lg animate-fade-in">
+          <div className="form-grid cols-2">
+            <section className="card stack-md">
+              <div className="card-header" style={{ marginBottom: 0 }}>
+                <h3 className="card-title">Scholarship Types</h3>
               </div>
-              <div style={{ display: 'flex', gap: '10px', marginBottom: '15px' }}>
-                <input 
-                  type="text" 
-                  placeholder="New Scholarship Type (e.g. SCH: Excellence %)" 
-                  value={newScholarship} 
-                  onChange={e => setNewScholarship(e.target.value)} 
+              <div className="row-gap" style={{ flexWrap: 'nowrap' }}>
+                <input
+                  type="text"
+                  placeholder="New Scholarship Type (e.g. SCH: Excellence %)"
+                  value={newScholarship}
+                  onChange={e => setNewScholarship(e.target.value)}
                   onKeyDown={e => e.key === 'Enter' && handleAddScholarship()}
-                  style={{ flex: 1, maxWidth: '400px' }}
                 />
-                <button className="btn-primary" onClick={handleAddScholarship} style={{ padding: '0 20px' }}>
-                  <Plus size={16} /> Add
+                <button type="button" className="btn-primary" onClick={handleAddScholarship}>
+                  <Plus size={15} /> Add
                 </button>
               </div>
-              <div style={{ border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px' }}>
+              <div className="adm-dt-wrap">
                 <DataTable
                   columns={schColumns}
                   data={scholarshipTypes}
@@ -559,225 +567,228 @@ export default function Admin() {
               </div>
             </section>
 
-            <section className="glass-panel" style={{ padding: '24px', display: 'flex', flexDirection: 'column', height: '100%' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
-              <h3 style={{ margin: 0 }}>Scholarship Mappings</h3>
-              <div>
-                <label htmlFor="mapping-upload" className="btn-secondary" style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', cursor: 'pointer', padding: '8px 16px', borderRadius: '8px' }}>
-                  <Upload size={16} />
-                  <span>Bulk Upload (.xlsx)</span>
+            <section className="card stack-md">
+              <div className="card-header" style={{ marginBottom: 0 }}>
+                <h3 className="card-title">Scholarship Mappings</h3>
+                <label htmlFor="mapping-upload" className="btn-secondary btn-sm">
+                  <Upload size={14} /> Bulk Upload (.xlsx)
                 </label>
-                <input 
-                  type="file" 
-                  id="mapping-upload" 
-                  accept=".xlsx, .xls" 
+                <input
+                  type="file"
+                  id="mapping-upload"
+                  accept=".xlsx, .xls"
                   style={{ display: 'none' }}
                   onChange={handleUploadMappings}
                 />
               </div>
-            </div>
-            
-            <div style={{ display: 'flex', gap: '10px', marginBottom: '15px' }}>
-              <input 
-                type="text" 
-                placeholder="Charge Code (e.g. MeritHiScl)" 
-                value={newMappingCode} 
-                onChange={e => setNewMappingCode(e.target.value)} 
-                onKeyDown={e => e.key === 'Enter' && handleAddMapping()}
-                style={{ flex: 1, maxWidth: '300px' }}
-              />
-              <select 
-                value={newMappingType} 
-                onChange={e => setNewMappingType(e.target.value)}
-                style={{ flex: 1, maxWidth: '400px', padding: '10px', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.2)', background: 'var(--bg-color)', color: 'var(--text-color)' }}
-              >
-                <option value="">-- Select Scholarship Category --</option>
-                {scholarshipTypes.map((st) => (
-                  <option key={st.id} value={st.id}>{st.name}</option>
-                ))}
-              </select>
-              <button className="btn-primary" onClick={handleAddMapping} style={{ padding: '0 20px' }}>
-                <Plus size={16} /> Add
-              </button>
-            </div>
-            
-            <div style={{ border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px' }}>
-              <DataTable
-                columns={[
-                  { name: 'Charge Code', selector: (row: ScholarshipMappingItem) => row.charge_code, sortable: true },
-                  { name: 'Scholarship Category', selector: (row: ScholarshipMappingItem) => row.scholarship_type_name, sortable: true },
-                  { 
-                    name: 'Actions', 
-                    cell: (row: ScholarshipMappingItem) => (
-                      <button 
-                        onClick={() => handleDeleteMapping(row.id)}
-                        style={{ background: 'none', border: 'none', color: '#dc2626', cursor: 'pointer' }}
-                        title="Delete Mapping"
-                      >
-                        <Trash2 size={16} />
-                      </button>
-                    ),
-                    width: '100px',
-                    center: true
-                  }
-                ]}
-                data={scholarshipMappings}
-                customStyles={customStyles}
-                pagination
-                paginationPerPage={5}
-                paginationRowsPerPageOptions={[5, 10, 20]}
-                noHeader
-              />
-            </div>
-          </section>
-        </div>
 
-        <section className="glass-panel" style={{ padding: '24px', display: 'flex', flexDirection: 'column', height: '100%' }}>
-            <h3 style={{ margin: '0 0 20px 0' }}>Registered Colleges</h3>
-            <div style={{ display: 'flex', gap: '10px', marginBottom: '15px' }}>
-              <input 
-                type="text" 
-                placeholder="New College (e.g. ENG)" 
-                value={newCollege} 
-                onChange={e => setNewCollege(e.target.value)} 
-                onKeyDown={e => e.key === 'Enter' && handleAddLookup('VALID_COLLEGES', newCollege, setNewCollege)}
-                style={{ flex: 1 }}
-              />
-              <button className="btn-primary" onClick={() => handleAddLookup('VALID_COLLEGES', newCollege, setNewCollege)}>
-                <Plus size={16} /> Add
-              </button>
-            </div>
-            <div style={{ border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', maxHeight: '400px', overflowY: 'auto' }}>
-              <DataTable
-                columns={createColumns('VALID_COLLEGES')}
-                data={(settings.VALID_COLLEGES || []).map((v: string) => ({ value: v }))}
-                customStyles={customStyles}
-                noHeader
-              />
-            </div>
-          </section>
+              <div className="row-gap" style={{ flexWrap: 'nowrap' }}>
+                <input
+                  type="text"
+                  placeholder="Charge Code (e.g. MeritHiScl)"
+                  value={newMappingCode}
+                  onChange={e => setNewMappingCode(e.target.value)}
+                  onKeyDown={e => e.key === 'Enter' && handleAddMapping()}
+                />
+                <select value={newMappingType} onChange={e => setNewMappingType(e.target.value)}>
+                  <option value="">-- Category --</option>
+                  {scholarshipTypes.map((st) => (
+                    <option key={st.id} value={st.id}>{st.name}</option>
+                  ))}
+                </select>
+                <button type="button" className="btn-primary" onClick={handleAddMapping}>
+                  <Plus size={15} /> Add
+                </button>
+              </div>
 
-          <section className="glass-panel" style={{ padding: '24px', display: 'flex', flexDirection: 'column', height: '100%' }}>
-            <h3 style={{ margin: '0 0 20px 0' }}>Academic Terms</h3>
-            <div style={{ display: 'flex', gap: '10px', marginBottom: '15px' }}>
-              <input 
-                type="text" 
-                placeholder="New Term (e.g. Winter)" 
-                value={newTerm} 
-                onChange={e => setNewTerm(e.target.value)} 
-                onKeyDown={e => e.key === 'Enter' && handleAddLookup('VALID_TERMS', newTerm, setNewTerm)}
-                style={{ flex: 1 }}
-              />
-              <button className="btn-primary" onClick={() => handleAddLookup('VALID_TERMS', newTerm, setNewTerm)}>
-                <Plus size={16} /> Add
-              </button>
-            </div>
-            <div style={{ border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', maxHeight: '400px', overflowY: 'auto' }}>
-              <DataTable
-                columns={createColumns('VALID_TERMS')}
-                data={(settings.VALID_TERMS || []).map((v: string) => ({ value: v }))}
-                customStyles={customStyles}
-                noHeader
-              />
-            </div>
-          </section>
+              <div className="adm-dt-wrap">
+                <DataTable
+                  columns={[
+                    { name: 'Charge Code', selector: (row: ScholarshipMappingItem) => row.charge_code, sortable: true },
+                    { name: 'Scholarship Category', selector: (row: ScholarshipMappingItem) => row.scholarship_type_name, sortable: true },
+                    {
+                      name: 'Actions',
+                      cell: (row: ScholarshipMappingItem) => (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteMapping(row.id)}
+                          className="btn-icon btn-icon-danger"
+                          title="Delete Mapping"
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      ),
+                      width: '90px',
+                      center: true
+                    }
+                  ]}
+                  data={scholarshipMappings}
+                  customStyles={customStyles}
+                  pagination
+                  paginationPerPage={5}
+                  paginationRowsPerPageOptions={[5, 10, 20]}
+                  noHeader
+                />
+              </div>
+            </section>
+          </div>
 
-          <section className="glass-panel" style={{ padding: '24px', display: 'flex', flexDirection: 'column', height: '100%' }}>
-            <h3 style={{ margin: '0 0 20px 0' }}>Student Statuses</h3>
-            <div style={{ display: 'flex', gap: '10px', marginBottom: '15px' }}>
-              <input 
-                type="text" 
-                placeholder="New Status (e.g. Graduated)" 
-                value={newStatus} 
-                onChange={e => setNewStatus(e.target.value)} 
-                onKeyDown={e => e.key === 'Enter' && handleAddLookup('VALID_STATUSES', newStatus, setNewStatus)}
-                style={{ flex: 1 }}
-              />
-              <button className="btn-primary" onClick={() => handleAddLookup('VALID_STATUSES', newStatus, setNewStatus)}>
-                <Plus size={16} /> Add
-              </button>
-            </div>
-            <div style={{ border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', maxHeight: '400px', overflowY: 'auto' }}>
-              <DataTable
-                columns={createColumns('VALID_STATUSES')}
-                data={(settings.VALID_STATUSES || []).map((v: string) => ({ value: v }))}
-                customStyles={customStyles}
-                noHeader
-              />
-            </div>
-          </section>
+          <div className="form-grid cols-3">
+            <section className="card stack-md">
+              <div className="card-header" style={{ marginBottom: 0 }}>
+                <h3 className="card-title">Registered Colleges</h3>
+              </div>
+              <div className="row-gap" style={{ flexWrap: 'nowrap' }}>
+                <input
+                  type="text"
+                  placeholder="New College (e.g. ENG)"
+                  value={newCollege}
+                  onChange={e => setNewCollege(e.target.value)}
+                  onKeyDown={e => e.key === 'Enter' && handleAddLookup('VALID_COLLEGES', newCollege, setNewCollege)}
+                />
+                <button type="button" className="btn-primary" onClick={() => handleAddLookup('VALID_COLLEGES', newCollege, setNewCollege)}>
+                  <Plus size={15} /> Add
+                </button>
+              </div>
+              <div className="adm-dt-wrap adm-dt-scroll">
+                <DataTable
+                  columns={createColumns('VALID_COLLEGES')}
+                  data={(settings.VALID_COLLEGES || []).map((v: string) => ({ value: v }))}
+                  customStyles={customStyles}
+                  noHeader
+                />
+              </div>
+            </section>
 
+            <section className="card stack-md">
+              <div className="card-header" style={{ marginBottom: 0 }}>
+                <h3 className="card-title">Academic Terms</h3>
+              </div>
+              <div className="row-gap" style={{ flexWrap: 'nowrap' }}>
+                <input
+                  type="text"
+                  placeholder="New Term (e.g. Winter)"
+                  value={newTerm}
+                  onChange={e => setNewTerm(e.target.value)}
+                  onKeyDown={e => e.key === 'Enter' && handleAddLookup('VALID_TERMS', newTerm, setNewTerm)}
+                />
+                <button type="button" className="btn-primary" onClick={() => handleAddLookup('VALID_TERMS', newTerm, setNewTerm)}>
+                  <Plus size={15} /> Add
+                </button>
+              </div>
+              <div className="adm-dt-wrap adm-dt-scroll">
+                <DataTable
+                  columns={createColumns('VALID_TERMS')}
+                  data={(settings.VALID_TERMS || []).map((v: string) => ({ value: v }))}
+                  customStyles={customStyles}
+                  noHeader
+                />
+              </div>
+            </section>
+
+            <section className="card stack-md">
+              <div className="card-header" style={{ marginBottom: 0 }}>
+                <h3 className="card-title">Student Statuses</h3>
+              </div>
+              <div className="row-gap" style={{ flexWrap: 'nowrap' }}>
+                <input
+                  type="text"
+                  placeholder="New Status (e.g. Graduated)"
+                  value={newStatus}
+                  onChange={e => setNewStatus(e.target.value)}
+                  onKeyDown={e => e.key === 'Enter' && handleAddLookup('VALID_STATUSES', newStatus, setNewStatus)}
+                />
+                <button type="button" className="btn-primary" onClick={() => handleAddLookup('VALID_STATUSES', newStatus, setNewStatus)}>
+                  <Plus size={15} /> Add
+                </button>
+              </div>
+              <div className="adm-dt-wrap adm-dt-scroll">
+                <DataTable
+                  columns={createColumns('VALID_STATUSES')}
+                  data={(settings.VALID_STATUSES || []).map((v: string) => ({ value: v }))}
+                  customStyles={customStyles}
+                  noHeader
+                />
+              </div>
+            </section>
+          </div>
         </div>
       )}
 
       {activeTab === 'audit' && (
-        <div className="animate-fade-in">
-          <div className="audit-stats">
-            <div className="audit-chart-container">
-              <h4 style={{ textAlign: 'center', margin: '0 0 15px 0', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
-                <PieChartIcon size={17} style={{ color: 'var(--primary-color)' }} /> Logs Count by Action Type
-              </h4>
-              <ResponsiveContainer width="100%" height="90%">
-                <PieChart>
-                  <Pie
-                    data={actionChartData}
-                    cx="50%"
-                    cy="50%"
-                    innerRadius={60}
-                    outerRadius={100}
-                    paddingAngle={5}
-                    dataKey="value"
-                  >
-                    {actionChartData.map((_, index) => (
-                      <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                    ))}
-                  </Pie>
-                  <Tooltip contentStyle={{ background: '#1a1f2e', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px' }} />
-                  <Legend verticalAlign="bottom" height={36}/>
-                </PieChart>
-              </ResponsiveContainer>
+        <div className="stack-lg animate-fade-in">
+          <div className="adm-audit-charts">
+            <div className="card adm-chart-box">
+              <div className="card-header" style={{ marginBottom: '12px' }}>
+                <h4 className="card-title"><PieChartIcon size={16} className="text-primary" /> Logs Count by Action Type</h4>
+              </div>
+              <div style={{ flex: 1, minHeight: 0 }}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={actionChartData}
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={56}
+                      outerRadius={92}
+                      paddingAngle={4}
+                      dataKey="value"
+                    >
+                      {actionChartData.map((_, index) => (
+                        <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
+                      ))}
+                    </Pie>
+                    <Tooltip contentStyle={{ backgroundColor: 'var(--surface-color)', borderColor: 'var(--border-strong)', borderRadius: '8px', boxShadow: 'var(--shadow-md)' }} />
+                    <Legend verticalAlign="bottom" height={32} />
+                  </PieChart>
+                </ResponsiveContainer>
+              </div>
             </div>
-            
-            <div className="audit-chart-container">
-              <h4 style={{ textAlign: 'center', margin: '0 0 15px 0', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
-                <Activity size={17} style={{ color: 'var(--primary-color)' }} /> User Activity Volume
-              </h4>
-              <ResponsiveContainer width="100%" height="90%">
-                <BarChart data={userChartData} layout="vertical" margin={{ top: 5, right: 30, left: 20, bottom: 5 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" />
-                  <XAxis type="number" stroke="rgba(255,255,255,0.5)" />
-                  <YAxis dataKey="name" type="category" stroke="rgba(255,255,255,0.5)" width={80} />
-                  <Tooltip contentStyle={{ background: '#1a1f2e', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px' }} cursor={{fill: 'rgba(255,255,255,0.05)'}}/>
-                  <Bar dataKey="count" fill="#00897b" radius={[0, 4, 4, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
+
+            <div className="card adm-chart-box">
+              <div className="card-header" style={{ marginBottom: '12px' }}>
+                <h4 className="card-title"><Activity size={16} className="text-primary" /> User Activity Volume</h4>
+              </div>
+              <div style={{ flex: 1, minHeight: 0 }}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={userChartData} layout="vertical" margin={{ top: 5, right: 24, left: 16, bottom: 5 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--border-color)" />
+                    <XAxis type="number" stroke="var(--text-secondary)" tick={{ fontSize: 12 }} />
+                    <YAxis dataKey="name" type="category" stroke="var(--text-secondary)" width={84} tick={{ fontSize: 12 }} />
+                    <Tooltip contentStyle={{ backgroundColor: 'var(--surface-color)', borderColor: 'var(--border-strong)', borderRadius: '8px', boxShadow: 'var(--shadow-md)' }} />
+                    <Bar dataKey="count" fill="#16325b" radius={[0, 4, 4, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
             </div>
           </div>
 
-          <div className="audit-table-wrapper">
-            <table className="audit-table">
-              <thead>
-                <tr>
-                  <th>Time</th>
-                  <th>User</th>
-                  <th>Action</th>
-                  <th>Target</th>
-                  <th>Detail</th>
-                </tr>
-              </thead>
-              <tbody>
-                {logs.map((l) => (
-                  <tr key={l.id}>
-                    <td style={{ whiteSpace: 'nowrap' }}>{new Date(l.time).toLocaleString()}</td>
-                    <td>{l.user}</td>
-                    <td><span style={{ background: 'rgba(255,255,255,0.1)', padding: '3px 8px', borderRadius: '4px', fontSize: '12px' }}>{l.action}</span></td>
-                    <td>{l.target}</td>
-                    <td>{l.detail}</td>
+          <div className="card card-flush">
+            <div className="table-wrapper" style={{ maxHeight: '480px', overflowY: 'auto', border: 'none', borderRadius: 0 }}>
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>User</th>
+                    <th>Action</th>
+                    <th>Target</th>
+                    <th>Detail</th>
                   </tr>
-                ))}
-                {logs.length === 0 && <tr><td colSpan={5} style={{ textAlign: 'center', color: 'gray' }}>No audit logs found.</td></tr>}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {logs.map((l) => (
+                    <tr key={l.id}>
+                      <td style={{ whiteSpace: 'nowrap' }}>{new Date(l.time).toLocaleString()}</td>
+                      <td>{l.user}</td>
+                      <td><span className="badge badge-neutral">{l.action}</span></td>
+                      <td>{l.target}</td>
+                      <td>{l.detail}</td>
+                    </tr>
+                  ))}
+                  {logs.length === 0 && <tr><td colSpan={5} style={{ textAlign: 'center', padding: '24px' }} className="text-muted">No audit logs found.</td></tr>}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}

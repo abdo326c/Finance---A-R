@@ -5,6 +5,7 @@ import { api } from '../utils/api';
 import { useLookups } from '../context/useLookups';
 import { useToast } from '../context/useToast';
 import { getApiErrorMessage } from '../utils/apiError';
+import PageHeader from '../components/PageHeader';
 
 const FORMATS = [
   "Accounting Summary",
@@ -222,26 +223,37 @@ export default function Reports() {
   }, [processedData, startIndex, totalRows]);
 
   return (
-    <div className="page-container reports-container">
-      <header className="page-header">
-        <h1 className="page-title">Financial Management Reports</h1>
-        <p className="page-subtitle">Generate dynamic reports with advanced filtering capabilities.</p>
-      </header>
+    <div className="page-container">
+      <PageHeader
+        title="Financial Management Reports"
+        subtitle="Generate dynamic accounting and student reports with column filtering and Excel export."
+        actions={
+          reportData.data.length > 0 ? (
+            <button type="button" onClick={downloadExcel} className="btn-success">
+              <Download size={16} /> Export to Excel
+            </button>
+          ) : undefined
+        }
+      />
 
-      <div className="reports-layout-top">
-        <section className="reports-config-panel glass-panel animate-fade-in">
-          <div className="config-header" onClick={() => setConfigOpen(!configOpen)} style={{ cursor: 'pointer' }}>
-            <div className="sidebar-title" style={{ marginBottom: 0, borderBottom: 'none', paddingBottom: 0 }}>
-              <Settings size={18} /> Configuration
-            </div>
-            <button className="btn-toggle-config">
-              {configOpen ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
+      <div className="stack-lg">
+        <section className="card">
+          <div className="rep-config-toggle" onClick={() => setConfigOpen(!configOpen)}>
+            <h2 className="card-title">
+              <Settings size={16} /> Report Configuration
+            </h2>
+            <button
+              type="button"
+              className="btn-icon"
+              aria-label={configOpen ? 'Collapse configuration' : 'Expand configuration'}
+            >
+              {configOpen ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
             </button>
           </div>
-          
+
           {configOpen && (
-            <form onSubmit={handleGenerate} className="reports-form-grid">
-              <div className="form-row-top">
+            <form onSubmit={handleGenerate} className="rep-config-body">
+              <div className="form-grid cols-3">
                 <div className="form-group">
                   <label>Report Format</label>
                   <select value={format} onChange={e => setFormat(e.target.value)} required>
@@ -251,17 +263,17 @@ export default function Reports() {
 
                 <div className="form-group">
                   <label>Date Range (Optional)</label>
-                  <div className="date-inputs-row">
+                  <div className="rep-date-row">
                     <input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} />
-                    <span className="date-separator">to</span>
+                    <span className="rep-date-sep">to</span>
                     <input type="date" value={endDate} onChange={e => setEndDate(e.target.value)} />
                   </div>
                 </div>
 
                 <div className="form-group">
                   <label>Year</label>
-                  <select 
-                    value={years.length > 0 ? years[0].toString() : ""} 
+                  <select
+                    value={years.length > 0 ? years[0].toString() : ""}
                     onChange={e => {
                       const val = e.target.value;
                       setYears(val ? [parseInt(val)] : []);
@@ -275,12 +287,12 @@ export default function Reports() {
                 </div>
               </div>
 
-              <div className="form-row-bottom">
-                <div className="filter-group">
-                  <label>Colleges</label>
-                  <div className="checkbox-row">
+              <div className="rep-check-groups">
+                <div className="rep-check-group">
+                  <span className="form-label">Colleges</span>
+                  <div className="rep-check-row">
                     {availableColleges.map(c => (
-                      <label key={c} className="custom-checkbox">
+                      <label key={c} className="checkbox-label">
                         <input type="checkbox" checked={colleges.includes(c)} onChange={() => handleMultiSelect(setColleges, c)} />
                         <span>{c}</span>
                       </label>
@@ -288,123 +300,119 @@ export default function Reports() {
                   </div>
                 </div>
 
-                <div className="filter-group">
-                  <label>Terms</label>
-                  <div className="checkbox-row">
+                <div className="rep-check-group">
+                  <span className="form-label">Terms</span>
+                  <div className="rep-check-row">
                     {availableTerms.map(t => (
-                      <label key={t} className="custom-checkbox">
+                      <label key={t} className="checkbox-label">
                         <input type="checkbox" checked={terms.includes(t)} onChange={() => handleMultiSelect(setTerms, t)} />
                         <span>{t}</span>
                       </label>
                     ))}
                   </div>
                 </div>
-                
-                <div className="action-group">
-                  <button type="submit" className="btn-generate" disabled={loading}>
-                    {loading ? <div className="spinner-small"></div> : <FileBarChart size={18} />}
-                    Generate Report
-                  </button>
-                </div>
+
+                <button type="submit" className="btn-primary" disabled={loading}>
+                  {loading ? <span className="spinner-small" /> : <FileBarChart size={16} />}
+                  Generate Report
+                </button>
               </div>
             </form>
           )}
         </section>
 
-        <section className="reports-content glass-panel animate-fade-in">
-          {!hasGenerated ? (
-            <div className="empty-state">
-              <FileBarChart size={48} style={{ opacity: 0.5, marginBottom: '16px' }} />
-              <h3>No Report Generated</h3>
-              <p>Select your filters and click generate to view data.</p>
+        {!hasGenerated ? (
+          <div className="empty-state">
+            <div className="empty-state-icon"><FileBarChart size={20} /></div>
+            <h3>No Report Generated</h3>
+            <p>Select your filters above and click Generate Report to view tabular results.</p>
+          </div>
+        ) : loading ? (
+          <div className="empty-state">
+            <div className="spinner-large" />
+            <p>Aggregating financial data...</p>
+          </div>
+        ) : reportData.data.length === 0 ? (
+          <div className="empty-state">
+            <div className="empty-state-icon"><FileBarChart size={20} /></div>
+            <h3>No Data Found</h3>
+            <p>Your filter criteria did not match any records.</p>
+          </div>
+        ) : (
+          <section className="card card-flush animate-fade-in">
+            <div className="card-header" style={{ padding: '16px 20px', marginBottom: 0 }}>
+              <h2 className="card-title">{format}</h2>
+              <span className="badge badge-neutral">{totalRows.toLocaleString()} rows</span>
             </div>
-          ) : loading ? (
-            <div className="empty-state">
-              <div className="spinner-large"></div>
-              <p>Aggregating financial data...</p>
-            </div>
-          ) : reportData.data.length === 0 ? (
-            <div className="empty-state">
-              <h3>No Data Found</h3>
-              <p>Your filter criteria did not match any records.</p>
-            </div>
-          ) : (
-            <div className="results-container">
-              <div className="results-header">
-                <h3>{format}</h3>
-                <button onClick={downloadExcel} className="btn-download-excel">
-                  <Download size={16} /> Export to Excel
-                </button>
-              </div>
-              <div className="table-responsive">
-                <table className="data-table reports-table">
-                  <thead style={{ position: 'sticky', top: 0, zIndex: 1 }}>
-                    <tr>
-                      {reportData.columns.map((col, i) => (
-                        <th key={i} style={{ minWidth: '150px' }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer' }} onClick={() => handleSort(col)}>
-                            <span>{col}</span>
-                            <span style={{ fontSize: '0.8rem', opacity: sortConfig?.key === col ? 1 : 0.3 }}>
-                              {sortConfig?.key === col ? (sortConfig.direction === 'asc' ? '▲' : '▼') : '↕'}
-                            </span>
-                          </div>
-                          <input 
-                            type="text" 
-                            placeholder={`Filter ${col}...`} 
-                            value={columnFilters[col] || ''}
-                            onChange={(e) => handleFilterChange(col, e.target.value)}
-                            onClick={(e) => e.stopPropagation()}
-                            style={{ width: '100%', marginTop: '8px', padding: '6px 8px', fontSize: '0.75rem', fontWeight: 'normal', border: '1px solid var(--border-color)', borderRadius: '4px', background: 'var(--bg-color)', color: 'var(--text-primary)', outline: 'none' }}
-                          />
-                        </th>
+
+            <div className="table-wrapper rep-table-scroll" style={{ border: 'none', borderRadius: 0 }}>
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    {reportData.columns.map((col, i) => (
+                      <th key={i} style={{ minWidth: '150px', verticalAlign: 'top' }}>
+                        <div className="rep-col-sort" onClick={() => handleSort(col)}>
+                          <span>{col}</span>
+                          <span style={{ opacity: sortConfig?.key === col ? 1 : 0.35 }}>
+                            {sortConfig?.key === col ? (sortConfig.direction === 'asc' ? '▲' : '▼') : '↕'}
+                          </span>
+                        </div>
+                        <input
+                          type="text"
+                          className="rep-col-filter"
+                          placeholder={`Filter ${col}...`}
+                          value={columnFilters[col] || ''}
+                          onChange={(e) => handleFilterChange(col, e.target.value)}
+                          onClick={(e) => e.stopPropagation()}
+                        />
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {paginatedData.map((row, i) => (
+                    <tr key={i} className={(row["Student Name"] === "TOTAL" || row["Student Name"] === "SUBTOTAL") ? "total-row" : ""}>
+                      {reportData.columns.map((col, j) => (
+                        <td key={j} className={typeof row[col] === 'number' ? 'num-col' : ''}>
+                          {formatValue(col, row[col])}
+                        </td>
                       ))}
                     </tr>
-                  </thead>
-                  <tbody>
-                    {paginatedData.map((row, i) => (
-                      <tr key={i} className={(row["Student Name"] === "TOTAL" || row["Student Name"] === "SUBTOTAL") ? "total-row" : ""}>
-                        {reportData.columns.map((col, j) => (
-                          <td key={j} className={typeof row[col] === 'number' ? 'text-right' : ''}>
-                            {formatValue(col, row[col])}
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              
-              {totalPages > 1 && (
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '16px', borderTop: '1px solid var(--border-color)', background: 'var(--surface-color)', borderRadius: '0 0 var(--glass-radius) var(--glass-radius)' }}>
-                  <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
-                    Showing {startIndex + 1} to {Math.min(startIndex + rowsPerPage, totalRows)} of {totalRows} entries
-                  </span>
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    <button 
-                      className="btn-secondary" 
-                      onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
-                      disabled={currentPage === 1}
-                      style={{ padding: '4px 12px', fontSize: '0.85rem' }}
-                    >
-                      Previous
-                    </button>
-                    <span style={{ display: 'flex', alignItems: 'center', padding: '0 8px', fontSize: '0.85rem', fontWeight: 600 }}>
-                      Page {currentPage} of {totalPages}
-                    </span>
-                    <button 
-                      className="btn-secondary" 
-                      onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
-                      disabled={currentPage === totalPages}
-                      style={{ padding: '4px 12px', fontSize: '0.85rem' }}
-                    >
-                      Next
-                    </button>
-                  </div>
-                </div>
-              )}
+                  ))}
+                </tbody>
+              </table>
             </div>
-          )}
-        </section>
+
+            {totalPages > 1 && (
+              <div className="rep-pagination">
+                <span className="rep-page-info">
+                  Showing {startIndex + 1} to {Math.min(startIndex + rowsPerPage, totalRows)} of {totalRows} entries
+                </span>
+                <div className="row-gap">
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                    disabled={currentPage === 1}
+                  >
+                    Previous
+                  </button>
+                  <span className="rep-page-info" style={{ fontWeight: 600 }}>
+                    Page {currentPage} of {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+                    disabled={currentPage === totalPages}
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
       </div>
     </div>
   );
