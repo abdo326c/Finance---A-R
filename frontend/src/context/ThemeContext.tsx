@@ -3,11 +3,11 @@ import { ThemeContext, type Theme } from './useTheme';
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [theme, setTheme] = useState<Theme>(() => {
-    const savedTheme = localStorage.getItem('nu-ar-theme');
+    const savedTheme = localStorage.getItem('nu-ar-studio-theme');
     if (savedTheme === 'light' || savedTheme === 'dark') {
       return savedTheme;
     }
-    return 'light';
+    return 'dark';
   });
 
   useEffect(() => {
@@ -19,7 +19,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       root.classList.add('light');
       root.classList.remove('dark');
     }
-    localStorage.setItem('nu-ar-theme', theme);
+    localStorage.setItem('nu-ar-studio-theme', theme);
   }, [theme]);
 
   const toggleTheme = () => {

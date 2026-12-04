@@ -142,7 +142,7 @@ export default function BatchManagement() {
         </button>
       </div>
 
-      <div className="card stack-lg">
+      <div className="stack-lg">
         {errorMsg && (
           <div className="alert alert-danger" style={{ marginBottom: 0 }}>
             <div className="alert-body"><AlertTriangle size={16} /><span>{errorMsg}</span></div>
@@ -182,9 +182,30 @@ export default function BatchManagement() {
               </div>
             )}
 
-            <div className="stack-md">
-              <div className="card-header" style={{ marginBottom: 0 }}>
-                <h3 className="card-title">Active Ledger Batches</h3>
+            <div className="ledger-sheet">
+              <div className="ledger-telemetry">
+                <div className="telemetry-metrics">
+                  <div className="telemetry-metric">
+                    <span className="telemetry-label">Active Batches</span>
+                    <span className="telemetry-value numeric">{activeBatches.length}</span>
+                  </div>
+                  <div className="telemetry-metric">
+                    <span className="telemetry-label">Total Records</span>
+                    <span className="telemetry-value numeric">{activeBatches.reduce((sum, b) => sum + b.records, 0).toLocaleString()}</span>
+                  </div>
+                  <div className="telemetry-metric">
+                    <span className="telemetry-label">Total Debit</span>
+                    <span className="telemetry-value numeric text-danger">
+                      {activeBatches.reduce((sum, b) => sum + b.total_debit, 0).toLocaleString('en-US', { minimumFractionDigits: 2 })} EGP
+                    </span>
+                  </div>
+                  <div className="telemetry-metric">
+                    <span className="telemetry-label">Total Credit</span>
+                    <span className="telemetry-value numeric text-success">
+                      {activeBatches.reduce((sum, b) => sum + b.total_credit, 0).toLocaleString('en-US', { minimumFractionDigits: 2 })} EGP
+                    </span>
+                  </div>
+                </div>
               </div>
 
               {loading ? (
@@ -206,16 +227,16 @@ export default function BatchManagement() {
                     <tbody>
                       {activeBatches.map(b => (
                         <tr key={`${b.batch_id}-${b.type}`}>
-                          <td><strong>{b.batch_id}</strong></td>
-                          <td>{b.type}</td>
-                          <td className="num-col">{b.records}</td>
-                          <td className={`num-col ${b.total_debit > 0 ? 'text-danger' : ''}`}>
+                          <td className="numeric"><strong>{b.batch_id}</strong></td>
+                          <td><span className="badge badge-neutral">{b.type}</span></td>
+                          <td className="num-col numeric">{b.records}</td>
+                          <td className={`num-col numeric ${b.total_debit > 0 ? 'text-danger' : ''}`}>
                             {b.total_debit.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                           </td>
-                          <td className={`num-col ${b.total_credit > 0 ? 'text-success' : ''}`}>
+                          <td className={`num-col numeric ${b.total_credit > 0 ? 'text-success' : ''}`}>
                             {b.total_credit.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                           </td>
-                          <td>{new Date(b.uploaded_at).toLocaleString()}</td>
+                          <td className="numeric">{new Date(b.uploaded_at).toLocaleString()}</td>
                           <td>
                             <div className="row-gap">
                               <button type="button" onClick={() => handleDownload(b.batch_id)} className="btn-secondary btn-sm">
@@ -247,9 +268,30 @@ export default function BatchManagement() {
         )}
 
         {activeTab === 'deleted' && (
-          <div className="stack-md">
-            <div className="card-header" style={{ marginBottom: 0 }}>
-              <h3 className="card-title">Deleted Batch History</h3>
+          <div className="ledger-sheet">
+            <div className="ledger-telemetry">
+              <div className="telemetry-metrics">
+                <div className="telemetry-metric">
+                  <span className="telemetry-label">Deleted Batches</span>
+                  <span className="telemetry-value numeric">{deletedBatches.length}</span>
+                </div>
+                <div className="telemetry-metric">
+                  <span className="telemetry-label">Records Reversed</span>
+                  <span className="telemetry-value numeric">{deletedBatches.reduce((sum, b) => sum + b.records, 0).toLocaleString()}</span>
+                </div>
+                <div className="telemetry-metric">
+                  <span className="telemetry-label">Debit Reversed</span>
+                  <span className="telemetry-value numeric">
+                    {deletedBatches.reduce((sum, b) => sum + b.total_debit, 0).toLocaleString('en-US', { minimumFractionDigits: 2 })} EGP
+                  </span>
+                </div>
+                <div className="telemetry-metric">
+                  <span className="telemetry-label">Credit Reversed</span>
+                  <span className="telemetry-value numeric">
+                    {deletedBatches.reduce((sum, b) => sum + b.total_credit, 0).toLocaleString('en-US', { minimumFractionDigits: 2 })} EGP
+                  </span>
+                </div>
+              </div>
             </div>
             {loading ? (
               <div style={{ display: 'flex', justifyContent: 'center', padding: '32px' }}><div className="spinner-large" /></div>
@@ -270,13 +312,13 @@ export default function BatchManagement() {
                   <tbody>
                     {deletedBatches.map(b => (
                       <tr key={b.id}>
-                        <td className="text-muted" style={{ textDecoration: 'line-through' }}>{b.batch_id}</td>
+                        <td className="text-muted numeric" style={{ textDecoration: 'line-through' }}>{b.batch_id}</td>
                         <td>{b.type}</td>
-                        <td className="num-col">{b.records}</td>
-                        <td className="num-col">{b.total_debit.toLocaleString('en-US', { minimumFractionDigits: 2 })}</td>
-                        <td className="num-col">{b.total_credit.toLocaleString('en-US', { minimumFractionDigits: 2 })}</td>
+                        <td className="num-col numeric">{b.records}</td>
+                        <td className="num-col numeric">{b.total_debit.toLocaleString('en-US', { minimumFractionDigits: 2 })}</td>
+                        <td className="num-col numeric">{b.total_credit.toLocaleString('en-US', { minimumFractionDigits: 2 })}</td>
                         <td>{b.deleted_by}</td>
-                        <td>{new Date(b.deleted_at).toLocaleString()}</td>
+                        <td className="numeric">{new Date(b.deleted_at).toLocaleString()}</td>
                       </tr>
                     ))}
                     {deletedBatches.length === 0 && (

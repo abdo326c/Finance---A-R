@@ -1,9 +1,8 @@
 import { useState } from 'react';
-import { NavLink, useNavigate } from 'react-router-dom';
+import { NavLink } from 'react-router-dom';
 import {
   LayoutDashboard,
   FileText,
-  LogOut,
   FileBarChart,
   Calculator,
   UserPlus,
@@ -21,207 +20,189 @@ import './Sidebar.css';
 import { getUserRole } from '../utils/auth';
 
 export default function Sidebar({
-  isOpen,
-  setIsOpen,
+  mobileOpen,
+  setMobileOpen,
 }: {
-  isOpen?: boolean;
-  setIsOpen?: (val: boolean) => void;
+  mobileOpen: boolean;
+  setMobileOpen: (val: boolean) => void;
 }) {
-  const navigate = useNavigate();
-  const username = localStorage.getItem('username') || 'User';
   const [role] = useState(() => getUserRole());
   const canWrite = role === 'Admin' || role === 'Editor';
 
-  const handleLogout = () => {
-    localStorage.removeItem('token');
-    localStorage.removeItem('user_role');
-    localStorage.removeItem('username');
-    navigate('/login');
-  };
-
   const closeOnMobile = () => {
-    if (window.innerWidth <= 768 && setIsOpen) {
-      setIsOpen(false);
+    if (window.innerWidth <= 768) {
+      setMobileOpen(false);
     }
   };
 
   return (
     <>
-      {isOpen && (
+      {mobileOpen && (
         <div
           className="sidebar-backdrop"
-          onClick={() => setIsOpen && setIsOpen(false)}
+          onClick={() => setMobileOpen(false)}
         />
       )}
-      <aside
-        className={`sidebar ${!isOpen ? 'desktop-closed' : ''} ${
-          isOpen ? 'mobile-open' : ''
-        }`}
-      >
-        <div className="sidebar-header">
-          <div className="sidebar-brand">
-            <div className="brand-crest">NU</div>
-            <div className="brand-copy">
-              <span className="brand-org">Nile University</span>
-              <span className="brand-product">Finance &amp; A/R</span>
-            </div>
+      <aside className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`}>
+        <button
+          type="button"
+          className="btn-icon sidebar-mobile-close"
+          onClick={() => setMobileOpen(false)}
+          aria-label="Close navigation"
+        >
+          <X size={18} />
+        </button>
+
+        <div className="app-brand">
+          <div className="brand-badge">NU</div>
+          <div className="brand-info">
+            <span className="brand-name">Finance &amp; A/R</span>
+            <span className="brand-tag">LEDGER STUDIO</span>
           </div>
-          {setIsOpen && (
-            <button
-              type="button"
-              className="mobile-close-btn"
-              onClick={() => setIsOpen(false)}
-              aria-label="Close navigation"
-            >
-              <X size={18} />
-            </button>
-          )}
         </div>
 
         <nav
-          className="sidebar-nav"
+          className="nav-menu"
           onClick={(e) => {
             if ((e.target as HTMLElement).closest('a')) closeOnMobile();
           }}
         >
-          <div className="sidebar-title">Overview</div>
+          <div className="nav-section-label">Analytics</div>
 
           <NavLink
             to="/dashboard"
-            className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+            title="Executive Dashboard"
+            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
           >
-            <LayoutDashboard size={17} />
-            <span>Dashboard</span>
+            <LayoutDashboard size={16} />
+            <span className="nav-label-text">Dashboard</span>
           </NavLink>
 
           <NavLink
             to="/explorer"
-            className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+            title="Student Explorer"
+            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
           >
-            <Search size={17} />
-            <span>Student Explorer</span>
+            <Search size={16} />
+            <span className="nav-label-text">Student Explorer</span>
           </NavLink>
 
           <NavLink
             to="/statement"
-            className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+            title="Statement of Account"
+            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
           >
-            <FileText size={17} />
-            <span>Statement</span>
+            <FileText size={16} />
+            <span className="nav-label-text">Statement</span>
           </NavLink>
 
           <NavLink
             to="/reports"
-            className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+            title="Management Reports"
+            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
           >
-            <FileBarChart size={17} />
-            <span>Reports</span>
+            <FileBarChart size={16} />
+            <span className="nav-label-text">Reports</span>
           </NavLink>
 
-          <div className="sidebar-title">Operations</div>
+          <div className="nav-section-label">Operations</div>
 
           {canWrite && (
             <NavLink
               to="/registration"
-              className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+              title="Student Registration"
+              className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
             >
-              <UserPlus size={17} />
-              <span>Registration</span>
+              <UserPlus size={16} />
+              <span className="nav-label-text">Registration</span>
             </NavLink>
           )}
 
           <NavLink
             to="/scholarships"
-            className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+            title="Scholarships"
+            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
           >
-            <Award size={17} />
-            <span>Scholarships</span>
+            <Award size={16} />
+            <span className="nav-label-text">Scholarships</span>
           </NavLink>
 
           <NavLink
             to="/policies"
-            className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+            title="Financial Policies"
+            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
           >
-            <BookOpen size={17} />
-            <span>Policies</span>
+            <BookOpen size={16} />
+            <span className="nav-label-text">Policies</span>
           </NavLink>
 
           {canWrite && (
             <NavLink
               to="/operations"
-              className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+              title="Post Manual Transaction"
+              className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
             >
-              <Calculator size={17} />
-              <span>Operations</span>
+              <Calculator size={16} />
+              <span className="nav-label-text">Operations</span>
             </NavLink>
           )}
 
           {canWrite && (
             <NavLink
               to="/bulk"
-              className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+              title="Bulk Operations & PowerCampus Sync"
+              className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
             >
-              <FileSpreadsheet size={17} />
-              <span>Bulk Operations</span>
+              <FileSpreadsheet size={16} />
+              <span className="nav-label-text">Bulk Operations</span>
             </NavLink>
           )}
 
-          <div className="sidebar-title">Integrations</div>
+          <div className="nav-section-label">Integrations</div>
 
           <NavLink
             to="/d365"
-            className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+            title="Dynamics 365 FTI Export"
+            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
           >
-            <RefreshCw size={17} />
-            <span>D365 Export</span>
+            <RefreshCw size={16} />
+            <span className="nav-label-text">D365 Export</span>
           </NavLink>
 
           <NavLink
             to="/reconciliation"
-            className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+            title="Account Reconciliation"
+            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
           >
-            <ArrowLeftRight size={17} />
-            <span>Reconciliation</span>
+            <ArrowLeftRight size={16} />
+            <span className="nav-label-text">Reconciliation</span>
           </NavLink>
 
-          <div className="sidebar-title">Administration</div>
+          <div className="nav-section-label">System</div>
 
           <NavLink
             to="/batches"
-            className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+            title="Batch Management"
+            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
           >
-            <Archive size={17} />
-            <span>Batch Management</span>
+            <Archive size={16} />
+            <span className="nav-label-text">Batch Management</span>
           </NavLink>
 
           {role === 'Admin' && (
             <NavLink
               to="/admin"
-              className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+              title="System Admin"
+              className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
             >
-              <ShieldCheck size={17} />
-              <span>System Admin</span>
+              <ShieldCheck size={16} />
+              <span className="nav-label-text">System Admin</span>
             </NavLink>
           )}
         </nav>
 
-        <div className="sidebar-footer">
-          <div className="user-profile">
-            <div className="avatar">{username.charAt(0).toUpperCase()}</div>
-            <div className="user-info">
-              <p className="user-name">{username}</p>
-              <p className="user-role">{role}</p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="btn-logout-sidebar"
-          >
-            <LogOut size={15} />
-            <span>Sign Out</span>
-          </button>
+        <div className="sidebar-footer-credit">
+          <span>Finance Team &middot; Abdelrahman Mohamed</span>
         </div>
       </aside>
     </>

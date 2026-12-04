@@ -39,7 +39,7 @@ interface ScholarshipMappingItem {
   scholarship_type_name: string;
 }
 
-const COLORS = ['#0d47a1', '#00897b', '#fb8c00', '#5e35b1', '#e53935'];
+const COLORS = ['#14b8a6', '#f59e0b', '#22c55e', '#60a5fa', '#a78bfa'];
 
 export default function Admin() {
   const { refreshLookups } = useLookups();
@@ -738,7 +738,7 @@ export default function Admin() {
                         <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
                       ))}
                     </Pie>
-                    <Tooltip contentStyle={{ backgroundColor: 'var(--surface-color)', borderColor: 'var(--border-strong)', borderRadius: '8px', boxShadow: 'var(--shadow-md)' }} />
+                    <Tooltip contentStyle={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-color)', color: 'var(--text-primary)', borderRadius: '8px', boxShadow: 'var(--shadow-modal)' }} />
                     <Legend verticalAlign="bottom" height={32} />
                   </PieChart>
                 </ResponsiveContainer>
@@ -755,16 +755,28 @@ export default function Admin() {
                     <CartesianGrid strokeDasharray="3 3" stroke="var(--border-color)" />
                     <XAxis type="number" stroke="var(--text-secondary)" tick={{ fontSize: 12 }} />
                     <YAxis dataKey="name" type="category" stroke="var(--text-secondary)" width={84} tick={{ fontSize: 12 }} />
-                    <Tooltip contentStyle={{ backgroundColor: 'var(--surface-color)', borderColor: 'var(--border-strong)', borderRadius: '8px', boxShadow: 'var(--shadow-md)' }} />
-                    <Bar dataKey="count" fill="#16325b" radius={[0, 4, 4, 0]} />
+                    <Tooltip contentStyle={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-color)', color: 'var(--text-primary)', borderRadius: '8px', boxShadow: 'var(--shadow-modal)' }} />
+                    <Bar dataKey="count" fill="#14b8a6" radius={[0, 4, 4, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
             </div>
           </div>
 
-          <div className="card card-flush">
-            <div className="table-wrapper" style={{ maxHeight: '480px', overflowY: 'auto', border: 'none', borderRadius: 0 }}>
+          <div className="ledger-sheet">
+            <div className="ledger-telemetry">
+              <div className="telemetry-metrics">
+                <div className="telemetry-metric">
+                  <span className="telemetry-label">Audit Ledger</span>
+                  <span className="telemetry-value">System Activity Trail</span>
+                </div>
+                <div className="telemetry-metric">
+                  <span className="telemetry-label">Records Shown</span>
+                  <span className="telemetry-value numeric">{logs.length}</span>
+                </div>
+              </div>
+            </div>
+            <div className="table-wrapper" style={{ maxHeight: '480px', overflowY: 'auto' }}>
               <table className="data-table">
                 <thead>
                   <tr>
@@ -778,7 +790,7 @@ export default function Admin() {
                 <tbody>
                   {logs.map((l) => (
                     <tr key={l.id}>
-                      <td style={{ whiteSpace: 'nowrap' }}>{new Date(l.time).toLocaleString()}</td>
+                      <td className="numeric" style={{ whiteSpace: 'nowrap' }}>{new Date(l.time).toLocaleString()}</td>
                       <td>{l.user}</td>
                       <td><span className="badge badge-neutral">{l.action}</span></td>
                       <td>{l.target}</td>

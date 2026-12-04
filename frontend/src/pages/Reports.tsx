@@ -236,8 +236,8 @@ export default function Reports() {
         }
       />
 
-      <div className="stack-lg">
-        <section className="card">
+      <div className="ledger-sheet">
+        <div className="ledger-toolbar" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 0, padding: '16px 20px' }}>
           <div className="rep-config-toggle" onClick={() => setConfigOpen(!configOpen)}>
             <h2 className="card-title">
               <Settings size={16} /> Report Configuration
@@ -319,33 +319,44 @@ export default function Reports() {
               </div>
             </form>
           )}
-        </section>
+        </div>
 
         {!hasGenerated ? (
-          <div className="empty-state">
+          <div className="empty-state" style={{ border: 'none', borderRadius: 0 }}>
             <div className="empty-state-icon"><FileBarChart size={20} /></div>
             <h3>No Report Generated</h3>
             <p>Select your filters above and click Generate Report to view tabular results.</p>
           </div>
         ) : loading ? (
-          <div className="empty-state">
+          <div className="empty-state" style={{ border: 'none', borderRadius: 0 }}>
             <div className="spinner-large" />
             <p>Aggregating financial data...</p>
           </div>
         ) : reportData.data.length === 0 ? (
-          <div className="empty-state">
+          <div className="empty-state" style={{ border: 'none', borderRadius: 0 }}>
             <div className="empty-state-icon"><FileBarChart size={20} /></div>
             <h3>No Data Found</h3>
             <p>Your filter criteria did not match any records.</p>
           </div>
         ) : (
-          <section className="card card-flush animate-fade-in">
-            <div className="card-header" style={{ padding: '16px 20px', marginBottom: 0 }}>
-              <h2 className="card-title">{format}</h2>
-              <span className="badge badge-neutral">{totalRows.toLocaleString()} rows</span>
+          <div className="animate-fade-in">
+            <div className="ledger-telemetry">
+              <div className="telemetry-metrics">
+                <div className="telemetry-metric">
+                  <span className="telemetry-label">Active Format</span>
+                  <span className="telemetry-value">{format}</span>
+                </div>
+                <div className="telemetry-metric">
+                  <span className="telemetry-label">Rows Matched</span>
+                  <span className="telemetry-value numeric">{totalRows.toLocaleString()}</span>
+                </div>
+              </div>
+              <button type="button" onClick={downloadExcel} className="btn-teal-soft btn-sm">
+                <Download size={14} /> Export Excel
+              </button>
             </div>
 
-            <div className="table-wrapper rep-table-scroll" style={{ border: 'none', borderRadius: 0 }}>
+            <div className="table-wrapper rep-table-scroll">
               <table className="data-table">
                 <thead>
                   <tr>
@@ -373,7 +384,7 @@ export default function Reports() {
                   {paginatedData.map((row, i) => (
                     <tr key={i} className={(row["Student Name"] === "TOTAL" || row["Student Name"] === "SUBTOTAL") ? "total-row" : ""}>
                       {reportData.columns.map((col, j) => (
-                        <td key={j} className={typeof row[col] === 'number' ? 'num-col' : ''}>
+                        <td key={j} className={typeof row[col] === 'number' ? 'num-col numeric' : ''}>
                           {formatValue(col, row[col])}
                         </td>
                       ))}
@@ -397,7 +408,7 @@ export default function Reports() {
                   >
                     Previous
                   </button>
-                  <span className="rep-page-info" style={{ fontWeight: 600 }}>
+                  <span className="rep-page-info numeric" style={{ fontWeight: 600 }}>
                     Page {currentPage} of {totalPages}
                   </span>
                   <button
@@ -411,7 +422,7 @@ export default function Reports() {
                 </div>
               </div>
             )}
-          </section>
+          </div>
         )}
       </div>
     </div>
