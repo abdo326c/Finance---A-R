@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import axios from 'axios';
-import { DownloadCloud, Settings, Calendar, Hash, FileSpreadsheet } from 'lucide-react';
+import { DownloadCloud, Settings, Calendar, Hash, FileSpreadsheet, AlertTriangle, Info, BookOpen } from 'lucide-react';
 import './D365Export.css';
 import { api } from '../utils/api';
 import { useLookups } from '../context/useLookups';
@@ -99,7 +99,7 @@ export default function D365Export() {
 
       <div className="d365-grid">
         <form className="d365-form glass-panel animate-fade-in" onSubmit={handleExport}>
-          {errorMsg && <div className="error-banner">⚠️ {errorMsg}</div>}
+          {errorMsg && <div className="error-banner"><AlertTriangle size={18} /> {errorMsg}</div>}
           
           <div className="form-section">
             <h3 className="section-title"><Settings size={18} /> Basic Filters</h3>
@@ -157,8 +157,11 @@ export default function D365Export() {
             </div>
             
             {(txTypeFilter === 'Other Fees Only' || txTypeFilter === 'Adjustments Only') && (
-              <div className="info-banner">
-                💡 <b>Important Note:</b> These vary in nature and require different ledger accounts. The Ledger Account column will be left blank in the generated file, allowing you to fill it manually based on the Description of each transaction.
+              <div className="info-banner" style={{ display: 'flex', alignItems: 'flex-start', gap: '10px' }}>
+                <Info size={18} style={{ flexShrink: 0, marginTop: '2px', color: 'var(--info)' }} />
+                <div>
+                  <b>Important Note:</b> These vary in nature and require different ledger accounts. The Ledger Account column will be left blank in the generated file, allowing you to fill it manually based on the Description of each transaction.
+                </div>
               </div>
             )}
             
@@ -211,7 +214,7 @@ export default function D365Export() {
         </form>
 
         <div className="instructions-sidebar glass-panel">
-          <h3>📘 How FTI Export Works</h3>
+          <h3 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><BookOpen size={18} /> How FTI Export Works</h3>
           <p>
             The <b>Free Text Invoice (FTI)</b> export creates an Excel document specifically formatted for the Microsoft Dynamics 365 Data Management workspace.
           </p>

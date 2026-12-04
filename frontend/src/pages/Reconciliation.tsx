@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Upload, RefreshCw, AlertTriangle, CheckCircle, XCircle, FileSearch, ShieldAlert } from 'lucide-react';
+import { Upload, UploadCloud, RefreshCw, AlertTriangle, AlertCircle, CheckCircle, XCircle, FileSearch, ShieldAlert, Wrench, Info, FlaskConical, FileText, GraduationCap, CreditCard, Settings, Calendar, Target } from 'lucide-react';
 import './Reconciliation.css';
 import { api } from '../utils/api';
 import { useLookups } from '../context/useLookups';
@@ -183,7 +183,7 @@ export default function Reconciliation() {
     return (
       <div className="inspector-panel glass-panel animate-fade-in" style={{ marginTop: '24px' }}>
         <div className="inspector-header">
-          <h3>🛠️ Diagnostics for {item.name} ({item.student_id})</h3>
+          <h3 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><Wrench size={18} /> Diagnostics for {item.name} ({item.student_id})</h3>
           <span className="diff-badge">Total Diff: {item.discrepancy > 0 ? '+' : ''}{item.discrepancy.toLocaleString('en-EG', {minimumFractionDigits: 2})} EGP</span>
         </div>
 
@@ -201,7 +201,7 @@ export default function Reconciliation() {
           <div className="dispute-form">
             <label className="checkbox-label">
               <input type="checkbox" checked={item.is_disputed} onChange={e => handleDisputeUpdate(parseInt(item.student_id), e.target.checked, item.dispute_notes)} />
-              ⚠️ Flag student ledger under dispute
+              <AlertTriangle size={16} style={{ color: 'var(--warning)' }} /> Flag student ledger under dispute
             </label>
             <div style={{ display: 'flex', gap: '12px', marginTop: '8px' }}>
               <input 
@@ -254,15 +254,16 @@ export default function Reconciliation() {
         </div>
 
         {pmtDiff > 0 && (
-          <div className="alert-box info" style={{ marginTop: '16px' }}>
-            💡 <b>Live Transaction Detected</b>: A payment of {pmtDiff.toLocaleString()} EGP was processed externally but is missing locally.
+          <div className="alert-box info" style={{ marginTop: '16px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Info size={16} />
+            <span><b>Live Transaction Detected</b>: A payment of {pmtDiff.toLocaleString()} EGP was processed externally but is missing locally.</span>
           </div>
         )}
 
         <div className="sandbox-toggle" style={{ marginTop: '24px' }}>
-          <label className="checkbox-label" style={{ fontSize: '1.1rem', color: 'var(--primary-color)' }}>
+          <label className="checkbox-label" style={{ fontSize: '1.05rem', color: 'var(--primary-color)' }}>
             <input type="checkbox" checked={simActive} onChange={e => setSimActive(e.target.checked)} />
-            🧪 Open 'Before vs. After' Ledger Simulation Sandbox & Remedies
+            <FlaskConical size={18} /> Open 'Before vs. After' Ledger Simulation Sandbox & Remedies
           </label>
         </div>
 
@@ -285,7 +286,7 @@ export default function Reconciliation() {
               </thead>
               <tbody>
                 <tr>
-                  <td>📄 Tuition Charges (Debits)</td>
+                  <td><span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}><FileText size={15} style={{ color: 'var(--primary-color)' }} /> Tuition Charges (Debits)</span></td>
                   <td className="text-right">{item.loc_charges.toLocaleString()}</td>
                   <td className="text-right">{Math.abs(chgDiff) >= 0.01 ? chgDiff.toLocaleString() : '-'}</td>
                   <td className="text-right">{(item.loc_charges + (Math.abs(chgDiff) >= 0.01 ? chgDiff : 0)).toLocaleString()}</td>
@@ -297,7 +298,7 @@ export default function Reconciliation() {
                   </td>
                 </tr>
                 <tr>
-                  <td>🎓 Scholarships (Credits)</td>
+                  <td><span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}><GraduationCap size={15} style={{ color: 'var(--accent-color)' }} /> Scholarships (Credits)</span></td>
                   <td className="text-right">{item.loc_discounts.toLocaleString()}</td>
                   <td className="text-right">{Math.abs(dscDiff) >= 0.01 ? dscDiff.toLocaleString() : '-'}</td>
                   <td className="text-right">{(item.loc_discounts + (Math.abs(dscDiff) >= 0.01 ? dscDiff : 0)).toLocaleString()}</td>
@@ -309,7 +310,7 @@ export default function Reconciliation() {
                   </td>
                 </tr>
                 <tr>
-                  <td>💳 Payments & Receipts (Credits)</td>
+                  <td><span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}><CreditCard size={15} style={{ color: 'var(--success)' }} /> Payments & Receipts (Credits)</span></td>
                   <td className="text-right">{item.loc_payments.toLocaleString()}</td>
                   <td className="text-right">{Math.abs(pmtDiff) >= 0.01 ? pmtDiff.toLocaleString() : '-'}</td>
                   <td className="text-right">{(item.loc_payments + (Math.abs(pmtDiff) >= 0.01 ? pmtDiff : 0)).toLocaleString()}</td>
@@ -349,7 +350,7 @@ export default function Reconciliation() {
         
         <div className="config-grid">
           <div className="config-col">
-            <h3>⚙️ Settings</h3>
+            <h3 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><Settings size={17} /> Settings</h3>
             <div className="form-group">
               <label>Target Term</label>
               <select value={targetTerm} onChange={e => setTargetTermSel(e.target.value)} required>
@@ -372,7 +373,7 @@ export default function Reconciliation() {
           </div>
           
           <div className="config-col">
-            <h3>📅 Date Filters</h3>
+            <h3 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><Calendar size={17} /> Date Filters</h3>
             <div className="form-group">
               <label>Include Payments ON or AFTER:</label>
               <input type="date" value={payCutoff} onChange={e => setPayCutoff(e.target.value)} />
@@ -390,7 +391,7 @@ export default function Reconciliation() {
           </div>
           
           <div className="config-col">
-            <h3>🎯 Cohort Scope</h3>
+            <h3 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><Target size={17} /> Cohort Scope</h3>
             <div className="radio-group">
               <label className="radio-label">
                 <input type="radio" name="cohort" value="Active Local Student Cohort Only" checked={cohortScope === 'Active Local Student Cohort Only'} onChange={e => setCohortScope(e.target.value)} />
@@ -411,7 +412,7 @@ export default function Reconciliation() {
         </div>
         
         <div className="upload-section">
-          <h3>📤 Upload External Ledger Export</h3>
+          <h3 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><UploadCloud size={17} /> Upload External Ledger Export</h3>
           <div className="file-drop-zone">
             <Upload size={32} color="var(--text-secondary)" />
             <input type="file" accept=".csv, .xlsx" onChange={handleFileChange} required />
@@ -419,7 +420,7 @@ export default function Reconciliation() {
           </div>
           
           <details className="mapping-details">
-            <summary>⚙️ CSV Column Mapping (Verify or Adjust Columns)</summary>
+            <summary style={{ display: 'flex', alignItems: 'center', gap: '6px' }}><Settings size={14} /> CSV Column Mapping (Verify or Adjust Columns)</summary>
             <div className="mapping-grid">
               <div className="form-group"><label>ID Col</label><input value={idCol} onChange={e => setIdCol(e.target.value)}/></div>
               <div className="form-group"><label>First Name</label><input value={fnameCol} onChange={e => setFnameCol(e.target.value)}/></div>
@@ -462,7 +463,7 @@ export default function Reconciliation() {
 
           {result.mismatched.length > 0 && (
             <div className="mismatches-panel glass-panel" style={{ marginTop: '24px' }}>
-              <h3>🟡 Mismatched Balances ({result.mismatched.length})</h3>
+              <h3 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><AlertTriangle size={18} style={{ color: 'var(--warning)' }} /> Mismatched Balances ({result.mismatched.length})</h3>
               <div className="table-wrapper">
                 <table className="recon-table">
                   <thead>
@@ -505,7 +506,7 @@ export default function Reconciliation() {
 
           {result.missing_local.length > 0 && (
             <div className="mismatches-panel glass-panel" style={{ marginTop: '24px' }}>
-              <h3>🔴 Missing in Local A/R ({result.missing_local.length})</h3>
+              <h3 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><AlertCircle size={18} style={{ color: 'var(--danger)' }} /> Missing in Local A/R ({result.missing_local.length})</h3>
               <div className="table-wrapper">
                 <table className="recon-table">
                   <thead>

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Send, UserCheck, AlertTriangle, ShieldCheck } from 'lucide-react';
+import { Send, UserCheck, AlertTriangle, ShieldCheck, Info, Receipt, CreditCard, RefreshCw } from 'lucide-react';
 import './Operations.css';
 import { api } from '../utils/api';
 import { useLookups } from '../context/useLookups';
@@ -153,7 +153,7 @@ export default function Operations() {
   const renderSandbox = () => {
     if (previewLoading) return <div className="preview-loading">Loading student data...</div>;
     if (!preview && studentId) return <div className="preview-error">Student not found or invalid ID.</div>;
-    if (!preview) return <div className="preview-empty">💡 Enter a registered Student ID to trigger the interactive cost preview.</div>;
+    if (!preview) return <div className="preview-empty" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}><Info size={16} /> Enter a registered Student ID to trigger the interactive cost preview.</div>;
 
     const rate = preview.price_per_hr || 0;
     let actionPreview = null;
@@ -168,7 +168,7 @@ export default function Operations() {
       
       actionPreview = (
         <div className="sandbox-card invoice-sandbox">
-          <h4>🧾 Tuition Billing Summary</h4>
+          <h4 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><Receipt size={17} /> Tuition Billing Summary</h4>
           <div className="sandbox-row">
             <span>Gross Tuition Cost:</span>
             <strong>{gross_tuition.toLocaleString('en-EG', {minimumFractionDigits: 2})} EGP</strong>
@@ -197,7 +197,7 @@ export default function Operations() {
     } else if (action === "Payment Receipt" && Number(amountPaid) > 0) {
       actionPreview = (
         <div className="sandbox-card payment-sandbox">
-          <h4>💳 Payment Receipt Summary</h4>
+          <h4 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><CreditCard size={17} /> Payment Receipt Summary</h4>
           <div className="sandbox-row text-success text-large">
             <span>Account Credit Receipt:</span>
             <strong>-{Number(amountPaid).toLocaleString('en-EG', {minimumFractionDigits: 2})} EGP</strong>
@@ -211,7 +211,7 @@ export default function Operations() {
       
       actionPreview = (
         <div className="sandbox-card adj-sandbox">
-          <h4>🔄 Adjustment Summary</h4>
+          <h4 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><RefreshCw size={17} /> Adjustment Summary</h4>
           <div className="sandbox-row">
             <span>Adjustment Hours:</span>
             <strong>{Number(hoursDelta) > 0 ? '+' : ''}{hoursDelta} CH</strong>
@@ -275,7 +275,7 @@ export default function Operations() {
                   checked={bypassDup} 
                   onChange={e => setBypassDup(e.target.checked)} 
                 />
-                ⚠️ Bypass Duplicate Check (force posting)
+                <AlertTriangle size={16} /> Bypass Duplicate Check (force posting)
               </label>
             </div>
 
@@ -403,7 +403,7 @@ export default function Operations() {
 
         <section className="operations-sandbox-section glass-panel animate-fade-in" style={{ animationDelay: '0.1s' }}>
           <div className="sandbox-header">
-            <h3>💡 Live Cost & Policy Sandbox</h3>
+            <h3 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><Info size={18} /> Live Cost & Policy Sandbox</h3>
           </div>
           <div className="sandbox-body">
             {renderSandbox()}

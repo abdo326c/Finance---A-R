@@ -19,10 +19,11 @@
 }
 
 .error-banner {
-  padding: 16px;
-  background: rgba(239, 68, 68, 0.1);
-  border-left: 4px solid var(--danger-color, #ef4444);
-  color: var(--danger-color, #ef4444);
+  padding: 14px 16px;
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-border);
+  border-left: 3px solid var(--danger);
+  color: var(--danger);
   border-radius: var(--glass-radius);
   font-weight: 500;
   display: flex;
@@ -62,19 +63,14 @@
 
 .info-banner {
   margin-top: 8px;
-  background: rgba(59, 130, 246, 0.1);
-  border-left: 4px solid var(--primary-color);
-  padding: 16px;
+  background: var(--info-bg);
+  border: 1px solid var(--info-border);
+  border-left: 3px solid var(--info);
+  padding: 14px 16px;
   border-radius: var(--glass-radius);
-  color: var(--primary-hover);
-  font-size: 0.95rem;
+  color: var(--text-primary);
+  font-size: 0.9rem;
   line-height: 1.5;
-}
-
-/* Light mode specific adjustment for the info banner since blue on white needs to be readable */
-[data-theme='light'] .info-banner {
-  color: #1e3a8a;
-  background: #eff6ff;
 }
 
 .generate-btn {

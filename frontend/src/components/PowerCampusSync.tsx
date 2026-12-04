@@ -331,7 +331,9 @@ export default function PowerCampusSync() {
 
           {previewData.skipped_rows.length > 0 && (
             <div style={{ marginBottom: '20px' }}>
-              <h4 style={{ color: '#dc2626', marginBottom: '10px' }}>⚠️ Skipped Rows Example</h4>
+              <h4 style={{ color: 'var(--danger)', marginBottom: '10px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <AlertTriangle size={18} /> Skipped Rows Example
+              </h4>
               <div className="table-responsive" style={{ maxHeight: '250px', overflowY: 'auto' }}>
                 <table className="modern-table">
                   <thead>

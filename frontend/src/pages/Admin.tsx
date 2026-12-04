@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Shield, Users, Wrench, Settings, FileText, Upload, UserPlus, Plus, Trash2 } from 'lucide-react';
+import { Shield, Users, Wrench, Settings, FileText, Upload, UserPlus, Plus, Trash2, User, Sparkles, Percent, Download, PieChart as PieChartIcon, Activity } from 'lucide-react';
 import DataTable from 'react-data-table-component';
 import { PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import './Admin.css';
@@ -419,7 +419,7 @@ export default function Admin() {
               <div key={u.id} className="user-card">
                 <div className="user-header">
                   <div className="user-title">
-                    <span style={{ fontSize: '20px' }}>👤</span> {u.username}
+                    <User size={18} style={{ color: 'var(--primary-color)' }} /> {u.username}
                   </div>
                   <span className={`badge ${u.is_active ? 'badge-active' : 'badge-inactive'}`}>
                     {u.is_active ? 'Active' : 'Disabled'}
@@ -483,7 +483,7 @@ export default function Admin() {
         <div className="animate-fade-in">
           <div className="fix-card">
             <div className="fix-header">
-              <span style={{ fontSize: '24px' }}>🧹</span>
+              <Sparkles size={20} style={{ color: 'var(--primary-color)' }} />
               <h3>College Name Normalisation</h3>
             </div>
             <p style={{ color: 'var(--text-secondary)', marginBottom: '15px' }}>Strips whitespace and uppercases all college codes in the students table.</p>
@@ -492,7 +492,7 @@ export default function Admin() {
 
           <div className="fix-card">
             <div className="fix-header">
-              <span style={{ fontSize: '24px' }}>🔢</span>
+              <Percent size={20} style={{ color: 'var(--primary-color)' }} />
               <h3>Scholarship Percentage Normalisation</h3>
             </div>
             <p style={{ color: 'var(--text-secondary)', marginBottom: '15px' }}>Converts any percentage stored as a decimal (0.60 → 60.0) to 0–100 format.</p>
@@ -501,13 +501,13 @@ export default function Admin() {
 
           <div className="fix-card">
             <div className="fix-header">
-              <span style={{ fontSize: '24px' }}>🛠️</span>
+              <Wrench size={20} style={{ color: 'var(--primary-color)' }} />
               <h3>Bulk Update: Financial Dimensions (D365)</h3>
             </div>
-            <p style={{ color: 'var(--text-secondary)', marginBottom: '15px' }}>Download the verified Excel template, fill your data, and upload it back to sync with Supabase.</p>
+            <p style={{ color: 'var(--text-secondary)', marginBottom: '15px' }}>Download the verified Excel template, fill your data, and upload it back to sync with the database.</p>
             
             <button className="btn-secondary" style={{ marginBottom: '20px' }} onClick={handleDownloadTemplate}>
-              📥 Download Verified Excel Template
+              <Download size={16} /> Download Verified Excel Template
             </button>
 
             <label htmlFor="dim-upload" className="upload-zone" style={{ display: 'block' }}>
@@ -714,7 +714,9 @@ export default function Admin() {
         <div className="animate-fade-in">
           <div className="audit-stats">
             <div className="audit-chart-container">
-              <h4 style={{ textAlign: 'center', margin: '0 0 15px 0' }}>🎛️ Logs Count by Action Type</h4>
+              <h4 style={{ textAlign: 'center', margin: '0 0 15px 0', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
+                <PieChartIcon size={17} style={{ color: 'var(--primary-color)' }} /> Logs Count by Action Type
+              </h4>
               <ResponsiveContainer width="100%" height="90%">
                 <PieChart>
                   <Pie
@@ -737,7 +739,9 @@ export default function Admin() {
             </div>
             
             <div className="audit-chart-container">
-              <h4 style={{ textAlign: 'center', margin: '0 0 15px 0' }}>👥 User Activity Volume</h4>
+              <h4 style={{ textAlign: 'center', margin: '0 0 15px 0', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
+                <Activity size={17} style={{ color: 'var(--primary-color)' }} /> User Activity Volume
+              </h4>
               <ResponsiveContainer width="100%" height="90%">
                 <BarChart data={userChartData} layout="vertical" margin={{ top: 5, right: 30, left: 20, bottom: 5 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" />
