@@ -1,0 +1,163 @@
+"""
+Shared backend security, upload-bounding, sanitization, and database retry helpers.
+Inspired by the Fawry Query defense-in-depth patterns.
+"""
+import os
+import posixpath
+import random
+import re
+import time
+from typing import Callable, Iterable, TypeVar
+from xml.sax.saxutils import escape as xml_escape
+
+from fastapi import HTTPException, Request, UploadFile
+
+T = TypeVar("T")
+
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+RETRYABLE_DB_RE = re.compile(
+    r"SQLITE_BUSY|SQLITE_LOCKED|database is locked|database table is locked|"
+    r"econnreset|etimedout|timeout|connection reset|broken pipe",
+    re.IGNORECASE,
+)
+
+WRITE_RETRYABLE_RE = re.compile(
+    r"SQLITE_BUSY|SQLITE_LOCKED|database is locked|database table is locked",
+    re.IGNORECASE,
+)
+
+
+def safe_filename(name: str, fallback: str = "download") -> str:
+    """Sanitize a filename for Content-Disposition headers and persistence."""
+    raw = str(name or "").strip().replace("\\", "/")
+    base = posixpath.basename(raw)
+    base = re.sub(r'[\r\n"\'\x00-\x1f\x7f]+', "", base)
+    stem, ext = os.path.splitext(base)
+    clean_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._-")
+    clean_ext = re.sub(r"[^A-Za-z0-9.]+", "", ext)[:16]
+    if not clean_stem:
+        clean_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", fallback).strip("._-") or "download"
+    return f"{clean_stem}{clean_ext}"[:180]
+
+
+def sanitize_excel_cell(value):
+    """Neutralize CSV/Excel formula injection on string cells without altering numbers."""
+    if not isinstance(value, str):
+        return value
+    stripped = value.lstrip(" ")
+    if stripped.startswith(_FORMULA_PREFIXES) or value.startswith(_FORMULA_PREFIXES):
+        return f"'{value}"
+    return value
+
+
+def sanitize_dataframe_for_excel(df):
+    """Return a shallow copy of a DataFrame with object/string columns formula-escaped."""
+    if df is None or df.empty:
+        return df
+    out = df.copy()
+    for col in out.columns:
+        if out[col].dtype == object or str(out[col].dtype).startswith("string"):
+            out[col] = out[col].map(sanitize_excel_cell)
+    return out
+
+
+def escape_pdf_text(value) -> str:
+    """Escape XML/HTML entities before interpolating dynamic text into ReportLab Paragraphs."""
+    return xml_escape(str(value if value is not None else ""))
+
+
+def read_upload_bounded(
+    upload_file: UploadFile,
+    max_bytes: int,
+    allowed_exts: Iterable[str],
+) -> bytes:
+    """Validate upload extension and read in 64 KiB chunks up to max_bytes."""
+    filename = (upload_file.filename or "").strip()
+    exts = tuple(e.lower() for e in allowed_exts)
+    if not filename or not filename.lower().endswith(exts):
+        allowed_str = ", ".join(exts)
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file type. Allowed formats: {allowed_str}",
+        )
+
+    chunk_size = 65_536
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = upload_file.file.read(chunk_size)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            limit_mb = max(1, max_bytes // (1024 * 1024))
+            raise HTTPException(
+                status_code=413,
+                detail=f"File too large. Maximum size is {limit_mb} MB.",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _error_haystack(exc: BaseException) -> str:
+    parts = [str(exc)]
+    cause = getattr(exc, "__cause__", None) or getattr(exc, "orig", None)
+    if cause:
+        parts.append(str(cause))
+    return " ".join(parts)
+
+
+def is_retryable_db_error(exc: BaseException) -> bool:
+    return bool(RETRYABLE_DB_RE.search(_error_haystack(exc)))
+
+
+def is_write_retryable_db_error(exc: BaseException) -> bool:
+    return bool(WRITE_RETRYABLE_RE.search(_error_haystack(exc)))
+
+
+def with_db_retry(fn: Callable[[], T], attempts: int = 4, base_delay_s: float = 0.06) -> T:
+    """Execute a read DB operation with jittered exponential backoff for transient errors."""
+    last_exc: BaseException | None = None
+    for i in range(attempts):
+        try:
+            return fn()
+        except Exception as exc:
+            last_exc = exc
+            if not is_retryable_db_error(exc) or i == attempts - 1:
+                raise
+            delay = base_delay_s * (2 ** i) + random.uniform(0.0, 0.04)
+            time.sleep(delay)
+    assert last_exc is not None
+    raise last_exc
+
+
+def with_db_write_retry(fn: Callable[[], T], attempts: int = 4, base_delay_s: float = 0.06) -> T:
+    """Retry write operations only on SQLite lock errors (never transport/timeout)."""
+    last_exc: BaseException | None = None
+    for i in range(attempts):
+        try:
+            return fn()
+        except Exception as exc:
+            last_exc = exc
+            if not is_write_retryable_db_error(exc) or i == attempts - 1:
+                raise
+            delay = base_delay_s * (2 ** i) + random.uniform(0.0, 0.04)
+            time.sleep(delay)
+    assert last_exc is not None
+    raise last_exc
+
+
+def get_client_ip(request: Request) -> str:
+    """Resolve client IP from X-Forwarded-For first hop, X-Real-IP, or socket."""
+    xff = request.headers.get("x-forwarded-for", "")
+    if xff:
+        first = xff.split(",")[0].strip()
+        if first:
+            return first
+    real_ip = request.headers.get("x-real-ip", "").strip()
+    if real_ip:
+        return real_ip
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"

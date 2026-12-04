@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import axios from 'axios';
 import {
   BarChart3,
   Building2,
@@ -24,7 +25,7 @@ import {
   Cell,
 } from 'recharts';
 import './Dashboard.css';
-import { api } from '../utils/api';
+import { cachedGet } from '../utils/api';
 import { useLookups } from '../context/useLookups';
 import { useToast } from '../context/useToast';
 import { getApiErrorMessage } from '../utils/apiError';
@@ -63,24 +64,27 @@ export default function Dashboard() {
   const [college, setCollege] = useState('All Colleges');
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     const loadMetrics = async () => {
       setLoading(true);
       try {
-        const response = await api.get<DashboardData>('/api/dashboard/metrics', {
-          params: { term, year, college },
-        });
-        if (active) setData(response.data);
+        const result = await cachedGet<DashboardData>(
+          '/api/dashboard/metrics',
+          { params: { term, year, college }, signal: controller.signal },
+          30_000
+        );
+        if (!controller.signal.aborted) setData(result);
       } catch (error: unknown) {
+        if (axios.isCancel(error) || controller.signal.aborted) return;
         console.error('Error fetching dashboard data', error);
         toast.error(getApiErrorMessage(error, 'Failed to load dashboard metrics.'));
       } finally {
-        if (active) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     };
     void loadMetrics();
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [term, year, college, toast]);
 

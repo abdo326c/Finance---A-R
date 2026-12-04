@@ -1,5 +1,6 @@
 import io
 import datetime
+import logging
 import pandas as pd
 import polars as pl
 from typing import List, Optional, Dict, Any
@@ -10,6 +11,9 @@ from sqlalchemy import func, case, and_
 
 from models import get_db, Student, Transaction, write_audit, next_ref_block, DisputeLog
 from api.auth import get_current_user, require_editor
+from security import read_upload_bounded
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -46,22 +50,23 @@ def analyze_reconciliation(
     current_user = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    content = read_upload_bounded(file, max_bytes=25 * 1024 * 1024, allowed_exts=(".csv", ".xlsx", ".xls"))
     try:
-        content = file.file.read()
-        if file.filename.endswith(".csv"):
+        if (file.filename or "").lower().endswith(".csv"):
             df_ext = None
             for enc in ['utf-8', 'utf-8-sig', 'windows-1256', 'cp1252', 'latin1', 'iso-8859-1']:
                 try:
                     df_ext = pd.read_csv(io.BytesIO(content), encoding=enc)
                     break
-                except:
+                except Exception:
                     continue
             if df_ext is None:
                 df_ext = pd.read_csv(io.BytesIO(content))
         else:
             df_ext = pd.read_excel(io.BytesIO(content))
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Failed to parse file: {str(e)}")
+    except Exception:
+        logger.warning("Failed to parse reconciliation upload")
+        raise HTTPException(status_code=400, detail="Failed to parse uploaded file.")
 
     df_pl = pl.from_pandas(df_ext)
     

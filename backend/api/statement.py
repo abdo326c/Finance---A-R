@@ -9,6 +9,7 @@ from sqlalchemy import text, func
 from models import get_db, Transaction, Student
 from api.auth import get_current_user
 from config import VALID_TERMS
+from security import escape_pdf_text, safe_filename, sanitize_dataframe_for_excel
 
 router = APIRouter()
 
@@ -41,11 +42,11 @@ def create_landscape_pdf(student_id, student_name, student_college, rows, curren
     story.append(Paragraph("Official Student Statement of Account", subtitle_style))
     story.append(Spacer(1, 5))
     
-    info_text = f"""<b>Student Name:</b> {student_name}<br/>
+    info_text = f"""<b>Student Name:</b> {escape_pdf_text(student_name)}<br/>
 <b>Student ID:</b> {student_id}<br/>
-<b>College:</b> {student_college}<br/>
+<b>College:</b> {escape_pdf_text(student_college)}<br/>
 <b>Statement Date:</b> {datetime.date.today().strftime('%d %B %Y')}<br/>
-<b>Included Terms:</b> {terms_display}"""
+<b>Included Terms:</b> {escape_pdf_text(terms_display)}"""
     
     info_p = Paragraph(info_text, normal_style)
     story.append(info_p)
@@ -55,11 +56,11 @@ def create_landscape_pdf(student_id, student_name, student_college, rows, curren
     
     for t, _ in rows:
         tx_date = t.entry_date.strftime("%Y-%m-%d") if hasattr(t.entry_date, 'strftime') else str(t.entry_date)
-        type_p = Paragraph(t.transaction_type, cell_style)
-        desc_p = Paragraph(t.description or "", cell_style)
+        type_p = Paragraph(escape_pdf_text(t.transaction_type), cell_style)
+        desc_p = Paragraph(escape_pdf_text(t.description or ""), cell_style)
         debit_str = f"{t.debit:,.2f}" if t.debit > 0 else "—"
         credit_str = f"{t.credit:,.2f}" if t.credit > 0 else "—"
-        table_data.append([tx_date, t.reference_no, type_p, desc_p, f"{t.term} {t.academic_year}", debit_str, credit_str])
+        table_data.append([tx_date, escape_pdf_text(t.reference_no), type_p, desc_p, f"{escape_pdf_text(t.term)} {t.academic_year}", debit_str, credit_str])
     
     table_data.append(["", "", "", "", "Totals:", f"{total_d:,.2f}", f"{total_c:,.2f}"])
     
@@ -250,10 +251,11 @@ def download_statement_pdf(
     
     pdf_bytes = create_landscape_pdf(sid, student_name, student_college, rows, net, total_d, total_c)
     
+    pdf_fname = safe_filename(f"SOA_{sid}.pdf", "SOA.pdf")
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="SOA_{sid}.pdf"'}
+        headers={"Content-Disposition": f'attachment; filename="{pdf_fname}"'}
     )
 
 
@@ -303,11 +305,13 @@ def download_statement_excel(
         
     df.loc[len(df)] = total_row
     
+    df = sanitize_dataframe_for_excel(df)
     buf = io.BytesIO()
     df.to_excel(buf, index=False)
-    
+
+    xlsx_fname = safe_filename(f'SOA_{sid or "Search"}.xlsx', "SOA.xlsx")
     return Response(
         content=buf.getvalue(),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="SOA_{sid or "Search"}.xlsx"'}
+        headers={"Content-Disposition": f'attachment; filename="{xlsx_fname}"'}
     )

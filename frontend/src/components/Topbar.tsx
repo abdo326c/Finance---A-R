@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { useTheme } from '../context/useTheme';
 import { useToast } from '../context/useToast';
-import { getUserRole } from '../utils/auth';
+import { getUserRole, logoutSession } from '../utils/auth';
 import { api } from '../utils/api';
 import { getApiErrorMessage } from '../utils/apiError';
 import './Topbar.css';
@@ -151,21 +151,31 @@ export default function Topbar({
       return;
     }
 
+    const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setSearching(true);
       try {
         const res = await api.get<StudentResult[]>(
-          `/api/lookups/students/search?q=${encodeURIComponent(q)}`
+          `/api/lookups/students/search?q=${encodeURIComponent(q)}`,
+          { signal: controller.signal }
         );
         setStudents(res.data.slice(0, 6));
-      } catch {
-        setStudents([]);
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          console.error('Quick search failed', err);
+          setStudents([]);
+        }
       } finally {
-        setSearching(false);
+        if (!controller.signal.aborted) {
+          setSearching(false);
+        }
       }
     }, 220);
 
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [query, paletteOpen]);
 
   const go = (to: string) => {
@@ -173,17 +183,15 @@ export default function Topbar({
     navigate(to);
   };
 
-  const handleLogout = () => {
-    localStorage.removeItem('token');
-    localStorage.removeItem('user_role');
-    localStorage.removeItem('username');
+  const handleLogout = async () => {
+    await logoutSession();
     navigate('/login');
   };
 
   const handlePasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (newPw.length < 6) {
-      toast.warning('New password must be at least 6 characters.');
+    if (newPw.length < 8) {
+      toast.warning('New password must be at least 8 characters.');
       return;
     }
     if (newPw !== confirmPw) {
@@ -192,12 +200,15 @@ export default function Topbar({
     }
     setSavingPw(true);
     try {
-      await api.post('/api/auth/change-password', {
+      const res = await api.post<{ access_token?: string }>('/api/auth/change-password', {
         username,
         current_password: curPw,
         new_password: newPw,
       });
-      toast.success('Password updated successfully.');
+      if (res.data?.access_token) {
+        localStorage.setItem('token', res.data.access_token);
+      }
+      toast.success('Password updated. All other sessions have been signed out.');
       setCurPw('');
       setNewPw('');
       setConfirmPw('');
@@ -298,7 +309,7 @@ export default function Topbar({
                     type="password"
                     value={newPw}
                     onChange={(e) => setNewPw(e.target.value)}
-                    minLength={6}
+                    minLength={8}
                     required
                     autoComplete="new-password"
                   />
@@ -310,7 +321,7 @@ export default function Topbar({
                     type="password"
                     value={confirmPw}
                     onChange={(e) => setConfirmPw(e.target.value)}
-                    minLength={6}
+                    minLength={8}
                     required
                     autoComplete="new-password"
                   />

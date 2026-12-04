@@ -1,14 +1,19 @@
 import io
 import datetime
+import logging
 from typing import Optional, Union
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 
 from models import get_db, Student, StudentStatus, StudentScholarship, ScholarshipType, Transaction, FinancialStatusHistory, write_audit
 from api.auth import get_current_user, require_editor
+from security import escape_pdf_text, safe_filename, sanitize_dataframe_for_excel
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -41,12 +46,9 @@ def get_student_profile(student_id: int, current_user = Depends(get_current_user
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
         
-    latest_status = db.query(StudentStatus).filter_by(student_id=student.id).order_by(StudentStatus.academic_year.desc(), StudentStatus.id.desc()).first()
-    status_val = latest_status.status if latest_status else "Active"
-    
-
-    # Status history
+    # Status history (single query provides both latest status and full history)
     statuses = db.query(StudentStatus).filter_by(student_id=student.id).order_by(StudentStatus.academic_year.desc(), StudentStatus.id.desc()).all()
+    status_val = statuses[0].status if statuses else "Active"
     
     # Financial history
     fin_history = db.query(FinancialStatusHistory).filter_by(student_id=student.id).order_by(FinancialStatusHistory.created_at.desc()).all()
@@ -123,8 +125,12 @@ def issue_clearance(student_id: int, current_user = Depends(get_current_user), d
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
         
-    rows = db.query(Transaction).filter(Transaction.student_id == student.id).all()
-    net_bal = sum(t.debit for t in rows) - sum(t.credit for t in rows)
+    net_bal = float(
+        db.query(func.coalesce(func.sum(Transaction.debit - Transaction.credit), 0.0))
+        .filter(Transaction.student_id == student.id)
+        .scalar()
+        or 0.0
+    )
     
     if net_bal > 0:
         raise HTTPException(status_code=400, detail="Cannot issue clearance for a student with an outstanding balance.")
@@ -154,7 +160,14 @@ def issue_clearance(student_id: int, current_user = Depends(get_current_user), d
         story.append(Paragraph(f"<b>Date of Issue:</b> {datetime.date.today().strftime('%d %B %Y')}", meta_style))
         story.append(Spacer(1, 20))
         
-        body_text = f"This is to officially certify that the student listed below has fully settled all financial accounts, tuition fees, and administrative charges with the Finance Department at Nile University.<br/><br/><b>Student Name:</b> {student.name}<br/><b>Student ID:</b> {student.id}<br/><b>College / Department:</b> {student.college} - {student.program or '---'}<br/><b>Current Status:</b> Account Fully Settled and Cleared (Balance: {abs(net_bal):,.2f} EGP credit / balanced).<br/><br/>Accordingly, the student is hereby granted full financial clearance, and is cleared of any outstanding liabilities towards the University Accounts Receivable as of this date."
+        body_text = (
+            f"This is to officially certify that the student listed below has fully settled all financial accounts, tuition fees, and administrative charges with the Finance Department at Nile University."
+            f"<br/><br/><b>Student Name:</b> {escape_pdf_text(student.name)}"
+            f"<br/><b>Student ID:</b> {student.id}"
+            f"<br/><b>College / Department:</b> {escape_pdf_text(student.college)} - {escape_pdf_text(student.program or '---')}"
+            f"<br/><b>Current Status:</b> Account Fully Settled and Cleared (Balance: {abs(net_bal):,.2f} EGP credit / balanced)."
+            f"<br/><br/>Accordingly, the student is hereby granted full financial clearance, and is cleared of any outstanding liabilities towards the University Accounts Receivable as of this date."
+        )
         
         story.append(Paragraph(body_text, body_style))
         story.append(Spacer(1, 40))
@@ -183,9 +196,11 @@ def issue_clearance(student_id: int, current_user = Depends(get_current_user), d
         write_audit(db, current_user.username, "ISSUE_CLEARANCE", f"student_id={student.id}", "Generated Financial Clearance PDF")
         db.commit()
         
-        return Response(content=pdf_bytes, media_type="application/pdf", headers={"Content-Disposition": f"attachment; filename=Clearance_{student.id}.pdf"})
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        fname = safe_filename(f"Clearance_{student.id}.pdf", "Clearance.pdf")
+        return Response(content=pdf_bytes, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+    except Exception:
+        logger.exception("Failed to generate clearance PDF for student %s", student_id)
+        raise HTTPException(status_code=500, detail="Failed to generate clearance certificate.")
 
 @router.get("/export")
 def export_all_students(current_user = Depends(get_current_user), db: Session = Depends(get_db)):
@@ -202,6 +217,7 @@ def export_all_students(current_user = Depends(get_current_user), db: Session = 
         "General Notes": s.general_notes
     } for s in students])
     
+    df = sanitize_dataframe_for_excel(df)
     buf = io.BytesIO()
     df.to_excel(buf, index=False)
     

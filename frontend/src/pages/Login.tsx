@@ -69,12 +69,14 @@ export default function Login() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
+          'X-AR-Client': '1',
         },
         body: formData.toString(),
       });
 
       if (!response.ok) {
-        throw new Error('Invalid username or password');
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData.detail || 'Invalid username or password');
       }
 
       const data = await response.json();

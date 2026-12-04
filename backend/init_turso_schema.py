@@ -123,6 +123,24 @@ def migrate_via_turso_http(turso_url: str, auth_token: str) -> None:
 
     _execute_turso_http(pipeline_url, auth_token, stmts)
 
+    # Ensure additive columns exist on pre-existing Turso tables
+    user_cols_res = _execute_turso_http(
+        pipeline_url,
+        auth_token,
+        [{"sql": "PRAGMA table_info(system_users)"}],
+    )
+    user_col_names = {
+        row[1]["value"]
+        for row in user_cols_res[0]["response"]["result"].get("rows", [])
+        if len(row) > 1 and row[1].get("value")
+    }
+    if user_col_names and "token_version" not in user_col_names:
+        _execute_turso_http(
+            pipeline_url,
+            auth_token,
+            [{"sql": "ALTER TABLE system_users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0"}],
+        )
+
     # Optionally seed initial users only if system_users is empty
     admin_pw = os.getenv("SEED_ADMIN_PW", "").strip()
     editor_pw = os.getenv("SEED_EDITOR_PW", "").strip()

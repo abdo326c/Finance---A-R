@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { api } from '../utils/api';
+import { cachedGet, clearApiCache } from '../utils/api';
 import { getToken, isTokenExpired } from '../utils/auth';
 import { EMPTY_LOOKUPS, LookupsContext, type SystemLookups } from './useLookups';
 
@@ -10,15 +10,16 @@ export function LookupsProvider({ children }: { children: React.ReactNode }) {
   const refreshLookups = useCallback(async () => {
     const token = getToken();
     if (!token || isTokenExpired(token)) return;
+    clearApiCache();
     setLoading(true);
     try {
-      const res = await api.get<SystemLookups>('/api/lookups');
+      const data = await cachedGet<SystemLookups>('/api/lookups', undefined, 60_000);
       setLookups({
-        years: res.data.years || [],
-        colleges: res.data.colleges || [],
-        terms: res.data.terms?.length ? res.data.terms : EMPTY_LOOKUPS.terms,
-        statuses: res.data.statuses?.length ? res.data.statuses : EMPTY_LOOKUPS.statuses,
-        scholarships: res.data.scholarships || {},
+        years: data.years || [],
+        colleges: data.colleges || [],
+        terms: data.terms?.length ? data.terms : EMPTY_LOOKUPS.terms,
+        statuses: data.statuses?.length ? data.statuses : EMPTY_LOOKUPS.statuses,
+        scholarships: data.scholarships || {},
       });
     } catch (err) {
       console.error('Failed to fetch lookups', err);
@@ -33,14 +34,14 @@ export function LookupsProvider({ children }: { children: React.ReactNode }) {
     let active = true;
     const load = async () => {
       try {
-        const res = await api.get<SystemLookups>('/api/lookups');
+        const data = await cachedGet<SystemLookups>('/api/lookups', undefined, 60_000);
         if (!active) return;
         setLookups({
-          years: res.data.years || [],
-          colleges: res.data.colleges || [],
-          terms: res.data.terms?.length ? res.data.terms : EMPTY_LOOKUPS.terms,
-          statuses: res.data.statuses?.length ? res.data.statuses : EMPTY_LOOKUPS.statuses,
-          scholarships: res.data.scholarships || {},
+          years: data.years || [],
+          colleges: data.colleges || [],
+          terms: data.terms?.length ? data.terms : EMPTY_LOOKUPS.terms,
+          statuses: data.statuses?.length ? data.statuses : EMPTY_LOOKUPS.statuses,
+          scholarships: data.scholarships || {},
         });
       } catch (err) {
         console.error('Failed to fetch initial lookups', err);

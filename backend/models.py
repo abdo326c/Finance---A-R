@@ -94,8 +94,18 @@ class SystemUser(Base):
     username      = Column(String, unique=True, nullable=False)
     password_hash = Column(String, nullable=False)   # bcrypt hash
     password_changed_at = Column(DateTime, server_default=func.now())
+    token_version = Column(Integer, nullable=False, default=0, server_default="0")
     role          = Column(String, nullable=False, default="Editor")
     is_active     = Column(Boolean, default=True)
+
+
+class LoginAttempt(Base):
+    """DB-backed sliding-window login attempt tracker (username + client IP)."""
+    __tablename__ = "login_attempts"
+    key          = Column(String, primary_key=True)
+    count        = Column(Integer, nullable=False, default=0)
+    window_start = Column(String, nullable=False)
+    locked_until = Column(String, nullable=True)
 
 
 class Student(Base):
@@ -258,8 +268,21 @@ Index("ix_stat_student",StudentStatus.student_id)
 
 # ⚡ Performance optimizations compound & search indices
 Index("ix_student_name",        Student.name)
+Index("ix_student_college",     Student.college)
+Index("ix_student_email",       Student.email)
+Index("ix_stat_student_id",     StudentStatus.student_id, StudentStatus.id)
+Index("ix_stat_status_term_yr", StudentStatus.status, StudentStatus.term, StudentStatus.academic_year)
 Index("ix_tx_student_term_yr",  Transaction.student_id, Transaction.term, Transaction.academic_year)
+Index("ix_tx_term_yr_type",     Transaction.term, Transaction.academic_year, Transaction.transaction_type)
+Index("ix_tx_entry_date",       Transaction.entry_date)
+Index("ix_tx_pc_cc",            Transaction.pc_charge_credit_number)
+Index("ix_tx_pc_rcpt",          Transaction.pc_receipt_number)
 Index("ix_ss_student_term_yr",  StudentScholarship.student_id, StudentScholarship.term, StudentScholarship.academic_year)
+Index("ix_fin_hist_student_created", FinancialStatusHistory.student_id, FinancialStatusHistory.created_at)
+Index("ix_dispute_student",     DisputeLog.student_id)
+Index("ix_del_batch_at",        DeletedBatchLog.deleted_at)
+Index("ix_audit_created_at",    AuditLog.created_at)
+Index("ix_audit_user_action",   AuditLog.username, AuditLog.action)
 
 
 # ── Dynamic Schema Migrations & Init ──────────
@@ -278,6 +301,8 @@ def run_migrations():
                     conn.execute(text(f"ALTER TABLE system_users ADD COLUMN password_changed_at {col_type} DEFAULT CURRENT_TIMESTAMP"))
                 if "is_active" not in user_cols:
                     conn.execute(text(f"ALTER TABLE system_users ADD COLUMN is_active {bool_type} DEFAULT TRUE"))
+                if "token_version" not in user_cols:
+                    conn.execute(text("ALTER TABLE system_users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0"))
                     
         if "student_scholarships" in table_names:
             columns = [c["name"] for c in inspector.get_columns("student_scholarships")]
