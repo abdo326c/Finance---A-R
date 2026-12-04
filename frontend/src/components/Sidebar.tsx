@@ -56,8 +56,8 @@ export default function Sidebar({
         <div className="app-brand">
           <div className="brand-badge">NU</div>
           <div className="brand-info">
-            <span className="brand-name">Finance &amp; A/R</span>
-            <span className="brand-tag">LEDGER STUDIO</span>
+            <span className="brand-name">NU Finance</span>
+            <span className="brand-tag">ACCOUNTS RECEIVABLE</span>
           </div>
         </div>
 

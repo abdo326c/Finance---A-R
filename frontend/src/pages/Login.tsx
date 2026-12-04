@@ -105,7 +105,7 @@ export default function Login() {
             <p className="auth-subline">
               {isChangingPw
                 ? 'Verify your current password to set a new credential.'
-                : 'Enter your NU Finance A/R credentials to continue.'}
+                : 'Enter your NU Finance credentials to continue.'}
             </p>
 
             {error && (
@@ -226,7 +226,7 @@ export default function Login() {
 
         <div className="auth-right-showcase" aria-hidden="true">
           <div>
-            <span className="showcase-org-tag">Nile University · Ledger Studio</span>
+            <span className="showcase-org-tag">Nile University · Accounts Receivable</span>
           </div>
 
           <div className="showcase-center">
