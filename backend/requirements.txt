@@ -14,3 +14,4 @@ polars
 python-json-logger
 requests
 slowapi
+sqlalchemy-libsql

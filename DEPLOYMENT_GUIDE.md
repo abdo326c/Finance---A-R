@@ -1,59 +1,69 @@
-# Free Deployment Guide
+# Deployment Guide (Turso + Google Cloud Run + Vercel)
 
-Deploying our new unified Finance A-R system for free is very achievable by taking advantage of modern cloud hosting providers that offer generous free tiers. Since your **Supabase Database** is already hosted in the cloud for free, we just need to deploy the **FastAPI Backend** and the **React Frontend**.
+This guide covers the zero-cost deployment stack for the Finance A/R system using **Turso (libSQL)** for the cloud database, **Google Cloud Run** for the FastAPI backend (handles uploads up to 32 MB and wakes up fast), and **Vercel** for the React/Vite frontend.
 
-Here is the recommended 100% free deployment stack:
+## The Stack
 
-## The Free Stack
-
-1. **Database:** Supabase (Already hosted and free)
-2. **Frontend (React/Vite):** **Vercel** or **Netlify**
-   - Vercel is highly recommended. It is completely free for hobbyists, extremely fast, and automatically redeploys whenever you push your code to GitHub.
-3. **Backend (FastAPI):** **Render.com**
-   - Render offers a free "Web Service" tier. It can host your Python FastAPI backend directly from your GitHub repository. *(Note: Render's free tier goes to sleep after 15 minutes of inactivity, so the very first request after it sleeps might take ~30 seconds to wake up, but subsequent requests are fast).*
+1. **Database:** **Turso (libSQL)** — generous free SQLite-compatible cloud storage, zero Postgres connection-pool bloat.
+2. **Backend (FastAPI):** **Google Cloud Run** — containerized Python `3.12` service (`backend/Dockerfile`), scales to zero when idle so monthly usage stays within Google Cloud's Always Free tier.
+3. **Frontend (React/Vite):** **Vercel** — static SPA hosting with `frontend/vercel.json` routing rewrites.
 
 ---
 
-## Step-by-Step Free Deployment Process
+## Step 1: Create Your Turso Database & Migrate Empty Schema Only
 
-To use these free services, your code needs to be hosted on a free GitHub account.
+1. Install the Turso CLI (or use the Turso Dashboard) and create a database:
+   ```bash
+   turso db create finance-ar
+   turso db show --url finance-ar
+   turso db tokens create finance-ar
+   ```
+2. Set `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` in your local `backend/.env` (see `backend/.env.example`), plus `SEED_ADMIN_PW` and `SEED_EDITOR_PW` if you want initial accounts seeded.
+3. Run the **schema-only** migration script from the `backend/` folder (creates all **14 tables**, indexes, `ref_counter`, and default `system_configs` with **zero student or transaction data**):
+   ```powershell
+   cd backend
+   python init_turso_schema.py
+   ```
+   *(Tip: pass `--dry-run` first to preview the SQLite/libSQL DDL without touching the database. On Windows Python 3.14 where `libsql-experimental` has no binary wheel, `init_turso_schema.py` automatically executes the DDL over Turso's HTTPS `/v2/pipeline` API using `requests`.)*
 
-### Step 1: Push Code to GitHub
-1. Create a free account on [GitHub.com](https://github.com).
-2. Create a new private or public repository.
-3. Push your `Finance---A-R` code to this GitHub repository.
+---
 
-### Step 2: Deploy the Backend on Render.com (Free)
-1. Go to [Render.com](https://render.com) and sign up using your GitHub account.
-2. Click **New +** and select **Web Service**.
-3. Connect your GitHub account and select your `Finance---A-R` repository.
-4. Set the following configuration:
-   - **Root Directory:** `backend` (This is crucial so Render finds your requirements.txt!)
-   - **Environment:** `Python 3`
-   - **Build Command:** `pip install -r requirements.txt`
-   - **Start Command:** `uvicorn main:app --host 0.0.0.0 --port $PORT`
-   - **Plan:** Free
-5. **Environment Variables:** Add your Supabase credentials and database URL here:
-   - `SUPABASE_URL` = (your Supabase REST URL)
-   - `SUPABASE_KEY` = (your Supabase anon/service_role key)
-   - `DB_URL` = (your Supabase connection string: `postgresql://postgres.[project-ref]:[password]@aws-0-eu-central-1.pooler.supabase.com:6543/postgres`)
-   - `JWT_SECRET` = (your secret)
-6. Click **Create Web Service**. Once it finishes deploying, Render will give you a free URL (e.g., `https://finance-api.onrender.com`).
+## Step 2: Deploy the Backend on Google Cloud Run (Click-by-Click, No CLI Needed)
 
-### Step 3: Configure the Frontend to point to the new Backend
-Before deploying the frontend, you need to tell it to talk to the new Render URL instead of `localhost`.
-In your frontend code, you would create an environment variable (e.g., `VITE_API_BASE_URL`) or update your `axios` requests to point to `https://finance-api.onrender.com`.
+1. Go to [Google Cloud Console](https://console.cloud.google.com/) and create or select a project (make sure a billing account is linked; Google gives an Always Free monthly Cloud Run allowance of 2M requests, 180,000 vCPU-seconds, and 360,000 GiB-seconds).
+   - **Safety tip:** Open **Billing -> Budgets & alerts** and create a **\$1 Budget Alert** so you get notified long before any charges could happen.
+2. Search for **Cloud Run** in the top search bar, open it, and click **Deploy container** -> **Service**.
+3. Choose **Continuously deploy from a repository (source or function)** and click **Set up with Cloud Build**:
+   - Connect your **GitHub** account and select your repository and branch (e.g., `main`).
+   - **Build Configuration:**
+     - **Build Type:** `Dockerfile`
+     - **Source location:** `/backend/Dockerfile` *(if prompted for build context, set `/backend`)*
+4. Configure the service settings:
+   - **Service name:** e.g. `finance-ar-api`
+   - **Region:** **`europe-west1` (Belgium)** — Tier 1 pricing (stretches the free tier furthest) and close to the Frankfurt (`aws-eu-central-1`) Turso database for low latency.
+   - **Authentication:** Select **Allow unauthenticated invocations** *(required so your browser frontend can reach the API; app logins and permissions are enforced by JWT authentication)*.
+   - **Scaling:**
+     - **Minimum number of instances:** `0` *(keeps cost \$0 when nobody is using the app)*
+     - **Maximum number of instances:** `2` *(cost guardrail)*
+   - **Containers, Volumes, Networking, Security -> Container(s):**
+     - **Container port:** `8080`
+     - **Memory:** `1 GiB` *(choose `2 GiB` if you regularly upload very large Excel sheets)*
+     - **Request timeout:** `300` seconds
+5. Under **Variables & Secrets**, add these **Environment Variables**:
+   - `TURSO_DATABASE_URL` = `libsql://your-db-name-your-org.turso.io`
+   - `TURSO_AUTH_TOKEN` = *(your Turso auth token from `backend/.env`)*
+   - `JWT_SECRET` = *(a long random secret string)*
+   - `CORS_ORIGINS` = `https://your-vercel-app.vercel.app,http://localhost:5173`
+   - `SEED_ADMIN_PW` / `SEED_EDITOR_PW` = *(optional initial passwords for first boot)*
+6. Click **Create**. Wait a couple of minutes for Cloud Build to build and start the container, then copy your new Cloud Run URL (e.g. `https://finance-ar-api-xxxx-ew.a.run.app`).
 
-### Step 4: Deploy the Frontend on Vercel.com (Free)
-1. Go to [Vercel.com](https://vercel.com) and sign up using your GitHub account.
-2. Click **Add New...** -> **Project**.
-3. Import your `Finance---A-R` GitHub repository.
-4. Vercel will automatically detect that you are using Vite and React.
-5. Set the **Root Directory** to `frontend/` (since your React app is inside the `frontend` folder).
-6. **Environment Variables:** In the Vercel deployment settings, expand the "Environment Variables" section and add:
-   - `VITE_API_BASE_URL` = `https://your-finance-api-url.onrender.com` (use the URL Render gave you in Step 2)
-7. Click **Deploy**.
+---
 
-Vercel will give you a free, lightning-fast URL (e.g., `https://finance-ar.vercel.app`) where you can access your beautiful new web app from anywhere in the world!
+## Step 3: Deploy the Frontend on Vercel.com
 
-
+1. Go to [Vercel.com](https://vercel.com) -> **Add New...** -> **Project** and import the repository.
+2. Set **Root Directory** to `frontend`.
+3. Add **Environment Variable**:
+   - `VITE_API_BASE_URL` = `https://finance-ar-api-xxxx-ew.a.run.app` *(your Cloud Run URL from Step 2, without a trailing slash)*
+4. Click **Deploy**.
+5. Once Vercel gives you your live website URL (e.g. `https://your-app.vercel.app`), make sure `CORS_ORIGINS` on Cloud Run includes that exact URL (**Edit & deploy new revision** in Cloud Run if you change it).

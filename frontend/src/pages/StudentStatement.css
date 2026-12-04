@@ -196,6 +196,11 @@
 .badge.discount { background: rgba(239, 68, 68, 0.15); color: #b91c1c; }
 .badge.other-fees { background: rgba(245, 158, 11, 0.15); color: #b45309; }
 
+.dark .badge.invoice { background: rgba(59, 130, 246, 0.22); color: #93c5fd; }
+.dark .badge.payment-receipt { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; }
+.dark .badge.discount { background: rgba(239, 68, 68, 0.22); color: #fca5a5; }
+.dark .badge.other-fees { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
+
 .text-right {
   text-align: right;
 }

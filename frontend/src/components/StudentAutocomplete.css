@@ -1,0 +1,83 @@
+.student-ac-wrapper {
+  position: relative;
+  width: 100%;
+}
+
+.student-ac-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.student-ac-icon {
+  position: absolute;
+  left: 10px;
+  color: var(--text-secondary);
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+}
+
+.student-ac-input {
+  width: 100%;
+  padding-left: 32px !important;
+  padding-right: 28px !important;
+}
+
+.student-ac-spinner {
+  position: absolute;
+  right: 10px;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--border-color);
+  border-top-color: var(--primary-color);
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+
+.student-ac-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 60;
+  background: var(--surface-color);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.16);
+  max-height: 250px;
+  overflow-y: auto;
+}
+
+.student-ac-item {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border-color);
+  padding: 9px 12px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--text-primary);
+  transition: background 0.15s ease;
+}
+
+.student-ac-item:last-child {
+  border-bottom: none;
+}
+
+.student-ac-item:hover {
+  background: var(--surface-hover);
+}
+
+.student-ac-main {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.student-ac-sub {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}

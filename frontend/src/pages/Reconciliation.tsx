@@ -1,27 +1,62 @@
-import React, { useState, useEffect } from 'react';
-import axios from 'axios';
-import { Upload, Settings, RefreshCw, AlertTriangle, CheckCircle, XCircle, FileSearch, ShieldAlert } from 'lucide-react';
+import React, { useState } from 'react';
+import { Upload, RefreshCw, AlertTriangle, CheckCircle, XCircle, FileSearch, ShieldAlert } from 'lucide-react';
 import './Reconciliation.css';
+import { api } from '../utils/api';
+import { useLookups } from '../context/useLookups';
+import { useToast } from '../context/useToast';
+import { isEditorOrAdmin } from '../utils/auth';
+import { getApiErrorMessage } from '../utils/apiError';
+
+interface ReconMismatchRecord {
+  student_id: string;
+  name: string;
+  pc_charges: number;
+  pc_discounts: number;
+  pc_payments: number;
+  pc_balance: number;
+  loc_charges: number;
+  loc_discounts: number;
+  loc_payments: number;
+  loc_balance: number;
+  discrepancy: number;
+  is_disputed: boolean;
+  dispute_notes: string;
+}
+
+interface ReconMissingLocalRecord {
+  student_id: string;
+  name: string;
+  pc_charges: number;
+  pc_payments: number;
+  pc_balance: number;
+}
 
 interface ReconResult {
-  matched: any[];
-  mismatched: any[];
-  missing_local: any[];
-  missing_ext: any[];
+  matched: Array<Record<string, unknown>>;
+  mismatched: ReconMismatchRecord[];
+  missing_local: ReconMissingLocalRecord[];
+  missing_ext: Array<Record<string, unknown>>;
 }
 
 export default function Reconciliation() {
-  const [terms, setTerms] = useState<string[]>([]);
-  const [years, setYears] = useState<number[]>([]);
+  const { lookups } = useLookups();
+  const { toast, confirm } = useToast();
+  const canEdit = isEditorOrAdmin();
+  const terms = lookups.terms;
+  const years = lookups.years;
   
   // Form State
-  const [targetTerm, setTargetTerm] = useState('');
-  const [targetYear, setTargetYear] = useState('');
+  const [targetTermSel, setTargetTermSel] = useState('');
+  const [targetYearSel, setTargetYearSel] = useState('');
+  const targetTerm = targetTermSel || terms[1] || terms[0] || '';
+  const targetYear = targetYearSel || (years[0] ? years[0].toString() : '');
+
   const [reconMode, setReconMode] = useState('PowerCampus ⇆ Local A/R Database');
   const [cohortScope, setCohortScope] = useState('Active Local Student Cohort Only');
   const [enableChargeDate, setEnableChargeDate] = useState(false);
-  const [payCutoff, setPayCutoff] = useState('');
-  const [chargeCutoff, setChargeCutoff] = useState('');
+  const currentYear = new Date().getFullYear();
+  const [payCutoff, setPayCutoff] = useState(`${currentYear}-03-18`);
+  const [chargeCutoff, setChargeCutoff] = useState(`${currentYear}-03-18`);
   const [file, setFile] = useState<File | null>(null);
   
   // Mapping
@@ -31,8 +66,8 @@ export default function Reconciliation() {
   const [typeCol, setTypeCol] = useState('CHARGE_CREDIT_TYPE');
   const [amountCol, setAmountCol] = useState('AMOUNT');
   const [dateCol, setDateCol] = useState('ENTRY_DATE');
-  const [descCol, setDescCol] = useState('CRG_CRD_DESC');
-  const [codeCol, setCodeCol] = useState('CHARGE_CREDIT_CODE');
+  const descCol = 'CRG_CRD_DESC';
+  const codeCol = 'CHARGE_CREDIT_CODE';
   const [termCol, setTermCol] = useState('ACADEMIC_TERM');
   const [yearCol, setYearCol] = useState('ACADEMIC_YEAR');
 
@@ -43,29 +78,6 @@ export default function Reconciliation() {
   // Resolution Inspector State
   const [selectedAuditId, setSelectedAuditId] = useState<string>('');
   const [simActive, setSimActive] = useState(false);
-  
-  useEffect(() => {
-    fetchLookups();
-  }, []);
-
-  const fetchLookups = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      const response = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/lookups`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      setTerms(response.data.terms || []);
-      setYears(response.data.years || []);
-      if (response.data.terms?.length) setTargetTerm(response.data.terms[1] || response.data.terms[0]);
-      if (response.data.years?.length) setTargetYear(response.data.years[0].toString());
-      
-      const currentYear = new Date().getFullYear();
-      setPayCutoff(`${currentYear}-03-18`);
-      setChargeCutoff(`${currentYear}-03-18`);
-    } catch (error) {
-      console.error("Failed to fetch lookups", error);
-    }
-  };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
@@ -73,8 +85,7 @@ export default function Reconciliation() {
     }
   };
 
-  const handleAnalyze = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const runAnalysis = async () => {
     if (!file) {
       setErrorMsg("Please upload a file to begin.");
       return;
@@ -106,54 +117,57 @@ export default function Reconciliation() {
     formData.append('year_col', yearCol);
 
     try {
-      const token = localStorage.getItem('token');
-      const response = await axios.post(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/reconciliation/analyze`, formData, {
-        headers: { 
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'multipart/form-data'
-        }
+      const response = await api.post<ReconResult>('/api/reconciliation/analyze', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
       });
       setResult(response.data);
-    } catch (error: any) {
-      setErrorMsg(error.response?.data?.detail || "Reconciliation analysis failed");
+    } catch (error: unknown) {
+      const msg = getApiErrorMessage(error, "Reconciliation analysis failed");
+      setErrorMsg(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
   };
 
+  const handleAnalyze = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runAnalysis();
+  };
+
   const handleDisputeUpdate = async (studentId: number, isDisputed: boolean, notes: string) => {
+    if (!canEdit) return;
     try {
-      const token = localStorage.getItem('token');
-      await axios.post(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/reconciliation/dispute/${studentId}`, 
-        { is_disputed: isDisputed, notes },
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      alert("Dispute status saved successfully.");
-      // Soft update local state
+      await api.post(`/api/reconciliation/dispute/${studentId}`, { is_disputed: isDisputed, notes });
+      toast.success("Dispute status saved successfully.");
       if (result) {
         setResult({
           ...result,
           mismatched: result.mismatched.map(m => m.student_id === studentId.toString() ? { ...m, is_disputed: isDisputed, dispute_notes: notes } : m)
         });
       }
-    } catch (error) {
-      alert("Failed to update dispute status.");
+    } catch (err: unknown) {
+      toast.error(getApiErrorMessage(err, "Failed to update dispute status."));
     }
   };
 
   const handleResolve = async (studentId: number, action: string, amount: number) => {
-    if (!window.confirm(`Are you sure you want to safe-import a ${action} of ${amount} EGP?`)) return;
+    if (!canEdit) return;
+    const ok = await confirm({
+      title: 'Apply Reconciliation Adjustment?',
+      message: `Are you sure you want to safe-import a ${action} of ${amount.toLocaleString()} EGP for Student ${studentId}?`,
+      confirmLabel: 'Import Adjustment',
+      variant: 'primary',
+    });
+    if (!ok) return;
     try {
-      const token = localStorage.getItem('token');
-      await axios.post(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/reconciliation/resolve/${action}`, 
-        { student_id: studentId, term: targetTerm, year: parseInt(targetYear), amount },
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      alert("Resolution imported successfully!");
-      // Re-run analysis
-      handleAnalyze(new Event('submit') as any);
-    } catch (error: any) {
-      alert(error.response?.data?.detail || "Resolution failed.");
+      await api.post(`/api/reconciliation/resolve/${action}`, {
+        student_id: studentId, term: targetTerm, year: parseInt(targetYear), amount
+      });
+      toast.success("Resolution imported successfully!");
+      await runAnalysis();
+    } catch (error: unknown) {
+      toast.error(getApiErrorMessage(error, "Resolution failed."));
     }
   };
 
@@ -183,25 +197,28 @@ export default function Reconciliation() {
           </div>
         )}
 
-        <div className="dispute-form">
-          <label className="checkbox-label">
-            <input type="checkbox" checked={item.is_disputed} onChange={e => handleDisputeUpdate(parseInt(item.student_id), e.target.checked, item.dispute_notes)} />
-            ⚠️ Flag student ledger under dispute
-          </label>
-          <div style={{ display: 'flex', gap: '12px', marginTop: '8px' }}>
-            <input 
-              type="text" 
-              className="notes-input full-width" 
-              placeholder="Dispute & Follow-up Notes..." 
-              defaultValue={item.dispute_notes}
-              onBlur={e => {
-                if (e.target.value !== item.dispute_notes) {
-                  handleDisputeUpdate(parseInt(item.student_id), item.is_disputed, e.target.value);
-                }
-              }}
-            />
+        {canEdit && (
+          <div className="dispute-form">
+            <label className="checkbox-label">
+              <input type="checkbox" checked={item.is_disputed} onChange={e => handleDisputeUpdate(parseInt(item.student_id), e.target.checked, item.dispute_notes)} />
+              ⚠️ Flag student ledger under dispute
+            </label>
+            <div style={{ display: 'flex', gap: '12px', marginTop: '8px' }}>
+              <input 
+                key={item.student_id}
+                type="text" 
+                className="notes-input full-width" 
+                placeholder="Dispute & Follow-up Notes..." 
+                defaultValue={item.dispute_notes}
+                onBlur={e => {
+                  if (e.target.value !== item.dispute_notes) {
+                    void handleDisputeUpdate(parseInt(item.student_id), item.is_disputed, e.target.value);
+                  }
+                }}
+              />
+            </div>
           </div>
-        </div>
+        )}
 
         <div className="three-step-diagnostics">
           <div className="diag-step">
@@ -274,9 +291,9 @@ export default function Reconciliation() {
                   <td className="text-right">{(item.loc_charges + (Math.abs(chgDiff) >= 0.01 ? chgDiff : 0)).toLocaleString()}</td>
                   <td className="text-right">{item.pc_charges.toLocaleString()}</td>
                   <td>
-                    {Math.abs(chgDiff) >= 0.01 ? (
+                    {Math.abs(chgDiff) >= 0.01 && canEdit ? (
                       <button onClick={() => handleResolve(parseInt(item.student_id), 'charge', chgDiff)} className="btn-small btn-primary">Import Charge</button>
-                    ) : <span className="status-text success">Matched</span>}
+                    ) : <span className="status-text success">{Math.abs(chgDiff) < 0.01 ? 'Matched' : 'Read-Only'}</span>}
                   </td>
                 </tr>
                 <tr>
@@ -286,9 +303,9 @@ export default function Reconciliation() {
                   <td className="text-right">{(item.loc_discounts + (Math.abs(dscDiff) >= 0.01 ? dscDiff : 0)).toLocaleString()}</td>
                   <td className="text-right">{item.pc_discounts.toLocaleString()}</td>
                   <td>
-                    {Math.abs(dscDiff) >= 0.01 ? (
+                    {Math.abs(dscDiff) >= 0.01 && canEdit ? (
                       <button onClick={() => handleResolve(parseInt(item.student_id), 'discount', dscDiff)} className="btn-small btn-primary">Import Discount</button>
-                    ) : <span className="status-text success">Matched</span>}
+                    ) : <span className="status-text success">{Math.abs(dscDiff) < 0.01 ? 'Matched' : 'Read-Only'}</span>}
                   </td>
                 </tr>
                 <tr>
@@ -298,15 +315,15 @@ export default function Reconciliation() {
                   <td className="text-right">{(item.loc_payments + (Math.abs(pmtDiff) >= 0.01 ? pmtDiff : 0)).toLocaleString()}</td>
                   <td className="text-right">{item.pc_payments.toLocaleString()}</td>
                   <td>
-                    {Math.abs(pmtDiff) >= 0.01 ? (
+                    {Math.abs(pmtDiff) >= 0.01 && canEdit ? (
                       <button onClick={() => handleResolve(parseInt(item.student_id), 'payment', pmtDiff)} className="btn-small btn-success">Import Payment</button>
-                    ) : <span className="status-text success">Matched</span>}
+                    ) : <span className="status-text success">{Math.abs(pmtDiff) < 0.01 ? 'Matched' : 'Read-Only'}</span>}
                   </td>
                 </tr>
               </tbody>
             </table>
             
-            {Math.abs(item.discrepancy) < 10 && Math.abs(item.discrepancy) > 0 && (
+            {canEdit && Math.abs(item.discrepancy) < 10 && Math.abs(item.discrepancy) > 0 && (
               <div style={{ marginTop: '16px' }}>
                 <p>This looks like a rounding variance.</p>
                 <button onClick={() => handleResolve(parseInt(item.student_id), 'adjustment', item.discrepancy)} className="btn-small btn-primary">
@@ -335,13 +352,13 @@ export default function Reconciliation() {
             <h3>⚙️ Settings</h3>
             <div className="form-group">
               <label>Target Term</label>
-              <select value={targetTerm} onChange={e => setTargetTerm(e.target.value)} required>
+              <select value={targetTerm} onChange={e => setTargetTermSel(e.target.value)} required>
                 {terms.map(t => <option key={t} value={t}>{t}</option>)}
               </select>
             </div>
             <div className="form-group">
               <label>Target Year</label>
-              <select value={targetYear} onChange={e => setTargetYear(e.target.value)} required>
+              <select value={targetYear} onChange={e => setTargetYearSel(e.target.value)} required>
                 {years.map(y => <option key={y} value={y}>{y}</option>)}
               </select>
             </div>
@@ -427,15 +444,15 @@ export default function Reconciliation() {
           <div className="metrics-grid">
             <div className="metric-card" style={{ borderLeftColor: 'var(--success-color)' }}>
               <span className="metric-label">Clean Matches</span>
-              <span className="metric-value">{result.matched_count}</span>
+              <span className="metric-value">{result.matched.length}</span>
             </div>
             <div className="metric-card" style={{ borderLeftColor: 'var(--warning-color)' }}>
               <span className="metric-label">Mismatched Students</span>
-              <span className="metric-value">{result.mismatched_count}</span>
+              <span className="metric-value">{result.mismatched.length}</span>
             </div>
             <div className="metric-card" style={{ borderLeftColor: 'var(--danger-color)' }}>
-              <span className="metric-label">Missing Records</span>
-              <span className="metric-value">{result.missing_in_powercampus + result.missing_in_local}</span>
+              <span className="metric-label">Missing in Local</span>
+              <span className="metric-value">{result.missing_local.length}</span>
             </div>
             <div className="metric-card" style={{ borderLeftColor: 'var(--primary-color)' }}>
               <span className="metric-label">Missing in External</span>
@@ -459,7 +476,7 @@ export default function Reconciliation() {
                     </tr>
                   </thead>
                   <tbody>
-                    {result.mismatched.map((m: any, idx) => (
+                    {result.mismatched.map((m, idx) => (
                       <tr key={idx} className={selectedAuditId === m.student_id ? 'selected-row' : ''}>
                         <td>{m.student_id}</td>
                         <td>{m.name} {m.is_disputed ? <ShieldAlert size={14} color="var(--danger-color)" style={{verticalAlign:'middle'}}/> : ''}</td>
@@ -501,7 +518,7 @@ export default function Reconciliation() {
                     </tr>
                   </thead>
                   <tbody>
-                    {result.missing_local.map((m: any, idx) => (
+                    {result.missing_local.map((m, idx) => (
                       <tr key={idx}>
                         <td>{m.student_id}</td>
                         <td>{m.name}</td>

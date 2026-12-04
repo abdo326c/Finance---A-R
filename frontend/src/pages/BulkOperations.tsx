@@ -1,8 +1,18 @@
 import React, { useState } from 'react';
-import axios from 'axios';
 import { UploadCloud, Download, AlertTriangle, CheckCircle, FileSpreadsheet, Server } from 'lucide-react';
 import './BulkOperations.css';
 import PowerCampusSync from '../components/PowerCampusSync';
+import { api } from '../utils/api';
+import { useToast } from '../context/useToast';
+import { downloadRowsAsExcel } from '../utils/exportExcel';
+import { getApiErrorMessage } from '../utils/apiError';
+
+interface BulkResult {
+  batch_id: string;
+  success_count: number;
+  failed_count: number;
+  failed_rows: Array<Record<string, unknown>>;
+}
 
 const BULK_TYPES = [
   "Bulk Payments",
@@ -11,21 +21,25 @@ const BULK_TYPES = [
   "Credit Hours Adjustments",
   "Update Student Rates",
   "General Adjustments",
+  "Bulk Scholarships",
+  "Bulk Academic Status",
+  "Bulk Financial Status",
+  "Bulk Siblings",
+  "Bulk Sponsors",
 ];
 
 export default function BulkOperations() {
+  const { toast } = useToast();
   const [bType, setBType] = useState(BULK_TYPES[0]);
   const [file, setFile] = useState<File | null>(null);
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<any>(null);
+  const [result, setResult] = useState<BulkResult | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [activeTab, setActiveTab] = useState<'standard' | 'power-campus'>('standard');
 
   const handleDownloadTemplate = async () => {
     try {
-      const token = localStorage.getItem('token');
-      const response = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/bulk/template/${encodeURIComponent(bType)}`, {
-        headers: { Authorization: `Bearer ${token}` },
+      const response = await api.get(`/api/bulk/template/${encodeURIComponent(bType)}`, {
         responseType: 'blob'
       });
       const url = window.URL.createObjectURL(new Blob([response.data]));
@@ -37,7 +51,7 @@ export default function BulkOperations() {
       link.remove();
     } catch (err) {
       console.error(err);
-      alert('Failed to download template.');
+      toast.error('Failed to download template.');
     }
   };
 
@@ -54,16 +68,19 @@ export default function BulkOperations() {
     formData.append('file', file);
 
     try {
-      const token = localStorage.getItem('token');
-      const response = await axios.post(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/bulk/upload`, formData, {
-        headers: { 
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'multipart/form-data' 
-        }
+      const response = await api.post('/api/bulk/upload', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
       });
       setResult(response.data);
-    } catch (err: any) {
-      setErrorMsg(err.response?.data?.detail || 'An error occurred during upload.');
+      if (response.data.failed_count > 0) {
+        toast.warning(`Batch completed: ${response.data.success_count} succeeded, ${response.data.failed_count} failed.`);
+      } else {
+        toast.success(`Batch ${response.data.batch_id} succeeded (${response.data.success_count} rows).`);
+      }
+    } catch (err: unknown) {
+      const msg = getApiErrorMessage(err, 'An error occurred during upload.');
+      setErrorMsg(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
@@ -170,7 +187,16 @@ export default function BulkOperations() {
 
           {result.failed_count > 0 && (
             <div className="failed-rows">
-              <h4>⚠️ Failed Rows</h4>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', gap: '10px', flexWrap: 'wrap' }}>
+                <h4 style={{ margin: 0 }}>⚠️ Failed Rows</h4>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => downloadRowsAsExcel(result.failed_rows, `Failed_${bType.replace(/ /g, '_')}_${result.batch_id}.xlsx`)}
+                >
+                  <Download size={16} /> Download Failed Rows (.xlsx)
+                </button>
+              </div>
               <div className="table-responsive">
                 <table className="modern-table">
                   <thead>
@@ -185,14 +211,14 @@ export default function BulkOperations() {
                     </tr>
                   </thead>
                   <tbody>
-                    {result.failed_rows.map((row: any, idx: number) => (
+                    {result.failed_rows.map((row, idx) => (
                       <tr key={idx}>
-                        <td>{row.ID}</td>
-                        <td style={{color: '#e74c3c', fontWeight: 'bold'}}>{row['Error Reason']}</td>
+                        <td>{String(row.ID ?? row['Student ID'] ?? '')}</td>
+                        <td style={{color: '#e74c3c', fontWeight: 'bold'}}>{String(row['Error Reason'] ?? '')}</td>
                         {Object.keys(result.failed_rows[0] || {})
                         .filter(k => k !== 'ID' && k !== 'Error Reason')
                         .slice(0, 5)
-                        .map(k => <td key={k}>{String(row[k])}</td>)}
+                        .map(k => <td key={k}>{String(row[k] ?? '')}</td>)}
                       </tr>
                     ))}
                   </tbody>

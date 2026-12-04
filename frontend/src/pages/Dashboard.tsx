@@ -1,12 +1,13 @@
-import React, { useEffect, useState, useMemo } from 'react';
-import axios from 'axios';
+import { useEffect, useState } from 'react';
 import { 
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, Legend, ResponsiveContainer,
   PieChart, Pie, Cell
 } from 'recharts';
-import { TrendingUp, Users, DollarSign, Activity, LogOut } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
 import './Dashboard.css';
+import { api } from '../utils/api';
+import { useLookups } from '../context/useLookups';
+import { useToast } from '../context/useToast';
+import { getApiErrorMessage } from '../utils/apiError';
 
 interface DashboardData {
   metrics: {
@@ -29,65 +30,35 @@ interface DashboardData {
 }
 
 export default function Dashboard() {
+  const { lookups } = useLookups();
+  const { toast } = useToast();
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
-  const navigate = useNavigate();
 
   // Filters state
   const [term, setTerm] = useState('All Terms');
   const [year, setYear] = useState('All Years');
   const [college, setCollege] = useState('All Colleges');
-  
-  // Dynamic lookups
-  const [lookups, setLookups] = useState({ terms: [], years: [], colleges: [] });
-
-  const fetchLookups = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      const response = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/lookups`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      setLookups({
-        terms: response.data.terms || [],
-        years: response.data.years || [],
-        colleges: response.data.colleges || []
-      });
-    } catch (error) {
-      console.error("Error fetching lookups", error);
-    }
-  };
 
   useEffect(() => {
-    fetchLookups();
-  }, []);
-
-  const fetchData = async () => {
-    setLoading(true);
-    try {
-      const token = localStorage.getItem('token');
-      const response = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/dashboard/metrics`, {
-        params: { term, year, college },
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      setData(response.data);
-    } catch (error) {
-      console.error("Error fetching dashboard data", error);
-      if (axios.isAxiosError(error) && error.response?.status === 401) {
-        handleLogout();
+    let active = true;
+    const loadMetrics = async () => {
+      setLoading(true);
+      try {
+        const response = await api.get<DashboardData>('/api/dashboard/metrics', {
+          params: { term, year, college },
+        });
+        if (active) setData(response.data);
+      } catch (error: unknown) {
+        console.error("Error fetching dashboard data", error);
+        toast.error(getApiErrorMessage(error, 'Failed to load dashboard metrics.'));
+      } finally {
+        if (active) setLoading(false);
       }
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchData();
-  }, [term, year, college]);
-
-  const handleLogout = () => {
-    localStorage.clear();
-    navigate('/login');
-  };
+    };
+    void loadMetrics();
+    return () => { active = false; };
+  }, [term, year, college, toast]);
 
   const formatCurrency = (value: number) => {
     return new Intl.NumberFormat('en-EG', { style: 'currency', currency: 'EGP', maximumFractionDigits: 0 }).format(value);
@@ -166,7 +137,7 @@ export default function Dashboard() {
                           <XAxis dataKey="College" stroke="var(--text-secondary)" tick={{fontSize: 12}} />
                           <YAxis stroke="var(--text-secondary)" tickFormatter={(v) => `${(v/1000000).toFixed(1)}M`} />
                           <RechartsTooltip 
-                            formatter={(value: number) => formatCurrency(value)}
+                            formatter={(value) => formatCurrency(Number(value ?? 0))}
                             contentStyle={{ backgroundColor: 'var(--surface-color)', borderColor: 'var(--border-color)', borderRadius: '8px' }}
                           />
                           <Legend wrapperStyle={{ paddingTop: '20px' }}/>
@@ -194,7 +165,7 @@ export default function Dashboard() {
                         nameKey="College"
                         label
                       >
-                        {data.breakdown.map((entry, index) => (
+                        {data.breakdown.map((_, index) => (
                           <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
                         ))}
                       </Pie>

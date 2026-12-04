@@ -9,18 +9,58 @@ from sqlalchemy import (
     ForeignKey, DateTime, Date, Boolean, LargeBinary, Index, text, event
 )
 from sqlalchemy.orm import declarative_base, sessionmaker
+from sqlalchemy.pool import NullPool
 from sqlalchemy.sql import func
 from functools import lru_cache
 
-DB_URL = os.environ.get("DB_URL", "sqlite:///finance.db")
+def _resolve_db_config():
+    turso_url = os.environ.get("TURSO_DATABASE_URL", "").strip()
+    turso_token = os.environ.get("TURSO_AUTH_TOKEN", "").strip()
+    raw_db_url = os.environ.get("DB_URL", "sqlite:///finance.db").strip()
+
+    if turso_url:
+        host = turso_url
+        for prefix in ("libsql://", "https://", "http://", "sqlite+libsql://"):
+            if host.startswith(prefix):
+                host = host[len(prefix):]
+                break
+        host = host.rstrip("/")
+        if "?" not in host:
+            resolved = f"sqlite+libsql://{host}?secure=true"
+        else:
+            resolved = f"sqlite+libsql://{host}"
+        return resolved, True, False, turso_token
+
+    if raw_db_url.startswith("sqlite+libsql://"):
+        return raw_db_url, True, False, turso_token
+
+    is_local_sqlite = raw_db_url.startswith("sqlite")
+    return raw_db_url, False, is_local_sqlite, ""
+
+DB_URL, IS_TURSO, IS_LOCAL_SQLITE, TURSO_AUTH_TOKEN = _resolve_db_config()
 
 # ── Engine ────────────────────────────────────
 @lru_cache(maxsize=1)
 def get_db_engine():
-    if "sqlite" in DB_URL:
-        eng = create_engine(DB_URL, connect_args={"check_same_thread": False})
+    if os.environ.get("TURSO_HTTP_SCHEMA_ONLY") == "1":
+        return create_engine("sqlite:///:memory:")
+    db_url, is_turso, is_local_sqlite, turso_token = _resolve_db_config()
+    if is_turso:
+        try:
+            connect_args = {"auth_token": turso_token} if turso_token else {}
+            return create_engine(db_url, connect_args=connect_args, poolclass=NullPool)
+        except Exception as exc:
+            raise RuntimeError(
+                "Turso connection requires 'sqlalchemy-libsql' (and 'libsql-experimental'). "
+                "On Render use Python 3.12 (backend/.python-version), or unset TURSO_DATABASE_URL "
+                "locally to use sqlite:///finance.db. Note: init_turso_schema.py works on any Python "
+                f"version over HTTPS. Original error: {exc}"
+            ) from exc
+
+    if is_local_sqlite:
+        eng = create_engine(db_url, connect_args={"check_same_thread": False})
         
-        # Optimize SQLite performance, speed and concurrency
+        # Optimize local SQLite performance, speed and concurrency (never for remote libSQL)
         @event.listens_for(eng, "connect")
         def set_sqlite_pragma(dbapi_connection, connection_record):
             cursor = dbapi_connection.cursor()
@@ -32,7 +72,8 @@ def get_db_engine():
             cursor.close()
             
         return eng
-    return create_engine(DB_URL, pool_size=10, max_overflow=20, pool_pre_ping=True)
+
+    return create_engine(db_url, pool_size=10, max_overflow=20, pool_pre_ping=True)
 
 engine       = get_db_engine()
 Base         = declarative_base()
@@ -221,16 +262,14 @@ Index("ix_tx_student_term_yr",  Transaction.student_id, Transaction.term, Transa
 Index("ix_ss_student_term_yr",  StudentScholarship.student_id, StudentScholarship.term, StudentScholarship.academic_year)
 
 
-# ── Schema creation ───────────────────────────
-Base.metadata.create_all(engine)
-
-# ── Dynamic Schema Migrations ────────────────
+# ── Dynamic Schema Migrations & Init ──────────
 def run_migrations():
     from sqlalchemy import inspect
     try:
         inspector = inspect(engine)
-        
-        if "system_users" in inspector.get_table_names():
+        table_names = inspector.get_table_names()
+
+        if "system_users" in table_names:
             user_cols = [c["name"] for c in inspector.get_columns("system_users")]
             with engine.begin() as conn:
                 col_type = "TIMESTAMP WITH TIME ZONE" if "postgres" in DB_URL else "DATETIME"
@@ -240,13 +279,13 @@ def run_migrations():
                 if "is_active" not in user_cols:
                     conn.execute(text(f"ALTER TABLE system_users ADD COLUMN is_active {bool_type} DEFAULT TRUE"))
                     
-        if "student_scholarships" in inspector.get_table_names():
+        if "student_scholarships" in table_names:
             columns = [c["name"] for c in inspector.get_columns("student_scholarships")]
             if "internal_note" not in columns:
                 with engine.begin() as conn:
                     conn.execute(text("ALTER TABLE student_scholarships ADD COLUMN internal_note VARCHAR(1000) NULL"))
                     
-        if "transactions" in inspector.get_table_names():
+        if "transactions" in table_names:
             tx_cols = [c["name"] for c in inspector.get_columns("transactions")]
             with engine.begin() as conn:
                 if "pc_charge_credit_number" not in tx_cols:
@@ -264,7 +303,11 @@ def run_migrations():
     except Exception as e:
         print(f"Note: Database auto-migration alert: {e}")
 
-run_migrations()
+
+def init_db():
+    """Explicitly create schema tables/indexes and apply additive column migrations."""
+    Base.metadata.create_all(engine)
+    run_migrations()
 
 # ── Seed default users (first run only) ───────
 def seed_default_users():
@@ -296,7 +339,8 @@ def seed_default_users():
                 role="Editor",
                 is_active=True,
             ))
-            db.add(RefCounter(id=1, seq=0))
+            if db.get(RefCounter, 1) is None:
+                db.add(RefCounter(id=1, seq=0))
             db.commit()
     finally:
         db.close()
@@ -305,33 +349,35 @@ def sync_ref_counter(db):
     """Called once at startup to align counter with actual max ID."""
     max_id = db.query(func.max(Transaction.id)).scalar() or 0
     row = db.get(RefCounter, 1)
-    if row and row.seq < max_id:
+    if row is None:
+        db.add(RefCounter(id=1, seq=max_id + 100 if max_id > 0 else 0))
+        db.commit()
+    elif row.seq < max_id:
         row.seq = max_id + 100
         db.commit()
 
 
-# ── Ref-counter helper (replaces full table scan) ──
+# ── Atomic Ref-counter helpers ────────────────
 def next_ref_sequence(db) -> int:
-    row = db.get(RefCounter, 1)
-    if row is None:
-        row = RefCounter(id=1, seq=0)
-        db.add(row)
-        db.flush()
-    row.seq += 1
-    db.flush()
-    return row.seq
+    return next_ref_block(db, 1)
 
 
 def next_ref_block(db, count: int) -> int:
-    row = db.get(RefCounter, 1)
-    if row is None:
-        row = RefCounter(id=1, seq=0)
-        db.add(row)
-        db.flush()
-    start = row.seq + 1
-    row.seq += count
+    if count <= 0:
+        count = 1
+    res = db.execute(
+        text("UPDATE ref_counter SET seq = seq + :inc WHERE id = 1 RETURNING seq"),
+        {"inc": count},
+    ).fetchone()
+    if res is not None:
+        new_seq = int(res[0])
+        return new_seq - count + 1
+
+    # Row id=1 did not exist yet
+    row = RefCounter(id=1, seq=count)
+    db.add(row)
     db.flush()
-    return start
+    return 1
 
 
 import logging

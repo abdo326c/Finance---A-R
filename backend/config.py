@@ -61,6 +61,11 @@ def get_dynamic_configs():
     }
 
 
+def get_config_value(key: str):
+    """Fetch a live configuration value (cache-invalidated on admin updates)."""
+    return get_dynamic_configs().get(key)
+
+
 # Expose dynamic constants so that imports across the app work out-of-the-box
 _cfg = get_dynamic_configs()
 VALID_TERMS    = _cfg["VALID_TERMS"]

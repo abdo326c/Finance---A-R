@@ -1,15 +1,51 @@
 import React, { useState } from 'react';
-import axios from 'axios';
 import Papa from 'papaparse';
 import { UploadCloud, CheckCircle, AlertTriangle, Download } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { api } from '../utils/api';
+import { useToast } from '../context/useToast';
+import { getApiErrorMessage } from '../utils/apiError';
+
+interface PCPreviewRow {
+  csv_row_index: number;
+  student_id: number;
+  student_name: string;
+  pc_charge_credit_number: string | null;
+  pc_receipt_number: string | null;
+  entry_date: string;
+  term: string;
+  academic_year: number;
+  summary_type: string;
+  charge_credit_type: string;
+  amount: number;
+  raw_desc: string;
+  charge_code: string;
+  computed_desc: string;
+  hours_change: number;
+  transaction_type: string;
+  scholarship_type_id: number | null;
+  scholarship_percentage: number | null;
+}
+
+interface PCPreviewResponse {
+  valid_rows: PCPreviewRow[];
+  skipped_rows: Array<Record<string, string | null>>;
+  summary_counts: Record<string, { count: number; amount: number }>;
+}
+
+interface PCCommitResponse {
+  message: string;
+  batch_id: string;
+  imported_count: number;
+}
 
 export default function PowerCampusSync() {
+  const { toast, confirm } = useToast();
   const [file, setFile] = useState<File | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   
-  const [csvData, setCsvData] = useState<any[]>([]);
+  const [csvData, setCsvData] = useState<Array<Record<string, string>>>([]);
 
   // Selected filters
   const [filters, setFilters] = useState({
@@ -23,10 +59,10 @@ export default function PowerCampusSync() {
   });
 
   // Preview data
-  const [previewData, setPreviewData] = useState<any>(null);
+  const [previewData, setPreviewData] = useState<PCPreviewResponse | null>(null);
   
   // Commit status
-  const [commitStatus, setCommitStatus] = useState<any>(null);
+  const [commitStatus, setCommitStatus] = useState<PCCommitResponse | null>(null);
 
   const handleFileDrop = (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFile = e.target.files?.[0];
@@ -38,7 +74,7 @@ export default function PowerCampusSync() {
     setFilters({ startDate: '', endDate: '', term: '', year: '', chargeType: '', summaryType: '', chargeCode: '' });
 
     // Parse CSV to extract unique values
-    Papa.parse(selectedFile, {
+    Papa.parse<Record<string, string>>(selectedFile, {
       header: true,
       skipEmptyLines: true,
       complete: (results) => {
@@ -101,16 +137,14 @@ export default function PowerCampusSync() {
     formData.append('filters', JSON.stringify(filters));
 
     try {
-      const token = localStorage.getItem('token');
-      const response = await axios.post(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/bulk/power-campus/preview`, formData, {
-        headers: { 
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'multipart/form-data' 
-        }
+      const response = await api.post('/api/bulk/power-campus/preview', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
       });
       setPreviewData(response.data);
-    } catch (err: any) {
-      setErrorMsg(err.response?.data?.detail || 'Failed to generate preview.');
+    } catch (err: unknown) {
+      const msg = getApiErrorMessage(err, 'Failed to generate preview.');
+      setErrorMsg(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
@@ -121,14 +155,14 @@ export default function PowerCampusSync() {
     
     // Combine valid and skipped rows for the audit report
     const auditRows = [
-      ...previewData.valid_rows.map((r: any) => ({
+      ...previewData.valid_rows.map((r) => ({
         Status: 'Ready',
         Error_Reason: '',
         ...r
       })),
-      ...previewData.skipped_rows.map((r: any) => ({
+      ...previewData.skipped_rows.map((r) => ({
         Status: 'Skipped',
-        Error_Reason: r['Error Reason'],
+        Error_Reason: r['Error Reason'] ?? '',
         ...r
       }))
     ];
@@ -141,23 +175,29 @@ export default function PowerCampusSync() {
 
   const commitBatch = async () => {
     if (!previewData?.valid_rows?.length) return;
-    if (!window.confirm(`Are you sure you want to post ${previewData.valid_rows.length} transactions to the database?`)) return;
+    const ok = await confirm({
+      title: 'Post PowerCampus Batch?',
+      message: `Are you sure you want to post ${previewData.valid_rows.length} transactions to the database?`,
+      confirmLabel: 'Confirm & Post',
+      variant: 'primary',
+    });
+    if (!ok) return;
 
     setLoading(true);
     setErrorMsg('');
 
     try {
-      const token = localStorage.getItem('token');
-      const response = await axios.post(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/bulk/power-campus/commit`, {
+      const response = await api.post('/api/bulk/power-campus/commit', {
         rows: previewData.valid_rows
-      }, {
-        headers: { Authorization: `Bearer ${token}` }
       });
       setCommitStatus(response.data);
       setPreviewData(null);
       setFile(null);
-    } catch (err: any) {
-      setErrorMsg(err.response?.data?.detail || 'Failed to commit batch.');
+      toast.success(`Batch ${response.data.batch_id} posted (${response.data.imported_count} transactions).`);
+    } catch (err: unknown) {
+      const msg = getApiErrorMessage(err, 'Failed to commit batch.');
+      setErrorMsg(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
@@ -281,7 +321,7 @@ export default function PowerCampusSync() {
           <div style={{ marginBottom: '20px', padding: '15px', background: 'var(--surface-color)', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
             <h4 style={{margin: '0 0 10px 0'}}>Summary Type Counts</h4>
             <div style={{ display: 'flex', gap: '15px', flexWrap: 'wrap' }}>
-              {Object.entries(previewData.summary_counts).map(([type, data]: [string, any]) => (
+              {Object.entries(previewData.summary_counts).map(([type, data]) => (
                 <span key={type} style={{ padding: '6px 12px', background: 'var(--primary-transparent)', color: 'var(--primary-color)', borderRadius: '15px', fontSize: '0.85rem', fontWeight: 600 }}>
                   {type}: {data.count} ({new Intl.NumberFormat('en-US', { style: 'currency', currency: 'EGP' }).format(data.amount)})
                 </span>
@@ -304,7 +344,7 @@ export default function PowerCampusSync() {
                     </tr>
                   </thead>
                   <tbody>
-                    {previewData.skipped_rows.slice(0, 10).map((r: any, idx: number) => (
+                    {previewData.skipped_rows.slice(0, 10).map((r, idx) => (
                       <tr key={idx}>
                         <td>{idx + 1}</td>
                         <td>{r.PEOPLE_ORG_ID}</td>

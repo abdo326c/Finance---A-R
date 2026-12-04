@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, case, and_
 
 from models import get_db, Student, Transaction, write_audit, next_ref_block, DisputeLog
-from api.auth import get_current_user
+from api.auth import get_current_user, require_editor
 
 router = APIRouter()
 
@@ -24,7 +24,7 @@ def map_term_name(term):
     return t
 
 @router.post("/analyze")
-async def analyze_reconciliation(
+def analyze_reconciliation(
     file: UploadFile = File(...),
     target_term: str = Form(...),
     target_year: int = Form(...),
@@ -47,7 +47,7 @@ async def analyze_reconciliation(
     db: Session = Depends(get_db)
 ):
     try:
-        content = await file.read()
+        content = file.file.read()
         if file.filename.endswith(".csv"):
             df_ext = None
             for enc in ['utf-8', 'utf-8-sig', 'windows-1256', 'cp1252', 'latin1', 'iso-8859-1']:
@@ -147,13 +147,15 @@ async def analyze_reconciliation(
 
     local_students = {}
     
+    disc_types = ['Discount', 'Bulk Scholarships']
+    pay_types = ['Payment Receipt', 'Bulk Payments', 'Payment']
     loc_agg = (
         db.query(
             Student.id,
             Student.name,
-            func.sum(case((Transaction.debit > 0, Transaction.debit), else_=0.0)).label("charges"),
-            func.sum(case((and_(Transaction.credit > 0, Transaction.transaction_type.in_(['Discount', 'Bulk Scholarships'])), Transaction.credit), else_=0.0)).label("discounts"),
-            func.sum(case((and_(Transaction.credit > 0, Transaction.transaction_type.notin_(['Discount', 'Bulk Scholarships'])), Transaction.credit), else_=0.0)).label("payments")
+            func.sum(case((Transaction.transaction_type.notin_(disc_types + pay_types), Transaction.debit - Transaction.credit), else_=0.0)).label("charges"),
+            func.sum(case((Transaction.transaction_type.in_(disc_types), Transaction.credit - Transaction.debit), else_=0.0)).label("discounts"),
+            func.sum(case((Transaction.transaction_type.in_(pay_types), Transaction.credit - Transaction.debit), else_=0.0)).label("payments")
         )
         .select_from(Transaction)
         .join(Student, Transaction.student_id == Student.id)
@@ -265,10 +267,10 @@ class DisputeRequest(BaseModel):
     notes: str
 
 @router.post("/dispute/{student_id}")
-async def update_dispute(
+def update_dispute(
     student_id: int,
     req: DisputeRequest,
-    current_user = Depends(get_current_user),
+    current_user = Depends(require_editor),
     db: Session = Depends(get_db)
 ):
     entry = db.query(DisputeLog).filter_by(student_id=student_id).first()
@@ -295,10 +297,10 @@ class ResolveRequest(BaseModel):
     description: str = "Reconciliation Adjustment"
 
 @router.post("/resolve/{action}")
-async def resolve_discrepancy(
+def resolve_discrepancy(
     action: str,
     req: ResolveRequest,
-    current_user = Depends(get_current_user),
+    current_user = Depends(require_editor),
     db: Session = Depends(get_db)
 ):
     student = db.query(Student).filter_by(id=req.student_id).first()
@@ -309,20 +311,29 @@ async def resolve_discrepancy(
     
     if action == "payment":
         new_ref_no = f"PAY-{start_ref_num:06d}"
-        tx_type = "Payment"
-        debit, credit = 0.0, req.amount
+        tx_type = "Payment Receipt"
+        if req.amount >= 0:
+            debit, credit = 0.0, req.amount
+        else:
+            debit, credit = abs(req.amount), 0.0
     elif action == "charge":
         new_ref_no = f"INV-{start_ref_num:06d}"
         tx_type = "Invoice"
-        debit, credit = req.amount, 0.0
+        if req.amount >= 0:
+            debit, credit = req.amount, 0.0
+        else:
+            debit, credit = 0.0, abs(req.amount)
     elif action == "discount":
         new_ref_no = f"DSC-{start_ref_num:06d}"
         tx_type = "Discount"
-        debit, credit = 0.0, req.amount
+        if req.amount >= 0:
+            debit, credit = 0.0, req.amount
+        else:
+            debit, credit = abs(req.amount), 0.0
     elif action == "adjustment":
         new_ref_no = f"ADJ-{start_ref_num:06d}"
-        tx_type = "Adjustment"
-        if req.amount > 0:
+        tx_type = "General Adjustment"
+        if req.amount >= 0:
             debit, credit = req.amount, 0.0
         else:
             debit, credit = 0.0, abs(req.amount)

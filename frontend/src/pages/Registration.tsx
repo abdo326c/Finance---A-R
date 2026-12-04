@@ -1,46 +1,29 @@
-import React, { useState, useEffect } from 'react';
-import axios from 'axios';
-import { UserPlus, Upload, FileSpreadsheet, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import React, { useState, useCallback } from 'react';
+import { UserPlus, Upload, FileSpreadsheet, Download } from 'lucide-react';
 import './Registration.css';
+import { api } from '../utils/api';
+import { useLookups } from '../context/useLookups';
+import { useToast } from '../context/useToast';
+import { downloadRowsAsExcel } from '../utils/exportExcel';
+import { getApiErrorMessage } from '../utils/apiError';
 
 export default function Registration() {
+  const { lookups } = useLookups();
+  const { toast } = useToast();
   const [activeTab, setActiveTab] = useState<'manual'|'bulk'>('manual');
-  const [flash, setFlash] = useState<{msg: string, type: 'success'|'error'} | null>(null);
-  const [colleges, setColleges] = useState<string[]>([]);
-  
-  useEffect(() => {
-    const fetchColleges = async () => {
-      try {
-        const token = localStorage.getItem('token');
-        const res = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/lookups`, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
-        setColleges(res.data.colleges || []);
-      } catch (e) {
-        console.error(e);
-      }
-    };
-    fetchColleges();
-  }, []);
+  const colleges = lookups.colleges;
 
-  const showFlash = (msg: string, type: 'success'|'error') => {
-    setFlash({ msg, type });
-    setTimeout(() => setFlash(null), 5000);
-  };
+  const showFlash = useCallback((msg: string, type: 'success'|'error') => {
+    if (type === 'error') toast.error(msg);
+    else toast.success(msg);
+  }, [toast]);
 
   return (
-    <div className="registration-container">
+    <div className="page-container registration-container">
       <header className="page-header">
         <h1 className="page-title"><UserPlus size={28} /> Student Registration</h1>
         <p className="page-subtitle">Register new students individually or via bulk Excel upload.</p>
       </header>
-
-      {flash && (
-        <div className={`flash-message ${flash.type} animate-fade-in`}>
-          {flash.type === 'error' ? <AlertTriangle size={20} /> : <CheckCircle2 size={20} />}
-          <span>{flash.msg}</span>
-        </div>
-      )}
 
       <div className="tabs-container">
         <button className={`tab-btn ${activeTab === 'manual' ? 'active' : ''}`} onClick={() => setActiveTab('manual')}>Manual Entry</button>
@@ -71,12 +54,7 @@ function ManualEntryTab({ colleges, showFlash }: { colleges: string[], showFlash
   });
   const [submitting, setSubmitting] = useState(false);
 
-  // Set default college once loaded
-  useEffect(() => {
-    if (colleges.length > 0 && !formData.college) {
-      setFormData(prev => ({ ...prev, college: colleges[0] }));
-    }
-  }, [colleges, formData.college]);
+  const selectedCollege = formData.college || colleges[0] || '';
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
@@ -88,11 +66,10 @@ function ManualEntryTab({ colleges, showFlash }: { colleges: string[], showFlash
     setSubmitting(true);
     
     try {
-      const token = localStorage.getItem('token');
-      await axios.post(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/registration`, {
+      await api.post('/api/registration', {
         id: Number(formData.id),
         name: formData.name,
-        college: formData.college,
+        college: selectedCollege,
         program: formData.program || null,
         price_per_hr: Number(formData.price_per_hr),
         email: formData.email || null,
@@ -101,8 +78,6 @@ function ManualEntryTab({ colleges, showFlash }: { colleges: string[], showFlash
         nationality: formData.nationality,
         birth_date: formData.birth_date || null,
         admit_year: Number(formData.admit_year)
-      }, {
-        headers: { Authorization: `Bearer ${token}` }
       });
       
       showFlash(`Student ${formData.name} registered successfully!`, 'success');
@@ -110,8 +85,8 @@ function ManualEntryTab({ colleges, showFlash }: { colleges: string[], showFlash
         id: '', name: '', college: colleges[0] || '', program: '', price_per_hr: '',
         email: '', mobile: '', national_id: '', nationality: 'Egyptian', birth_date: '', admit_year: new Date().getFullYear().toString()
       });
-    } catch (err: any) {
-      showFlash(err.response?.data?.detail || 'Registration failed', 'error');
+    } catch (err: unknown) {
+      showFlash(getApiErrorMessage(err, 'Registration failed'), 'error');
     } finally {
       setSubmitting(false);
     }
@@ -131,7 +106,7 @@ function ManualEntryTab({ colleges, showFlash }: { colleges: string[], showFlash
           </div>
           <div className="form-group flex-1">
             <label>College *</label>
-            <select name="college" required value={formData.college} onChange={handleChange}>
+            <select name="college" required value={selectedCollege} onChange={handleChange}>
               <option value="">Select College</option>
               {colleges.map(c => <option key={c} value={c}>{c}</option>)}
             </select>
@@ -201,8 +176,7 @@ function BulkUploadTab({ showFlash }: { showFlash: (m: string, t: 'success'|'err
   const [bType, setBType] = useState(BULK_REG_TYPES[0]);
   const [file, setFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [failedRows, setFailedRows] = useState<any[]>([]);
-  const [successCount, setSuccessCount] = useState<number | null>(null);
+  const [failedRows, setFailedRows] = useState<Array<Record<string, unknown>>>([]);
 
   const handleDownloadTemplate = async () => {
     if (bType === "New Students Registration") {
@@ -222,9 +196,7 @@ function BulkUploadTab({ showFlash }: { showFlash: (m: string, t: 'success'|'err
     } else {
       // Download from bulk templates endpoint
       try {
-        const token = localStorage.getItem('token');
-        const response = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/bulk/template/${encodeURIComponent(bType)}`, {
-          headers: { Authorization: `Bearer ${token}` },
+        const response = await api.get(`/api/bulk/template/${encodeURIComponent(bType)}`, {
           responseType: 'blob'
         });
         const url = window.URL.createObjectURL(new Blob([response.data]));
@@ -247,35 +219,30 @@ function BulkUploadTab({ showFlash }: { showFlash: (m: string, t: 'success'|'err
 
     setUploading(true);
     setFailedRows([]);
-    setSuccessCount(null);
     const formData = new FormData();
     formData.append('file', file);
 
     try {
-      const token = localStorage.getItem('token');
-      
       if (bType === "New Students Registration") {
-        const res = await axios.post(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/registration/bulk`, formData, {
-          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'multipart/form-data' }
+        const res = await api.post('/api/registration/bulk', formData, {
+          headers: { 'Content-Type': 'multipart/form-data' }
         });
         showFlash(res.data.message, res.data.failed_count === 0 ? 'success' : 'error');
         if (res.data.failed_rows?.length > 0) setFailedRows(res.data.failed_rows);
-        setSuccessCount(res.data.success_count || 0);
       } else {
         formData.append('b_type', bType);
-        const res = await axios.post(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/bulk/upload`, formData, {
-          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'multipart/form-data' }
+        const res = await api.post('/api/bulk/upload', formData, {
+          headers: { 'Content-Type': 'multipart/form-data' }
         });
         const success = res.data.success_count;
         const failed = res.data.failed_count;
         showFlash(`Batch complete: ${success} successful, ${failed} failed.`, failed === 0 ? 'success' : 'error');
         if (res.data.failed_rows?.length > 0) setFailedRows(res.data.failed_rows);
-        setSuccessCount(success);
       }
       
       setFile(null);
-    } catch (err: any) {
-      showFlash(err.response?.data?.detail || 'Upload failed', 'error');
+    } catch (err: unknown) {
+      showFlash(getApiErrorMessage(err, 'Upload failed'), 'error');
     } finally {
       setUploading(false);
     }
@@ -327,7 +294,16 @@ function BulkUploadTab({ showFlash }: { showFlash: (m: string, t: 'success'|'err
 
         {failedRows.length > 0 && (
           <div className="failed-rows mt-4">
-            <h4 className="text-danger mb-2">⚠️ {failedRows.length} rows failed to import:</h4>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', gap: '10px', flexWrap: 'wrap' }}>
+              <h4 className="text-danger" style={{ margin: 0 }}>⚠️ {failedRows.length} rows failed to import:</h4>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => downloadRowsAsExcel(failedRows, `Failed_${bType.replace(/ /g, '_')}.xlsx`)}
+              >
+                <Download size={15} /> Download Failed Rows (.xlsx)
+              </button>
+            </div>
             <div className="table-responsive">
               <table className="failed-table">
                 <thead>
@@ -340,9 +316,9 @@ function BulkUploadTab({ showFlash }: { showFlash: (m: string, t: 'success'|'err
                 <tbody>
                   {failedRows.map((r, i) => (
                     <tr key={i}>
-                      <td>{r.ID}</td>
-                      <td>{r.Name}</td>
-                      <td className="text-danger">{r["Error Reason"]}</td>
+                      <td>{String(r.ID ?? r['Student ID'] ?? '')}</td>
+                      <td>{String(r.Name ?? '')}</td>
+                      <td className="text-danger">{String(r["Error Reason"] ?? '')}</td>
                     </tr>
                   ))}
                 </tbody>

@@ -119,7 +119,10 @@ def build_auto_discount_transactions(
 def get_retroactive_scholarship_tx(
     db, student_id, term, academic_year,
     sch_type_id, sch_name, requested_pct: float,
-    ref_num: int, batch_id=None, internal_note=None
+    ref_num: int, batch_id=None, internal_note=None,
+    pre_fetched_net_billed=None,
+    pre_fetched_other_pct=None,
+    pre_fetched_existing_disc=None,
 ):
     """
     Computes the delta between what was already discounted for this
@@ -127,51 +130,60 @@ def get_retroactive_scholarship_tx(
     returns a corrective Transaction (or None if balanced).
     `requested_pct` is always 0–100.
     """
-    net_billed = (
-        db.query(func.sum(Transaction.debit - Transaction.credit))
-        .filter(
-            Transaction.student_id    == student_id,
-            Transaction.term          == term,
-            Transaction.academic_year == academic_year,
-            Transaction.transaction_type.in_([
-                "Invoice", "Bulk Invoices (Tuition)",
-                "Credit Hours Adjustment", "Credit Hours Adjustments",
-            ]),
+    if pre_fetched_net_billed is not None:
+        net_billed = pre_fetched_net_billed
+    else:
+        net_billed = (
+            db.query(func.sum(Transaction.debit - Transaction.credit))
+            .filter(
+                Transaction.student_id    == student_id,
+                Transaction.term          == term,
+                Transaction.academic_year == academic_year,
+                Transaction.transaction_type.in_([
+                    "Invoice", "Bulk Invoices (Tuition)",
+                    "Credit Hours Adjustment", "Credit Hours Adjustments",
+                ]),
+            )
+            .scalar() or 0.0
         )
-        .scalar() or 0.0
-    )
     if net_billed <= 0:
         return None
 
-    other_pct = 0.0
-    other_active = (
-        db.query(StudentScholarship.percentage)
-        .filter(
-            StudentScholarship.student_id == student_id,
-            StudentScholarship.term == term,
-            StudentScholarship.academic_year == academic_year,
-            StudentScholarship.is_active == True,
-            StudentScholarship.scholarship_type_id != sch_type_id,
+    if pre_fetched_other_pct is not None:
+        other_pct = pre_fetched_other_pct
+    else:
+        other_pct = 0.0
+        other_active = (
+            db.query(StudentScholarship.percentage)
+            .filter(
+                StudentScholarship.student_id == student_id,
+                StudentScholarship.term == term,
+                StudentScholarship.academic_year == academic_year,
+                StudentScholarship.is_active == True,
+                StudentScholarship.scholarship_type_id != sch_type_id,
+            )
+            .all()
         )
-        .all()
-    )
-    for (pct,) in other_active:
-        other_pct += pct
+        for (pct,) in other_active:
+            other_pct += pct
 
     actual_pct = min(requested_pct, max(0.0, 100.0 - other_pct))
     target     = net_billed * (actual_pct / 100.0)
 
-    existing = (
-        db.query(func.sum(Transaction.credit - Transaction.debit))
-        .filter(
-            Transaction.student_id       == student_id,
-            Transaction.term             == term,
-            Transaction.academic_year    == academic_year,
-            Transaction.scholarship_type_id == sch_type_id,
-            Transaction.reference_no.like("SCH-%"),
+    if pre_fetched_existing_disc is not None:
+        existing = pre_fetched_existing_disc
+    else:
+        existing = (
+            db.query(func.sum(Transaction.credit - Transaction.debit))
+            .filter(
+                Transaction.student_id       == student_id,
+                Transaction.term             == term,
+                Transaction.academic_year    == academic_year,
+                Transaction.scholarship_type_id == sch_type_id,
+                Transaction.reference_no.like("SCH-%"),
+            )
+            .scalar() or 0.0
         )
-        .scalar() or 0.0
-    )
 
     diff = target - existing
     if abs(diff) <= 0.01:

@@ -1,20 +1,18 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
-from sqlalchemy import text
+from sqlalchemy import text, func
 from typing import List, Optional
 from pydantic import BaseModel
 from datetime import datetime
-import pandas as pd
-import io
 
 from models import (
     get_db, Student, StudentScholarship, ScholarshipType, Transaction,
-    next_ref_block, write_audit, engine
+    next_ref_block, write_audit
 )
 from helpers import (
     get_retroactive_scholarship_tx, enforce_scholarship_cap, _pct
 )
-from api.auth import get_current_user
+from api.auth import get_current_user, require_editor
 from config import VALID_TERMS, DEFAULT_YEAR
 
 router = APIRouter()
@@ -45,7 +43,7 @@ class UpdateScholarshipRequest(BaseModel):
     reverse_past: Optional[bool] = False
 
 @router.get("/student/{student_id}", response_model=List[ScholarshipResponse])
-async def get_student_scholarships_api(student_id: int, term: str, year: int, current_user = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_student_scholarships_api(student_id: int, term: str, year: int, current_user = Depends(get_current_user), db: Session = Depends(get_db)):
     rows = (
         db.query(StudentScholarship, ScholarshipType)
         .join(ScholarshipType)
@@ -73,7 +71,7 @@ async def get_student_scholarships_api(student_id: int, term: str, year: int, cu
     return result
 
 @router.post("/", response_model=dict)
-async def add_scholarship(req: AddScholarshipRequest, current_user = Depends(get_current_user), db: Session = Depends(get_db)):
+def add_scholarship(req: AddScholarshipRequest, current_user = Depends(require_editor), db: Session = Depends(get_db)):
     student = db.get(Student, req.student_id)
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
@@ -138,7 +136,7 @@ async def add_scholarship(req: AddScholarshipRequest, current_user = Depends(get
     return {"message": "Scholarship added successfully"}
 
 @router.put("/{sch_id}")
-async def update_scholarship(sch_id: int, req: UpdateScholarshipRequest, current_user = Depends(get_current_user), db: Session = Depends(get_db)):
+def update_scholarship(sch_id: int, req: UpdateScholarshipRequest, current_user = Depends(require_editor), db: Session = Depends(get_db)):
     ss = db.get(StudentScholarship, sch_id)
     if not ss:
         raise HTTPException(status_code=404, detail="Scholarship not found")
@@ -188,7 +186,7 @@ class SyncRequest(BaseModel):
     year: int
 
 @router.post("/sync")
-async def sync_scholarships(req: SyncRequest, current_user = Depends(get_current_user), db: Session = Depends(get_db)):
+def sync_scholarships(req: SyncRequest, current_user = Depends(require_editor), db: Session = Depends(get_db)):
     active_schs = (
         db.query(StudentScholarship, ScholarshipType)
         .join(ScholarshipType)
@@ -201,46 +199,103 @@ async def sync_scholarships(req: SyncRequest, current_user = Depends(get_current
     )
     if not active_schs:
         return {"message": "No active scholarships found for this term", "applied": 0}
-        
+
+    # Bulk pre-fetch billed tuition, total active %, and existing SCH-% discounts (eliminates N+1 queries)
+    tuition_rows = (
+        db.query(Transaction.student_id, func.sum(Transaction.debit - Transaction.credit))
+        .filter(
+            Transaction.term == req.term,
+            Transaction.academic_year == req.year,
+            Transaction.transaction_type.in_([
+                "Invoice", "Bulk Invoices (Tuition)",
+                "Credit Hours Adjustment", "Credit Hours Adjustments",
+            ]),
+        )
+        .group_by(Transaction.student_id)
+        .all()
+    )
+    net_billed_map = {sid: float(val or 0.0) for sid, val in tuition_rows}
+
+    total_pct_map: dict[int, float] = {}
+    for ss, _ in active_schs:
+        total_pct_map[ss.student_id] = total_pct_map.get(ss.student_id, 0.0) + float(ss.percentage or 0.0)
+
+    disc_rows = (
+        db.query(
+            Transaction.student_id,
+            Transaction.scholarship_type_id,
+            func.sum(Transaction.credit - Transaction.debit),
+        )
+        .filter(
+            Transaction.term == req.term,
+            Transaction.academic_year == req.year,
+            Transaction.reference_no.like("SCH-%"),
+            Transaction.scholarship_type_id.isnot(None),
+        )
+        .group_by(Transaction.student_id, Transaction.scholarship_type_id)
+        .all()
+    )
+    existing_disc_map = {(sid, st_id): float(val or 0.0) for sid, st_id, val in disc_rows}
+
     batch_id = f"BCH-SYNC-{datetime.now().strftime('%y%m%d-%H%M%S')}"
-    curr = next_ref_block(db, len(active_schs) + 1)
+    curr = next_ref_block(db, len(active_schs))
     retro = []
     
     for ss, st_type in active_schs:
+        pct_val = _pct(ss.percentage)
+        other_pct = max(0.0, total_pct_map.get(ss.student_id, 0.0) - pct_val)
         r_tx = get_retroactive_scholarship_tx(
             db, ss.student_id, req.term, req.year,
             ss.scholarship_type_id, st_type.name,
-            _pct(ss.percentage), curr, batch_id,
-            internal_note=ss.internal_note
+            pct_val, curr, batch_id,
+            internal_note=ss.internal_note,
+            pre_fetched_net_billed=net_billed_map.get(ss.student_id, 0.0),
+            pre_fetched_other_pct=other_pct,
+            pre_fetched_existing_disc=existing_disc_map.get((ss.student_id, ss.scholarship_type_id), 0.0),
         )
         if r_tx:
             retro.append(r_tx)
             curr += 1
             
     if retro:
-        db.bulk_save_objects(retro)
+        chunk_size = 500
+        for i in range(0, len(retro), chunk_size):
+            db.bulk_save_objects(retro[i:i + chunk_size])
+        write_audit(db, current_user.username, "SYNC_SCHOLARSHIPS", batch_id, f"Applied {len(retro)} discounts")
         db.commit()
         return {"message": f"Applied {len(retro)} missing discounts", "applied": len(retro)}
     else:
         return {"message": "All discounts are already aligned", "applied": 0}
 
 @router.get("/report/data")
-async def get_report_data(current_user = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_report_data(current_user = Depends(get_current_user), db: Session = Depends(get_db)):
     sql = text("""
+        WITH tuition_agg AS (
+            SELECT student_id, term, academic_year,
+                   COALESCE(SUM(debit - credit), 0) AS tuition_billed
+            FROM transactions
+            WHERE transaction_type IN ('Invoice','Bulk Invoices (Tuition)','Credit Hours Adjustment','Credit Hours Adjustments')
+            GROUP BY student_id, term, academic_year
+        ),
+        disc_agg AS (
+            SELECT student_id, term, academic_year, scholarship_type_id,
+                   COALESCE(SUM(credit - debit), 0) AS actual_discount
+            FROM transactions
+            WHERE reference_no LIKE 'SCH-%' AND scholarship_type_id IS NOT NULL
+            GROUP BY student_id, term, academic_year, scholarship_type_id
+        )
         SELECT s.id AS "student_id", s.name AS "student_name", s.college AS "college",
             ss.term AS "term", ss.academic_year AS "year", st.name AS "scholarship_name",
             ss.percentage AS "configured_pct",
             CASE WHEN ss.is_active THEN 'Active' ELSE 'Inactive' END AS "status",
-            COALESCE((SELECT SUM(t.debit-t.credit) FROM transactions t
-                        WHERE t.student_id=s.id AND t.term=ss.term AND t.academic_year=ss.academic_year
-                        AND t.transaction_type IN ('Invoice','Bulk Invoices (Tuition)','Credit Hours Adjustment','Credit Hours Adjustments')),0) AS "tuition_billed",
-            COALESCE((SELECT SUM(t.credit-t.debit) FROM transactions t
-                        WHERE t.student_id=s.id AND t.term=ss.term AND t.academic_year=ss.academic_year
-                        AND t.reference_no LIKE 'SCH-%' AND t.scholarship_type_id=ss.scholarship_type_id),0) AS "actual_discount"
+            COALESCE(ta.tuition_billed, 0) AS "tuition_billed",
+            COALESCE(da.actual_discount, 0) AS "actual_discount"
         FROM student_scholarships ss
-        JOIN students s  ON ss.student_id=s.id
-        JOIN scholarship_types st ON ss.scholarship_type_id=st.id
+        JOIN students s ON ss.student_id = s.id
+        JOIN scholarship_types st ON ss.scholarship_type_id = st.id
+        LEFT JOIN tuition_agg ta ON ta.student_id = ss.student_id AND ta.term = ss.term AND ta.academic_year = ss.academic_year
+        LEFT JOIN disc_agg da ON da.student_id = ss.student_id AND da.term = ss.term AND da.academic_year = ss.academic_year AND da.scholarship_type_id = ss.scholarship_type_id
         ORDER BY ss.academic_year DESC, ss.term, s.id
     """)
-    df = pd.read_sql(sql, con=engine)
-    return df.to_dict(orient="records")
+    rows = db.execute(sql).mappings().all()
+    return [dict(r) for r in rows]

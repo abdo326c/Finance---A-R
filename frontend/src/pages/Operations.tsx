@@ -1,23 +1,49 @@
-import React, { useState, useEffect } from 'react';
-import axios from 'axios';
+import React, { useState, useEffect, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Send, UserCheck, AlertTriangle, ShieldCheck } from 'lucide-react';
 import './Operations.css';
+import { api } from '../utils/api';
+import { useLookups } from '../context/useLookups';
+import { useToast } from '../context/useToast';
+import { isEditorOrAdmin } from '../utils/auth';
+import { getApiErrorMessage } from '../utils/apiError';
+import StudentAutocomplete from '../components/StudentAutocomplete';
+
+interface PreviewScholarship {
+  name: string;
+  percentage: number;
+  internal_note?: string | null;
+}
+
+interface StudentPreview {
+  id: number;
+  name: string;
+  college?: string;
+  program?: string;
+  price_per_hr: number;
+  scholarships: PreviewScholarship[];
+}
 
 const TX_TYPES = ["Payment Receipt", "Invoice", "Credit Hours Adjustment", "Other Fees", "General Adjustment"];
 
 export default function Operations() {
+  const [searchParams] = useSearchParams();
+  const { lookups } = useLookups();
+  const { toast } = useToast();
+  const canEdit = isEditorOrAdmin();
+
   const [action, setAction] = useState(TX_TYPES[0]);
   const [bypassDup, setBypassDup] = useState(false);
-  const [studentId, setStudentId] = useState('');
+  const [studentId, setStudentId] = useState(searchParams.get('sid') || '');
   
-  // Lookups
-  const [availableTerms, setAvailableTerms] = useState<string[]>([]);
-  const [availableYears, setAvailableYears] = useState<number[]>([]);
+  const availableTerms = lookups.terms;
   
   // Date/Term
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
-  const [term, setTerm] = useState('');
-  const [year, setYear] = useState<number>(new Date().getFullYear());
+  const [termSelection, setTermSelection] = useState('');
+  const [yearSelection, setYearSelection] = useState<number | null>(null);
+  const term = termSelection || availableTerms[0] || 'Spring';
+  const year = yearSelection ?? lookups.years[0] ?? new Date().getFullYear();
   
   // Action specific
   const [bankName, setBankName] = useState('');
@@ -36,63 +62,46 @@ export default function Operations() {
   const [internalNote, setInternalNote] = useState('');
   
   // Preview
-  const [preview, setPreview] = useState<any>(null);
+  const [preview, setPreview] = useState<StudentPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   
   // Submitting
   const [submitting, setSubmitting] = useState(false);
   const [flashMsg, setFlashMsg] = useState<{type: 'success' | 'error', text: string} | null>(null);
 
-  // Fetch Lookups
-  useEffect(() => {
-    const fetchLookups = async () => {
-      try {
-        const token = localStorage.getItem('token');
-        const response = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/lookups`, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
-        setAvailableTerms(response.data.terms || []);
-        setAvailableYears(response.data.years || []);
-        if (response.data.terms?.length) setTerm(response.data.terms[0]);
-        if (response.data.years?.length) setYear(response.data.years[0]);
-      } catch (error) {
-        console.error("Failed to fetch lookups", error);
-      }
-    };
-    fetchLookups();
-  }, []);
+  const fetchPreview = useCallback(async () => {
+    setPreviewLoading(true);
+    try {
+      const res = await api.get<StudentPreview>(`/api/operations/preview/${studentId}`, {
+        params: { term, year },
+      });
+      setPreview(res.data);
+    } catch {
+      setPreview(null);
+    } finally {
+      setPreviewLoading(false);
+    }
+  }, [studentId, term, year]);
 
   // Fetch Preview
   useEffect(() => {
     const delayDebounceFn = setTimeout(() => {
       if (studentId && !isNaN(Number(studentId)) && term && year) {
-        fetchPreview();
+        void fetchPreview();
       } else {
         setPreview(null);
       }
     }, 500);
 
     return () => clearTimeout(delayDebounceFn);
-  }, [studentId, term, year]);
-
-  const fetchPreview = async () => {
-    setPreviewLoading(true);
-    try {
-      const token = localStorage.getItem('token');
-      const res = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/operations/preview/${studentId}`, {
-        params: { term, year },
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      setPreview(res.data);
-    } catch (err) {
-      setPreview(null);
-    } finally {
-      setPreviewLoading(false);
-    }
-  };
+  }, [studentId, term, year, fetchPreview]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEdit) {
+      toast.error("Read-only users cannot post transactions.");
+      return;
+    }
     if (!studentId || isNaN(Number(studentId))) {
       setFlashMsg({ type: 'error', text: "Please enter a valid Student ID." });
       return;
@@ -102,7 +111,6 @@ export default function Operations() {
     setFlashMsg(null);
     
     try {
-      const token = localStorage.getItem('token');
       const payload = {
         action_type: action,
         student_id: Number(studentId),
@@ -122,10 +130,9 @@ export default function Operations() {
         internal_note: internalNote
       };
       
-      const res = await axios.post(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/operations/transaction`, payload, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const res = await api.post('/api/operations/transaction', payload);
       
+      toast.success(res.data.message);
       setFlashMsg({ type: 'success', text: res.data.message });
       setAmountPaid('');
       setRegHours('');
@@ -134,8 +141,9 @@ export default function Operations() {
       setCredit('');
       setFeeAmount('');
       
-    } catch (err: any) {
-      const msg = err.response?.data?.detail || "An error occurred while posting the transaction.";
+    } catch (err: unknown) {
+      const msg = getApiErrorMessage(err, "An error occurred while posting the transaction.");
+      toast.error(msg);
       setFlashMsg({ type: 'error', text: msg });
     } finally {
       setSubmitting(false);
@@ -151,7 +159,7 @@ export default function Operations() {
     let actionPreview = null;
     
     if (action === "Invoice" && Number(regHours) > 0) {
-      const total_pct = preview.scholarships.reduce((acc: number, s: any) => acc + s.percentage, 0);
+      const total_pct = preview.scholarships.reduce((acc: number, s) => acc + s.percentage, 0);
       const effective_pct = Math.min(100.0, total_pct);
       
       const gross_tuition = Number(regHours) * rate;
@@ -178,7 +186,7 @@ export default function Operations() {
             <div className="active-policies">
               <p>Active Policies Applied:</p>
               <ul>
-                {preview.scholarships.map((s: any, idx: number) => (
+                {preview.scholarships.map((s, idx) => (
                   <li key={idx}><strong>{s.name}</strong>: {s.percentage.toFixed(1)}% {s.internal_note ? `(${s.internal_note})` : ''}</li>
                 ))}
               </ul>
@@ -273,12 +281,11 @@ export default function Operations() {
 
             <div className="form-row">
               <div className="form-group flex-2">
-                <label>Student ID</label>
-                <input 
-                  type="text" 
-                  value={studentId} 
-                  onChange={e => setStudentId(e.target.value)} 
-                  placeholder="e.g. 26100123"
+                <label>Student (ID or Name)</label>
+                <StudentAutocomplete
+                  value={studentId}
+                  onChange={setStudentId}
+                  placeholder="Search ID or name..."
                   required
                 />
               </div>
@@ -291,7 +298,7 @@ export default function Operations() {
             <div className="form-row mb-4">
               <div className="form-group flex-1">
                 <label>Term</label>
-                <select value={term} onChange={e => setTerm(e.target.value)} required>
+                <select value={term} onChange={e => setTermSelection(e.target.value)} required>
                   <option value="" disabled>Select</option>
                   {availableTerms.map(t => <option key={t} value={t}>{t}</option>)}
                 </select>
@@ -301,7 +308,7 @@ export default function Operations() {
                 <input 
                   type="number" 
                   value={year} 
-                  onChange={e => setYear(parseInt(e.target.value))} 
+                  onChange={e => setYearSelection(parseInt(e.target.value) || new Date().getFullYear())} 
                   required 
                 />
               </div>
@@ -322,7 +329,7 @@ export default function Operations() {
                   </div>
                   <div className="form-group">
                     <label>Amount Paid (EGP)</label>
-                    <input type="number" min="0" step="0.01" value={amountPaid} onChange={e => setAmountPaid(e.target.value)} required />
+                    <input type="number" min="0" step="0.01" value={amountPaid} onChange={e => setAmountPaid(e.target.value === '' ? '' : Number(e.target.value))} required />
                   </div>
                 </>
               )}
@@ -331,7 +338,7 @@ export default function Operations() {
                 <>
                   <div className="form-group">
                     <label>Registered Credit Hours</label>
-                    <input type="number" min="0" step="1" value={regHours} onChange={e => setRegHours(e.target.value)} required />
+                    <input type="number" min="0" step="1" value={regHours} onChange={e => setRegHours(e.target.value === '' ? '' : Number(e.target.value))} required />
                   </div>
                   <div className="form-group">
                     <label>Description</label>
@@ -343,7 +350,7 @@ export default function Operations() {
               {action === "Credit Hours Adjustment" && (
                 <div className="form-group">
                   <label>Hours Delta (+/−)</label>
-                  <input type="number" step="0.5" value={hoursDelta} onChange={e => setHoursDelta(e.target.value)} required />
+                  <input type="number" step="0.5" value={hoursDelta} onChange={e => setHoursDelta(e.target.value === '' ? '' : Number(e.target.value))} required />
                 </div>
               )}
 
@@ -351,7 +358,7 @@ export default function Operations() {
                 <>
                   <div className="form-group">
                     <label>Fee Amount (EGP)</label>
-                    <input type="number" min="0" step="0.01" value={feeAmount} onChange={e => setFeeAmount(e.target.value)} required />
+                    <input type="number" min="0" step="0.01" value={feeAmount} onChange={e => setFeeAmount(e.target.value === '' ? '' : Number(e.target.value))} required />
                   </div>
                   <div className="form-group">
                     <label>Description</label>
@@ -365,11 +372,11 @@ export default function Operations() {
                   <div className="form-row">
                     <div className="form-group flex-1">
                       <label>Debit (EGP)</label>
-                      <input type="number" min="0" step="0.01" value={debit} onChange={e => setDebit(e.target.value)} required />
+                      <input type="number" min="0" step="0.01" value={debit} onChange={e => setDebit(e.target.value === '' ? '' : Number(e.target.value))} required />
                     </div>
                     <div className="form-group flex-1">
                       <label>Credit (EGP)</label>
-                      <input type="number" min="0" step="0.01" value={credit} onChange={e => setCredit(e.target.value)} required />
+                      <input type="number" min="0" step="0.01" value={credit} onChange={e => setCredit(e.target.value === '' ? '' : Number(e.target.value))} required />
                     </div>
                   </div>
                   <div className="form-group">
@@ -386,9 +393,9 @@ export default function Operations() {
             </div>
 
             <div className="form-actions mt-4">
-              <button type="submit" className="btn-primary w-100" disabled={submitting}>
+              <button type="submit" className="btn-primary w-100" disabled={submitting || !canEdit}>
                 {submitting ? <div className="spinner-small"></div> : <Send size={18} />}
-                Process Transaction
+                {canEdit ? 'Process Transaction' : 'Read-Only Access'}
               </button>
             </div>
           </form>

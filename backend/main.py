@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from api import auth, registration, lookups, scholarships, operations, dashboard, reports, statement, policies, d365, reconciliation, bulk, batches, admin, explorer
-from models import seed_default_users, sync_ref_counter, SessionLocal
+from models import init_db, seed_default_users, sync_ref_counter, SessionLocal
 
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -47,6 +47,7 @@ app.include_router(explorer.router, prefix="/api/explorer", tags=["explorer"])
 
 @app.on_event("startup")
 def startup_event():
+    init_db()
     seed_default_users()
     with SessionLocal() as db:
         sync_ref_counter(db)

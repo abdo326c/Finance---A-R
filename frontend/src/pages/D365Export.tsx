@@ -1,14 +1,21 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import axios from 'axios';
 import { DownloadCloud, Settings, Calendar, Hash, FileSpreadsheet } from 'lucide-react';
 import './D365Export.css';
+import { api } from '../utils/api';
+import { useLookups } from '../context/useLookups';
+import { useToast } from '../context/useToast';
 
 export default function D365Export() {
-  const [terms, setTerms] = useState<string[]>([]);
-  const [years, setYears] = useState<number[]>([]);
+  const { lookups } = useLookups();
+  const { toast } = useToast();
+  const terms = lookups.terms;
+  const years = lookups.years;
   
-  const [term, setTerm] = useState('');
-  const [year, setYear] = useState('');
+  const [termSel, setTermSel] = useState('');
+  const [yearSel, setYearSel] = useState('');
+  const term = termSel || terms[1] || terms[0] || '';
+  const year = yearSel || (years[0] ? years[0].toString() : '');
   const [txTypeFilter, setTxTypeFilter] = useState('All (Tuition Invoices & Discounts)');
   
   // Routing settings
@@ -26,25 +33,6 @@ export default function D365Export() {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  useEffect(() => {
-    fetchLookups();
-  }, []);
-
-  const fetchLookups = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      const response = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/lookups`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      setTerms(response.data.terms || []);
-      setYears(response.data.years || []);
-      if (response.data.terms?.length) setTerm(response.data.terms[1] || response.data.terms[0]);
-      if (response.data.years?.length) setYear(response.data.years[0].toString());
-    } catch (error) {
-      console.error("Failed to fetch lookups", error);
-    }
-  };
-
   const handleExport = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!lastFti || !lastFti.includes('-')) {
@@ -55,8 +43,6 @@ export default function D365Export() {
     setLoading(true);
     setErrorMsg('');
     try {
-      const token = localStorage.getItem('token');
-      
       const params = new URLSearchParams();
       params.append('term', term);
       params.append('year', year);
@@ -70,8 +56,7 @@ export default function D365Export() {
       params.append('currency_code', currencyCode);
       if (customerRef) params.append('customer_ref', customerRef);
 
-      const response = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/d365/export?${params.toString()}`, {
-        headers: { Authorization: `Bearer ${token}` },
+      const response = await api.get(`/api/d365/export?${params.toString()}`, {
         responseType: 'blob'
       });
       
@@ -82,18 +67,23 @@ export default function D365Export() {
       document.body.appendChild(link);
       link.click();
       link.remove();
+      toast.success('D365 FTI Excel exported successfully!');
       
-    } catch (error: any) {
-      if (error.response && error.response.data instanceof Blob) {
+    } catch (error: unknown) {
+      if (axios.isAxiosError(error) && error.response && error.response.data instanceof Blob) {
         const text = await error.response.data.text();
         try {
           const json = JSON.parse(text);
-          setErrorMsg(json.detail || "Export failed.");
+          const msg = json.detail || "Export failed.";
+          setErrorMsg(msg);
+          toast.error(msg);
         } catch {
           setErrorMsg("Export failed.");
+          toast.error("Export failed.");
         }
       } else {
         setErrorMsg("Failed to connect to the server.");
+        toast.error("Failed to connect to the server.");
       }
     } finally {
       setLoading(false);
@@ -116,13 +106,13 @@ export default function D365Export() {
             <div className="form-row three-cols">
               <div className="form-group">
                 <label>Term</label>
-                <select value={term} onChange={e => setTerm(e.target.value)} required>
+                <select value={term} onChange={e => setTermSel(e.target.value)} required>
                   {terms.map(t => <option key={t} value={t}>{t}</option>)}
                 </select>
               </div>
               <div className="form-group">
                 <label>Year</label>
-                <select value={year} onChange={e => setYear(e.target.value)} required>
+                <select value={year} onChange={e => setYearSel(e.target.value)} required>
                   {years.map(y => <option key={y} value={y}>{y}</option>)}
                 </select>
               </div>
