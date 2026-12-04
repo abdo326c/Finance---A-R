@@ -381,7 +381,11 @@ def next_ref_block(db, count: int) -> int:
 
 
 import logging
-from pythonjsonlogger import jsonlogger
+try:
+    from pythonjsonlogger.json import JsonFormatter
+except ImportError:
+    from pythonjsonlogger import jsonlogger
+    JsonFormatter = jsonlogger.JsonFormatter
 
 # Set up structured JSON logger
 audit_logger = logging.getLogger("finance_audit")
@@ -393,7 +397,7 @@ if not audit_logger.handlers:
     else:
         log_handler = logging.StreamHandler()
         
-    formatter = jsonlogger.JsonFormatter('%(asctime)s %(levelname)s %(name)s %(message)s')
+    formatter = JsonFormatter('%(asctime)s %(levelname)s %(name)s %(message)s')
     log_handler.setFormatter(formatter)
     audit_logger.addHandler(log_handler)
 
