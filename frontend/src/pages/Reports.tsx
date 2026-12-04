@@ -1,7 +1,10 @@
-import React, { useState, useEffect, useMemo, useDeferredValue } from 'react';
-import axios from 'axios';
+import React, { useState, useMemo, useDeferredValue } from 'react';
 import { FileBarChart, Download, Settings, ChevronDown, ChevronUp } from 'lucide-react';
 import './Reports.css';
+import { api } from '../utils/api';
+import { useLookups } from '../context/useLookups';
+import { useToast } from '../context/useToast';
+import { getApiErrorMessage } from '../utils/apiError';
 
 const FORMATS = [
   "Accounting Summary",
@@ -10,9 +13,14 @@ const FORMATS = [
   "Student Academic Status Report",
 ];
 
+type ReportCell = string | number | boolean | null | undefined;
+type ReportRow = Record<string, ReportCell>;
+
 export default function Reports() {
+  const { lookups } = useLookups();
+  const { toast } = useToast();
   const [loading, setLoading] = useState(false);
-  const [reportData, setReportData] = useState<{ columns: string[], data: any[] }>({ columns: [], data: [] });
+  const [reportData, setReportData] = useState<{ columns: string[], data: ReportRow[] }>({ columns: [], data: [] });
   const [hasGenerated, setHasGenerated] = useState(false);
   const [configOpen, setConfigOpen] = useState(true);
 
@@ -22,61 +30,40 @@ export default function Reports() {
   const [currentPage, setCurrentPage] = useState(1);
   const rowsPerPage = 100;
 
-  // Dynamic Lookups
-  const [availableColleges, setAvailableColleges] = useState<string[]>([]);
-  const [availableTerms, setAvailableTerms] = useState<string[]>([]);
-  const [availableYears, setAvailableYears] = useState<number[]>([]);
-  const [availableStatuses, setAvailableStatuses] = useState<string[]>([]);
+  const availableColleges = lookups.colleges;
+  const availableTerms = lookups.terms;
+  const availableYears = lookups.years;
 
   // Filters
   const [format, setFormat] = useState(FORMATS[0]);
   const [colleges, setColleges] = useState<string[]>([]);
   const [terms, setTerms] = useState<string[]>([]);
   const [years, setYears] = useState<number[]>([]);
-  const [statuses, setStatuses] = useState<string[]>([]);
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
 
-  useEffect(() => {
-    const fetchLookups = async () => {
-      try {
-        const token = localStorage.getItem('token');
-        const response = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/lookups`, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
-        setAvailableColleges(response.data.colleges || []);
-        setAvailableTerms(response.data.terms || []);
-        setAvailableYears(response.data.years || []);
-        setAvailableStatuses(response.data.statuses || []);
-      } catch (error) {
-        console.error("Failed to fetch lookups", error);
-      }
-    };
-    fetchLookups();
-  }, []);
-
-  const handleMultiSelect = (setter: React.Dispatch<React.SetStateAction<any[]>>, value: any) => {
+  const handleMultiSelect = <T,>(setter: React.Dispatch<React.SetStateAction<T[]>>, value: T) => {
     setter(prev => prev.includes(value) ? prev.filter(item => item !== value) : [...prev, value]);
   };
 
   const buildParams = () => {
-    const params: any = { format: format };
+    const params: Record<string, string | string[] | number[]> = { format };
     if (colleges.length) params.colleges = colleges;
     if (terms.length) params.terms = terms;
     if (years.length) params.years = years;
-    if (statuses.length) params.statuses = statuses;
     if (startDate) params.start_date = startDate;
     if (endDate) params.end_date = endDate;
     return params;
   };
 
-  const serializeParams = (params: any) => {
+  const serializeParams = (params: Record<string, unknown>) => {
     const searchParams = new URLSearchParams();
     for (const key in params) {
-      if (Array.isArray(params[key])) {
-        params[key].forEach((val: any) => searchParams.append(key, val));
-      } else if (params[key] !== undefined && params[key] !== null && params[key] !== '') {
-        searchParams.append(key, params[key]);
+      const val = params[key];
+      if (Array.isArray(val)) {
+        val.forEach((item) => searchParams.append(key, String(item)));
+      } else if (val !== undefined && val !== null && val !== '') {
+        searchParams.append(key, String(val));
       }
     }
     return searchParams.toString();
@@ -85,7 +72,7 @@ export default function Reports() {
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (format === "Period Closing (Activity Summary)" && (!startDate || !endDate)) {
-      alert("Please select both start and end dates for Period Closing report.");
+      toast.warning("Please select both start and end dates for Period Closing report.");
       return;
     }
     
@@ -93,19 +80,18 @@ export default function Reports() {
     setHasGenerated(true);
     
     try {
-      const token = localStorage.getItem('token');
-      const response = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/reports/generate`, {
+      const response = await api.get('/api/reports/generate', {
         params: buildParams(),
         paramsSerializer: serializeParams,
-        headers: { Authorization: `Bearer ${token}` }
       });
       setReportData(response.data);
       // Auto-collapse config panel if data is found to maximize table space
       if (response.data.data.length > 0) {
         setConfigOpen(false);
       }
-    } catch (error) {
+    } catch (error: unknown) {
       console.error("Error generating report", error);
+      toast.error(getApiErrorMessage(error, 'Failed to generate report.'));
       setReportData({ columns: [], data: [] });
     } finally {
       setLoading(false);
@@ -114,11 +100,9 @@ export default function Reports() {
 
   const downloadExcel = async () => {
     try {
-      const token = localStorage.getItem('token');
-      const response = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/reports/excel`, {
+      const response = await api.get('/api/reports/excel', {
         params: buildParams(),
         paramsSerializer: serializeParams,
-        headers: { Authorization: `Bearer ${token}` },
         responseType: 'blob'
       });
       
@@ -129,19 +113,20 @@ export default function Reports() {
       document.body.appendChild(link);
       link.click();
       link.parentNode?.removeChild(link);
-    } catch (error) {
+    } catch (error: unknown) {
       console.error("Error downloading report", error);
+      toast.error(getApiErrorMessage(error, 'Failed to download Excel report.'));
     }
   };
 
-  const formatValue = (col: string, val: any) => {
+  const formatValue = (col: string, val: ReportCell) => {
     if (typeof val === 'number') {
       if (col.toLowerCase().includes('id') || col.toLowerCase().includes('year')) {
         return val.toString();
       }
       return new Intl.NumberFormat('en-EG', { maximumFractionDigits: 2 }).format(val);
     }
-    return val;
+    return val ?? '';
   };
 
   const handleSort = (col: string) => {
@@ -150,10 +135,12 @@ export default function Reports() {
       direction = 'desc';
     }
     setSortConfig({ key: col, direction });
+    setCurrentPage(1);
   };
 
   const handleFilterChange = (col: string, value: string) => {
     setColumnFilters(prev => ({ ...prev, [col]: value }));
+    setCurrentPage(1);
   };
 
   const deferredFilters = useDeferredValue(columnFilters);
@@ -167,7 +154,7 @@ export default function Reports() {
     const totalRow = reportData.data.find(row => row["Student Name"] === "TOTAL");
 
     // Filter
-    let filtered = dataRows.filter(row => {
+    const filtered = dataRows.filter(row => {
       for (const col in deferredFilters) {
         if (!deferredFilters[col]) continue;
         const cellValue = String(row[col]).toLowerCase();
@@ -181,11 +168,8 @@ export default function Reports() {
     // Sort
     if (deferredSortConfig) {
       filtered.sort((a, b) => {
-        let aVal = a[deferredSortConfig.key];
-        let bVal = b[deferredSortConfig.key];
-        // Handle nulls
-        if (aVal == null) aVal = "";
-        if (bVal == null) bVal = "";
+        const aVal = a[deferredSortConfig.key] ?? "";
+        const bVal = b[deferredSortConfig.key] ?? "";
         
         if (aVal < bVal) return deferredSortConfig.direction === 'asc' ? -1 : 1;
         if (aVal > bVal) return deferredSortConfig.direction === 'asc' ? 1 : -1;
@@ -194,7 +178,7 @@ export default function Reports() {
     }
 
     if (totalRow) {
-      const dynamicSubtotal: any = { ...totalRow };
+      const dynamicSubtotal: ReportRow = { ...totalRow };
       dynamicSubtotal["Student Name"] = "SUBTOTAL";
       
       // Reset numeric fields to 0
@@ -208,7 +192,7 @@ export default function Reports() {
       for (const row of filtered) {
         for (const col of reportData.columns) {
           if (typeof totalRow[col] === 'number') {
-            dynamicSubtotal[col] += (Number(row[col]) || 0);
+            dynamicSubtotal[col] = Number(dynamicSubtotal[col] ?? 0) + (Number(row[col]) || 0);
           }
         }
       }
@@ -217,11 +201,6 @@ export default function Reports() {
     
     return filtered;
   }, [reportData, deferredFilters, deferredSortConfig]);
-
-  // Reset to page 1 when filters or sort change
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [deferredFilters, deferredSortConfig]);
 
   // Pagination logic
   const totalRows = processedData.length > 0 && (processedData[processedData.length - 1]["Student Name"] === "SUBTOTAL" || processedData[processedData.length - 1]["Student Name"] === "TOTAL") 

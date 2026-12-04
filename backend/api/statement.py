@@ -4,21 +4,21 @@ import pandas as pd
 from typing import List, Optional
 from fastapi import APIRouter, Depends, Query, Response, HTTPException
 from sqlalchemy.orm import Session
-from sqlalchemy import text
+from sqlalchemy import text, func
 
 from models import get_db, Transaction, Student
 from api.auth import get_current_user
 from config import VALID_TERMS
 
-from reportlab.lib.pagesizes import letter, landscape
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
-from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-from reportlab.lib import colors
-from reportlab.lib.enums import TA_RIGHT, TA_CENTER
-
 router = APIRouter()
 
 def create_landscape_pdf(student_id, student_name, student_college, rows, current_balance, total_d, total_c):
+    from reportlab.lib.pagesizes import letter, landscape
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib import colors
+    from reportlab.lib.enums import TA_RIGHT, TA_CENTER
+
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(buffer, pagesize=landscape(letter), rightMargin=30, leftMargin=30, topMargin=30, bottomMargin=40)
     story = []
@@ -129,15 +129,15 @@ def create_landscape_pdf(student_id, student_name, student_college, rows, curren
     return buffer.getvalue()
 
 
-def get_transactions_query(
+def _build_statement_base_query(
     db: Session,
     sid: Optional[int] = None,
     sys: Optional[str] = None,
     bank: Optional[str] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
-    terms: Optional[List[str]] = Query(None),
-    years: Optional[List[int]] = Query(None)
+    terms: Optional[List[str]] = None,
+    years: Optional[List[int]] = None,
 ):
     q = db.query(Transaction, Student).join(Student, Transaction.student_id == Student.id)
     if sid:
@@ -152,12 +152,25 @@ def get_transactions_query(
         q = q.filter(Transaction.term.in_(terms))
     if years and len(years) > 0:
         q = q.filter(Transaction.academic_year.in_(years))
-    
+    return q
+
+
+def get_transactions_query(
+    db: Session,
+    sid: Optional[int] = None,
+    sys: Optional[str] = None,
+    bank: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    terms: Optional[List[str]] = Query(None),
+    years: Optional[List[int]] = Query(None)
+):
+    q = _build_statement_base_query(db, sid, sys, bank, start_date, end_date, terms, years)
     return q.order_by(Transaction.entry_date.asc()).limit(5000).all()
 
 
 @router.get("/search")
-async def search_statement(
+def search_statement(
     sid: Optional[int] = None,
     sys: Optional[str] = None,
     bank: Optional[str] = None,
@@ -168,16 +181,21 @@ async def search_statement(
     current_user = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    rows = get_transactions_query(db, sid, sys, bank, start_date, end_date, terms, years)
+    base_q = _build_statement_base_query(db, sid, sys, bank, start_date, end_date, terms, years)
+    agg = base_q.with_entities(
+        func.count(Transaction.id).label("cnt"),
+        func.coalesce(func.sum(Transaction.debit), 0.0).label("td"),
+        func.coalesce(func.sum(Transaction.credit), 0.0).label("tc"),
+    ).first()
+    total_count = int(agg.cnt or 0)
+    total_debit = float(agg.td or 0.0)
+    total_credit = float(agg.tc or 0.0)
+
+    rows = base_q.order_by(Transaction.entry_date.asc()).limit(5000).all()
     
     results = []
-    total_debit = 0
-    total_credit = 0
-    
     is_staff = current_user.role in ['Admin', 'Editor']
     for t, s in rows:
-        total_debit += t.debit
-        total_credit += t.credit
         row = {
             "Student ID": s.id, "Name": s.name, "College": s.college,
             "Is Sponsored": s.is_sponsored, "Sponsor Name": s.sponsor_name, 
@@ -195,6 +213,8 @@ async def search_statement(
     
     return {
         "transactions": results,
+        "truncated": total_count > 5000,
+        "total_count": total_count,
         "metrics": {
             "total_debit": total_debit,
             "total_credit": total_credit,
@@ -204,7 +224,7 @@ async def search_statement(
 
 
 @router.get("/pdf")
-async def download_statement_pdf(
+def download_statement_pdf(
     sid: Optional[int] = None,
     sys: Optional[str] = None,
     bank: Optional[str] = None,
@@ -238,7 +258,7 @@ async def download_statement_pdf(
 
 
 @router.get("/excel")
-async def download_statement_excel(
+def download_statement_excel(
     sid: Optional[int] = None,
     sys: Optional[str] = None,
     bank: Optional[str] = None,

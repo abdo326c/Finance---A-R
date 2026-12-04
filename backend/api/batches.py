@@ -6,12 +6,12 @@ from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from models import get_db, Transaction, DeletedBatchLog, write_audit, Student, StudentScholarship
-from api.auth import get_current_user
+from api.auth import get_current_user, require_admin
 
 router = APIRouter()
 
 @router.get("/active")
-async def get_active_batches(current_user = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_active_batches(current_user = Depends(get_current_user), db: Session = Depends(get_db)):
     summaries = (
         db.query(
             Transaction.batch_id,
@@ -39,7 +39,7 @@ async def get_active_batches(current_user = Depends(get_current_user), db: Sessi
     ]
 
 @router.get("/export/{batch_id}")
-async def export_batch(batch_id: str, current_user = Depends(get_current_user), db: Session = Depends(get_db)):
+def export_batch(batch_id: str, current_user = Depends(get_current_user), db: Session = Depends(get_db)):
     sql = text("""
         SELECT t.reference_no AS "Ref No", s.id AS "Student ID",
             s.name AS "Student Name", t.transaction_type AS "Type",
@@ -50,9 +50,11 @@ async def export_batch(batch_id: str, current_user = Depends(get_current_user), 
         WHERE t.batch_id=:bid ORDER BY t.id
     """)
     
-    df = pd.read_sql(sql, con=db.get_bind(), params={"bid": batch_id})
-    if df.empty:
+    res = db.execute(sql, {"bid": batch_id})
+    rows = res.fetchall()
+    if not rows:
         raise HTTPException(status_code=404, detail="Batch ID not found or is empty.")
+    df = pd.DataFrame(rows, columns=list(res.keys()))
         
     buf = io.BytesIO()
     df.to_excel(buf, index=False)
@@ -64,13 +66,11 @@ async def export_batch(batch_id: str, current_user = Depends(get_current_user), 
     )
 
 @router.delete("/{batch_id}")
-async def delete_batch(
+def delete_batch(
     batch_id: str, 
-    current_user = Depends(get_current_user),
+    current_user = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
-    if current_user.role != "Admin":
-        raise HTTPException(status_code=403, detail="Only Admins can delete batches.")
         
     summaries = (
         db.query(
@@ -116,7 +116,7 @@ async def delete_batch(
     return {"message": f"Batch {batch_id} successfully deleted.", "deleted_records": total_records}
 
 @router.get("/deleted")
-async def get_deleted_batches(current_user = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_deleted_batches(current_user = Depends(get_current_user), db: Session = Depends(get_db)):
     logs = db.query(DeletedBatchLog).order_by(DeletedBatchLog.deleted_at.desc()).all()
     
     return [

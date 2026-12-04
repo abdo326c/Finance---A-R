@@ -1,33 +1,36 @@
-import React, { useState, useEffect } from 'react';
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
-import axios from 'axios';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import Login from './pages/Login';
-
-import Dashboard from './pages/Dashboard';
-import StudentStatement from './pages/StudentStatement';
-import Reports from './pages/Reports';
-import Operations from './pages/Operations';
-import Policies from './pages/Policies';
-import Scholarships from './pages/Scholarships';
-import Registration from './pages/Registration';
-import D365Export from './pages/D365Export';
-import Reconciliation from './pages/Reconciliation';
-import BulkOperations from './pages/BulkOperations';
-import BatchManagement from './pages/BatchManagement';
-import Admin from './pages/Admin';
-import StudentExplorer from './pages/StudentExplorer';
 import Sidebar from './components/Sidebar';
 import { ThemeProvider } from './context/ThemeContext';
+import { ToastProvider } from './context/ToastContext';
+import { LookupsProvider } from './context/LookupsContext';
+import { getToken, isTokenExpired } from './utils/auth';
+
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const StudentStatement = lazy(() => import('./pages/StudentStatement'));
+const Reports = lazy(() => import('./pages/Reports'));
+const Operations = lazy(() => import('./pages/Operations'));
+const Policies = lazy(() => import('./pages/Policies'));
+const Scholarships = lazy(() => import('./pages/Scholarships'));
+const Registration = lazy(() => import('./pages/Registration'));
+const D365Export = lazy(() => import('./pages/D365Export'));
+const Reconciliation = lazy(() => import('./pages/Reconciliation'));
+const BulkOperations = lazy(() => import('./pages/BulkOperations'));
+const BatchManagement = lazy(() => import('./pages/BatchManagement'));
+const Admin = lazy(() => import('./pages/Admin'));
+const StudentExplorer = lazy(() => import('./pages/StudentExplorer'));
+
+const PageLoader = () => (
+  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '60vh', gap: '12px', color: 'var(--text-secondary)' }}>
+    <div className="spinner-large" />
+    <span>Loading page...</span>
+  </div>
+);
+
 const AppLayout = ({ children }: { children: React.ReactNode }) => {
   const [sidebarOpen, setSidebarOpen] = useState(window.innerWidth > 768);
-  const location = useLocation();
 
-  // Auto-close sidebar on mobile when route changes
-  useEffect(() => {
-    if (window.innerWidth <= 768) setSidebarOpen(false);
-  }, [location.pathname]);
-
-  // Listen to window resize to auto-collapse/open
   useEffect(() => {
     const handleResize = () => {
       if (window.innerWidth <= 768) setSidebarOpen(false);
@@ -40,10 +43,8 @@ const AppLayout = ({ children }: { children: React.ReactNode }) => {
   return (
     <div className="app-container" style={{ display: 'flex', height: '100vh', width: '100vw', background: 'var(--bg-color)', overflow: 'hidden' }}>
       <Sidebar isOpen={sidebarOpen} setIsOpen={setSidebarOpen} />
-      
+
       <div className="main-content-area" style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0, overflowY: 'auto', overflowX: 'hidden', position: 'relative' }}>
-        
-        {/* Universal Header (shows hamburger when sidebar is closed) */}
         {!sidebarOpen && (
           <div className="top-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 20px', background: 'var(--glass-bg)', backdropFilter: 'blur(12px)', borderBottom: 'var(--glass-border)', position: 'sticky', top: 0, zIndex: 50 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
@@ -55,39 +56,18 @@ const AppLayout = ({ children }: { children: React.ReactNode }) => {
           </div>
         )}
 
-        {children}
+        <Suspense fallback={<PageLoader />}>{children}</Suspense>
       </div>
     </div>
   );
 };
 
-// Check if JWT token is expired
-const isTokenExpired = (token: string): boolean => {
-  try {
-    const payload = JSON.parse(atob(token.split('.')[1]));
-    return payload.exp * 1000 < Date.now();
-  } catch {
-    return true;
-  }
-};
-
-// Axios interceptor: redirect to login on 401
-axios.interceptors.response.use(
-  (response) => response,
-  (error) => {
-    if (error.response?.status === 401) {
-      localStorage.clear();
-      window.location.href = '/login';
-    }
-    return Promise.reject(error);
-  }
-);
-
-// Protected route logic
 const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
-  const token = localStorage.getItem('token');
+  const token = getToken();
   if (!token || isTokenExpired(token)) {
-    localStorage.clear();
+    localStorage.removeItem('token');
+    localStorage.removeItem('user_role');
+    localStorage.removeItem('username');
     return <Navigate to="/login" replace />;
   }
   return <AppLayout>{children}</AppLayout>;
@@ -96,118 +76,30 @@ const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
 function App() {
   return (
     <ThemeProvider>
-      <BrowserRouter>
-        <Routes>
-          <Route path="/login" element={<Login />} />
-          <Route path="/" element={<Navigate to="/dashboard" replace />} />
-          <Route 
-            path="/dashboard" 
-            element={
-              <ProtectedRoute>
-                <Dashboard />
-              </ProtectedRoute>
-            } 
-          />
-          <Route 
-            path="/statement" 
-            element={
-              <ProtectedRoute>
-                <StudentStatement />
-              </ProtectedRoute>
-            } 
-          />
-          <Route 
-            path="/reports" 
-            element={
-              <ProtectedRoute>
-                <Reports />
-              </ProtectedRoute>
-            } 
-          />
-          <Route 
-            path="/operations" 
-            element={
-              <ProtectedRoute>
-                <Operations />
-              </ProtectedRoute>
-            } 
-          />
-          <Route 
-            path="/policies" 
-            element={
-              <ProtectedRoute>
-                <Policies />
-              </ProtectedRoute>
-            } 
-          />
-          <Route 
-            path="/scholarships" 
-            element={
-              <ProtectedRoute>
-                <Scholarships />
-              </ProtectedRoute>
-            } 
-          />
-          <Route 
-            path="/registration" 
-            element={
-              <ProtectedRoute>
-                <Registration />
-              </ProtectedRoute>
-            } 
-          />
-          <Route 
-            path="/d365" 
-            element={
-              <ProtectedRoute>
-                <D365Export />
-              </ProtectedRoute>
-            } 
-          />
-          <Route 
-            path="/reconciliation" 
-            element={
-              <ProtectedRoute>
-                <Reconciliation />
-              </ProtectedRoute>
-            } 
-          />
-          <Route 
-            path="/bulk" 
-            element={
-              <ProtectedRoute>
-                <BulkOperations />
-              </ProtectedRoute>
-            } 
-          />
-          <Route 
-            path="/batches" 
-            element={
-              <ProtectedRoute>
-                <BatchManagement />
-              </ProtectedRoute>
-            } 
-          />
-          <Route 
-            path="/admin" 
-            element={
-              <ProtectedRoute>
-                <Admin />
-              </ProtectedRoute>
-            } 
-          />
-          <Route 
-            path="/explorer" 
-            element={
-              <ProtectedRoute>
-                <StudentExplorer />
-              </ProtectedRoute>
-            } 
-          />
-          {/* Catch-all: redirect unknown routes to dashboard */}
-          <Route path="*" element={<Navigate to="/dashboard" replace />} />
-        </Routes>
-      </BrowserRouter>
+      <ToastProvider>
+        <LookupsProvider>
+          <BrowserRouter>
+            <Routes>
+              <Route path="/login" element={<Login />} />
+              <Route path="/" element={<Navigate to="/dashboard" replace />} />
+              <Route path="/dashboard" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
+              <Route path="/statement" element={<ProtectedRoute><StudentStatement /></ProtectedRoute>} />
+              <Route path="/reports" element={<ProtectedRoute><Reports /></ProtectedRoute>} />
+              <Route path="/operations" element={<ProtectedRoute><Operations /></ProtectedRoute>} />
+              <Route path="/policies" element={<ProtectedRoute><Policies /></ProtectedRoute>} />
+              <Route path="/scholarships" element={<ProtectedRoute><Scholarships /></ProtectedRoute>} />
+              <Route path="/registration" element={<ProtectedRoute><Registration /></ProtectedRoute>} />
+              <Route path="/d365" element={<ProtectedRoute><D365Export /></ProtectedRoute>} />
+              <Route path="/reconciliation" element={<ProtectedRoute><Reconciliation /></ProtectedRoute>} />
+              <Route path="/bulk" element={<ProtectedRoute><BulkOperations /></ProtectedRoute>} />
+              <Route path="/batches" element={<ProtectedRoute><BatchManagement /></ProtectedRoute>} />
+              <Route path="/admin" element={<ProtectedRoute><Admin /></ProtectedRoute>} />
+              <Route path="/explorer" element={<ProtectedRoute><StudentExplorer /></ProtectedRoute>} />
+              <Route path="*" element={<Navigate to="/dashboard" replace />} />
+            </Routes>
+          </BrowserRouter>
+        </LookupsProvider>
+      </ToastProvider>
     </ThemeProvider>
   );
 }

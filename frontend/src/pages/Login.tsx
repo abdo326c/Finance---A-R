@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Lock } from 'lucide-react';
-import './Login.css'; // We'll create this specific file for any extra component styles
+import './Login.css';
+import { API_BASE_URL } from '../utils/api';
+import { useLookups } from '../context/useLookups';
 
 export default function Login() {
   const [username, setUsername] = useState('');
@@ -12,6 +14,7 @@ export default function Login() {
   const [newPassword, setNewPassword] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const navigate = useNavigate();
+  const { refreshLookups } = useLookups();
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -21,7 +24,7 @@ export default function Login() {
 
     if (isChangingPw) {
       try {
-        const response = await fetch(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/auth/change-password`, {
+        const response = await fetch(`${API_BASE_URL}/api/auth/change-password`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -40,8 +43,8 @@ export default function Login() {
         setIsChangingPw(false);
         setPassword('');
         setNewPassword('');
-      } catch (err: any) {
-        setError(err.message || 'Something went wrong');
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : 'Something went wrong');
       } finally {
         setLoading(false);
       }
@@ -53,7 +56,7 @@ export default function Login() {
       formData.append('username', username);
       formData.append('password', password);
 
-      const response = await fetch(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/auth/token`, {
+      const response = await fetch(`${API_BASE_URL}/api/auth/token`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
@@ -69,10 +72,11 @@ export default function Login() {
       localStorage.setItem('token', data.access_token);
       localStorage.setItem('user_role', data.user_role);
       localStorage.setItem('username', data.username);
+      void refreshLookups();
       
       navigate('/dashboard');
-    } catch (err: any) {
-      setError(err.message || 'Something went wrong');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Something went wrong');
     } finally {
       setLoading(false);
     }

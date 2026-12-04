@@ -1,7 +1,12 @@
-import React, { useState, useEffect } from 'react';
-import axios from 'axios';
-import { Search, Download, FileText, User } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { Search, Download, FileText } from 'lucide-react';
 import './StudentStatement.css';
+import { api } from '../utils/api';
+import { useLookups } from '../context/useLookups';
+import { useToast } from '../context/useToast';
+import { getApiErrorMessage } from '../utils/apiError';
+import StudentAutocomplete from '../components/StudentAutocomplete';
 
 interface Transaction {
   "Student ID": number;
@@ -18,63 +23,64 @@ interface Transaction {
 }
 
 export default function StudentStatement() {
+  const [searchParams] = useSearchParams();
+  const initialSid = searchParams.get('sid') || '';
+  const { lookups } = useLookups();
+  const { toast } = useToast();
+
   const [loading, setLoading] = useState(false);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [metrics, setMetrics] = useState({ total_debit: 0, total_credit: 0, net_balance: 0 });
   const [hasSearched, setHasSearched] = useState(false);
 
   // Form State
-  const [sid, setSid] = useState('');
+  const [sid, setSid] = useState(initialSid);
   const [sysRef, setSysRef] = useState('');
   const [bankRef, setBankRef] = useState('');
   const [term, setTerm] = useState('');
   const [year, setYear] = useState('');
 
-  const buildParams = () => {
-    const params: any = {};
+  const buildParams = useCallback(() => {
+    const params: Record<string, string> = {};
     if (sid) params.sid = sid;
     if (sysRef) params.sys = sysRef;
     if (bankRef) params.bank = bankRef;
     if (term) params.terms = term;
     if (year) params.years = year;
     return params;
-  };
+  }, [sid, sysRef, bankRef, term, year]);
 
-  const executeSearch = async () => {
+  const executeSearch = useCallback(async () => {
     setLoading(true);
     setHasSearched(true);
     
     try {
-      const token = localStorage.getItem('token');
-      const response = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/statement/search`, {
+      const response = await api.get('/api/statement/search', {
         params: buildParams(),
-        headers: { Authorization: `Bearer ${token}` }
       });
       
       setTransactions(response.data.transactions);
       setMetrics(response.data.metrics);
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error("Error fetching statement", error);
       setTransactions([]);
-      if (error.response?.status === 401) {
-        alert("Your secure session has expired. Please click Logout in the sidebar and log back in.");
-      }
+      toast.error(getApiErrorMessage(error, 'Failed to load statement transactions.'));
     } finally {
       setLoading(false);
     }
-  };
+  }, [buildParams, toast]);
 
   useEffect(() => {
     const delayDebounceFn = setTimeout(() => {
       if (sid.length >= 2 || sysRef.length >= 3 || bankRef.length >= 3) {
-        executeSearch();
+        void executeSearch();
       } else if (!sid && !sysRef && !bankRef && hasSearched) {
         setTransactions([]);
         setMetrics({ total_debit: 0, total_credit: 0, net_balance: 0 });
       }
     }, 400);
     return () => clearTimeout(delayDebounceFn);
-  }, [sid, sysRef, bankRef, term, year, hasSearched]);
+  }, [sid, sysRef, bankRef, term, year, hasSearched, executeSearch]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -85,10 +91,8 @@ export default function StudentStatement() {
 
   const downloadFile = async (type: 'pdf' | 'excel') => {
     try {
-      const token = localStorage.getItem('token');
-      const response = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/statement/${type}`, {
+      const response = await api.get(`/api/statement/${type}`, {
         params: buildParams(),
-        headers: { Authorization: `Bearer ${token}` },
         responseType: 'blob'
       });
       
@@ -99,8 +103,8 @@ export default function StudentStatement() {
       document.body.appendChild(link);
       link.click();
       link.parentNode?.removeChild(link);
-    } catch (error) {
-      console.error(`Error downloading ${type}`, error);
+    } catch (error: unknown) {
+      toast.error(getApiErrorMessage(error, `Failed to download ${type.toUpperCase()} statement.`));
     }
   };
 
@@ -126,11 +130,12 @@ export default function StudentStatement() {
       <form onSubmit={handleSearchSubmit} className="search-form glass-panel animate-fade-in">
         <div className="search-grid">
           <div className="input-group">
-            <label>Student ID</label>
-            <div className="input-with-icon">
-              <User size={18} />
-              <input type="text" value={sid} onChange={e => setSid(e.target.value)} placeholder="e.g. 26100123" />
-            </div>
+            <label>Student (ID or Name)</label>
+            <StudentAutocomplete
+              value={sid}
+              onChange={setSid}
+              placeholder="Search student ID or name..."
+            />
           </div>
           <div className="input-group">
             <label>System Ref No</label>
@@ -144,19 +149,14 @@ export default function StudentStatement() {
             <label>Term</label>
             <select value={term} onChange={e => setTerm(e.target.value)}>
               <option value="">All Terms</option>
-              <option value="Fall">Fall</option>
-              <option value="Spring">Spring</option>
-              <option value="Summer">Summer</option>
+              {lookups.terms.map(t => <option key={t} value={t}>{t}</option>)}
             </select>
           </div>
           <div className="input-group">
             <label>Year</label>
             <select value={year} onChange={e => setYear(e.target.value)}>
               <option value="">All Years</option>
-              <option value="2023">2023</option>
-              <option value="2024">2024</option>
-              <option value="2025">2025</option>
-              <option value="2026">2026</option>
+              {lookups.years.map(y => <option key={y} value={String(y)}>{y}</option>)}
             </select>
           </div>
         </div>

@@ -20,6 +20,9 @@
   --danger: #EF4444;
   --success: #10B981;
   --warning: #F59E0B;
+  --danger-color: var(--danger);
+  --success-color: var(--success);
+  --warning-color: var(--warning);
 
   /* Glass Utilities */
   --glass-bg: rgba(255, 255, 255, 0.85);
@@ -48,6 +51,12 @@
   --text-secondary: #94A3B8;
   
   --border-color: #1E293B;
+  --danger: #EF4444;
+  --success: #10B981;
+  --warning: #F59E0B;
+  --danger-color: var(--danger);
+  --success-color: var(--success);
+  --warning-color: var(--warning);
   
   /* Glass Utilities */
   --glass-bg: rgba(15, 23, 42, 0.75);

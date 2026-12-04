@@ -5,9 +5,17 @@ from pydantic import BaseModel
 from typing import Optional, List
 from datetime import date
 
-from models import get_db, Student, Transaction, RefCounter, StudentScholarship, ScholarshipType, FinancialStatusHistory, next_ref_block, write_audit
-from helpers import build_auto_discount_transactions, get_semester_rank
-from api.auth import get_current_user
+from models import get_db, Student, Transaction, RefCounter, StudentScholarship, ScholarshipType, FinancialStatusHistory, next_ref_block, write_audit, get_static_lookups
+from helpers import build_auto_discount_transactions, get_semester_rank, get_student_scholarships
+from api.auth import get_current_user, require_editor
+
+ALLOWED_ACTIONS = {
+    "Payment Receipt",
+    "Invoice",
+    "Credit Hours Adjustment",
+    "Other Fees",
+    "General Adjustment",
+}
 
 router = APIRouter()
 
@@ -75,22 +83,20 @@ def preview_student(
 def process_transaction(
     req: TransactionRequest, 
     db: Session = Depends(get_db), 
-    current_user=Depends(get_current_user)
+    current_user=Depends(require_editor)
 ):
-    if current_user.role not in ["Admin", "Editor"]:
-        raise HTTPException(status_code=403, detail="Not authorized to post transactions.")
-        
+    action = req.action_type
+    if action not in ALLOWED_ACTIONS:
+        raise HTTPException(status_code=400, detail=f"Invalid action_type '{action}'.")
+
     student = db.get(Student, req.student_id)
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
         
-    # Removed inline ref counter sync to prevent race conditions
-        
     rate = student.price_per_hr or 0.0
     extra_txs = []
-    action = req.action_type
     
-    dr, cr, dsc, h_change = 0.0, 0.0, req.description, 0.0
+    dr, cr, dsc, h_change = 0.0, 0.0, req.description or "", 0.0
     pfx = "TXN"
     
     # Financial Hold Check
@@ -104,7 +110,7 @@ def process_transaction(
     
     if action == "Payment Receipt":
         pfx = "PAY"
-        dsc = f"Bank: {req.bank_name} | Ref: {req.bank_ref}"
+        dsc = f"Bank: {req.bank_name or ''} | Ref: {req.bank_ref or ''}"
         cr = req.amount_paid
         
     elif action == "Invoice":
@@ -112,11 +118,13 @@ def process_transaction(
         h_change = req.reg_hours
         val = req.reg_hours * rate
         dr, cr = val, 0.0
-        dsc = f"Tuition: {h_change} CH @ {rate:,.2f} | {req.description}"
+        dsc = f"Tuition: {h_change} CH @ {rate:,.2f} | {req.description or ''}"
         
-        start = next_ref_block(db, 1 + 50)
+        active_schs = get_student_scholarships(db, req.student_id, req.term, req.year)
+        start = next_ref_block(db, 1 + len(active_schs))
         extra_txs = build_auto_discount_transactions(
-            db, req.student_id, val, req.term, req.year, req.date, ref_start=start+1
+            db, req.student_id, val, req.term, req.year, req.date,
+            ref_start=start + 1, pre_fetched_scholarships=active_schs
         )
         
     elif action == "Credit Hours Adjustment":
@@ -137,9 +145,11 @@ def process_transaction(
         val = abs(h_change * rate)
         dr, cr = (val, 0.0) if h_change > 0 else (0.0, val)
         dsc = f"Adj: {h_change} CH @ {rate:,.2f}"
-        start = next_ref_block(db, 1 + 50)
+        active_schs = get_student_scholarships(db, req.student_id, req.term, req.year)
+        start = next_ref_block(db, 1 + len(active_schs))
         extra_txs = build_auto_discount_transactions(
-            db, req.student_id, val, req.term, req.year, req.date, ref_start=start+1
+            db, req.student_id, val, req.term, req.year, req.date,
+            ref_start=start + 1, pre_fetched_scholarships=active_schs
         )
         if h_change < 0:
             for t in extra_txs:
@@ -192,6 +202,7 @@ def process_transaction(
     
     try:
         db.commit()
+        get_static_lookups.cache_clear()
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail="Database Integrity Error: Reference Number conflict.")

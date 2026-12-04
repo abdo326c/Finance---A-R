@@ -7,7 +7,7 @@ import pandas as pd
 import io
 
 from models import get_db, Student, write_audit, get_static_lookups
-from api.auth import get_current_user
+from api.auth import get_current_user, require_editor
 from api.lookups import get_db_config_list
 from config import VALID_COLLEGES, DEFAULT_YEAR
 
@@ -27,9 +27,7 @@ class RegisterStudentRequest(BaseModel):
     admit_year: int = DEFAULT_YEAR
 
 @router.post("/")
-async def register_student(req: RegisterStudentRequest, current_user = Depends(get_current_user), db: Session = Depends(get_db)):
-    if current_user.role not in ["Admin", "Editor"]:
-        raise HTTPException(status_code=403, detail="Insufficient permissions")
+def register_student(req: RegisterStudentRequest, current_user = Depends(require_editor), db: Session = Depends(get_db)):
         
     valid_colleges = get_db_config_list(db, "VALID_COLLEGES", VALID_COLLEGES)
     if req.college not in valid_colleges:
@@ -61,11 +59,8 @@ async def register_student(req: RegisterStudentRequest, current_user = Depends(g
     return {"message": f"Student '{req.name}' registered successfully"}
 
 @router.post("/bulk")
-async def bulk_register(file: UploadFile = File(...), current_user = Depends(get_current_user), db: Session = Depends(get_db)):
-    if current_user.role not in ["Admin", "Editor"]:
-        raise HTTPException(status_code=403, detail="Insufficient permissions")
-        
-    contents = await file.read()
+def bulk_register(file: UploadFile = File(...), current_user = Depends(require_editor), db: Session = Depends(get_db)):
+    contents = file.file.read()
     try:
         df = pd.read_excel(io.BytesIO(contents))
         df.columns = [str(c).strip() for c in df.columns]

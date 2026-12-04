@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+finance.db
+finance.db-shm
+finance.db-wal
+finance_audit.log
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+test_*.py
+check_*.py
+*.xlsx
+.git/

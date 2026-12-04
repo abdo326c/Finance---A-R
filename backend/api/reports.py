@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, Query, Response, HTTPException
 from sqlalchemy.orm import Session
 from sqlalchemy import text, bindparam
 
-from models import get_db, get_db_engine
+from models import get_db
 from api.auth import get_current_user
 
 router = APIRouter()
@@ -17,16 +17,15 @@ FORMATS = [
     "Student Academic Status Report",
 ]
 
-def fetch_df(engine, sql, params):
-    with engine.connect() as conn:
-        result = conn.execute(sql, params)
-        rows = result.fetchall()
-        if not rows:
-            return pd.DataFrame()
-        return pd.DataFrame(rows, columns=result.keys())
+def fetch_df(db: Session, sql, params):
+    result = db.execute(sql, params)
+    rows = result.fetchall()
+    if not rows:
+        return pd.DataFrame()
+    return pd.DataFrame(rows, columns=list(result.keys()))
 
 def generate_report_df(
-    engine,
+    db: Session,
     rep_format: str,
     cols: List[str] = [],
     terms: List[str] = [],
@@ -70,7 +69,7 @@ def generate_report_df(
             bindparam('yrs', expanding=True),
             bindparam('stats', expanding=True)
         )
-        return fetch_df(engine, sql, common)
+        return fetch_df(db, sql, common)
 
     elif rep_format == "Accounting Summary":
         sql = text("""
@@ -109,7 +108,7 @@ def generate_report_df(
             bindparam('yrs', expanding=True),
             bindparam('stats', expanding=True)
         )
-        df = fetch_df(engine, sql, common)
+        df = fetch_df(db, sql, common)
         if not df.empty:
             num_cols = ["Price/Hr","Reg. Hours","Tuition Billed","Other Fees",
                         "Discounts","Payments","Adjustments","Balance"]
@@ -166,7 +165,7 @@ def generate_report_df(
             bindparam('yrs', expanding=True),
             bindparam('stats', expanding=True)
         )
-        df = fetch_df(engine, sql, params)
+        df = fetch_df(db, sql, params)
         if not df.empty:
             num_cols = ["CH Changed","Tuition Billed","Other Fees","New Discounts",
                         "Payments Received","Adjustments","Net Period Change"]
@@ -216,14 +215,14 @@ def generate_report_df(
             bindparam('yrs', expanding=True),
             bindparam('stats', expanding=True)
         )
-        return fetch_df(engine, sql, params)
+        return fetch_df(db, sql, params)
         
     else:
         raise ValueError("Invalid format")
 
 
 @router.get("/generate")
-async def get_report_data(
+def get_report_data(
     format: str,
     colleges: Optional[List[str]] = Query([]),
     terms: Optional[List[str]] = Query([]),
@@ -237,10 +236,8 @@ async def get_report_data(
     if format not in FORMATS:
         raise HTTPException(status_code=400, detail="Invalid report format.")
         
-    engine = get_db_engine()
-    
     try:
-        df = generate_report_df(engine, format, colleges, terms, years, statuses, start_date, end_date)
+        df = generate_report_df(db, format, colleges, terms, years, statuses, start_date, end_date)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
         
@@ -251,7 +248,7 @@ async def get_report_data(
 
 
 @router.get("/excel")
-async def download_report_excel(
+def download_report_excel(
     format: str,
     colleges: Optional[List[str]] = Query([]),
     terms: Optional[List[str]] = Query([]),
@@ -265,10 +262,8 @@ async def download_report_excel(
     if format not in FORMATS:
         raise HTTPException(status_code=400, detail="Invalid report format.")
         
-    engine = get_db_engine()
-    
     try:
-        df = generate_report_df(engine, format, colleges, terms, years, statuses, start_date, end_date)
+        df = generate_report_df(db, format, colleges, terms, years, statuses, start_date, end_date)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
         

@@ -1,5 +1,6 @@
 import io
 import datetime
+from typing import Optional, Union
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
@@ -7,21 +8,21 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel
 
 from models import get_db, Student, StudentStatus, StudentScholarship, ScholarshipType, Transaction, FinancialStatusHistory, write_audit
-from api.auth import get_current_user
+from api.auth import get_current_user, require_editor
 
 router = APIRouter()
 
 class MasterDataUpdate(BaseModel):
     name: str
     college: str
-    program: str
-    email: str
-    mobile: str
-    price_per_hr: float
-    is_sponsored: bool
-    sponsor_name: str
-    sibling_id: str
-    general_notes: str
+    program: Optional[str] = None
+    email: Optional[str] = None
+    mobile: Optional[str] = None
+    price_per_hr: Optional[float] = 0.0
+    is_sponsored: Optional[bool] = False
+    sponsor_name: Optional[str] = None
+    sibling_id: Optional[Union[int, str]] = None
+    general_notes: Optional[str] = None
 
 class StatusUpdate(BaseModel):
     term: str
@@ -35,7 +36,7 @@ class FinancialStatusUpdate(BaseModel):
     comment: str
 
 @router.get("/profile/{student_id}")
-async def get_student_profile(student_id: int, current_user = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_student_profile(student_id: int, current_user = Depends(get_current_user), db: Session = Depends(get_db)):
     student = db.get(Student, student_id)
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
@@ -79,10 +80,7 @@ async def get_student_profile(student_id: int, current_user = Depends(get_curren
     }
 
 @router.put("/profile/{student_id}")
-async def update_student_profile(student_id: int, data: MasterDataUpdate, current_user = Depends(get_current_user), db: Session = Depends(get_db)):
-    if current_user.role not in ["Admin", "Editor"]:
-        raise HTTPException(status_code=403, detail="Not authorized to edit master data")
-        
+def update_student_profile(student_id: int, data: MasterDataUpdate, current_user = Depends(require_editor), db: Session = Depends(get_db)):
     student = db.get(Student, student_id)
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
@@ -92,18 +90,23 @@ async def update_student_profile(student_id: int, data: MasterDataUpdate, curren
     student.program = data.program
     student.email = data.email
     student.mobile = data.mobile
-    student.price_per_hr = data.price_per_hr
-    student.is_sponsored = data.is_sponsored
+    student.price_per_hr = data.price_per_hr or 0.0
+    student.is_sponsored = bool(data.is_sponsored)
     student.sponsor_name = data.sponsor_name if data.is_sponsored else None
     student.general_notes = data.general_notes
-    student.sibling_id = int(data.sibling_id) if data.sibling_id and data.sibling_id.isdigit() else None
+    if isinstance(data.sibling_id, int):
+        student.sibling_id = data.sibling_id if data.sibling_id > 0 else None
+    elif isinstance(data.sibling_id, str) and data.sibling_id.strip().isdigit():
+        student.sibling_id = int(data.sibling_id.strip())
+    else:
+        student.sibling_id = None
     
     write_audit(db, current_user.username, "EDIT_STUDENT", f"student_id={student.id}", "Master data & Notes updated")
     db.commit()
     return {"message": "Student data updated successfully"}
 
 @router.post("/status/{student_id}")
-async def update_student_status(student_id: int, data: StatusUpdate, current_user = Depends(get_current_user), db: Session = Depends(get_db)):
+def update_student_status(student_id: int, data: StatusUpdate, current_user = Depends(require_editor), db: Session = Depends(get_db)):
     existing = db.query(StudentStatus).filter_by(student_id=student_id, term=data.term, academic_year=data.year).first()
     if existing:
         existing.status = data.status
@@ -115,7 +118,7 @@ async def update_student_status(student_id: int, data: StatusUpdate, current_use
     return {"message": "Status updated successfully"}
 
 @router.get("/clearance/{student_id}")
-async def issue_clearance(student_id: int, current_user = Depends(get_current_user), db: Session = Depends(get_db)):
+def issue_clearance(student_id: int, current_user = Depends(get_current_user), db: Session = Depends(get_db)):
     student = db.get(Student, student_id)
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
@@ -185,7 +188,7 @@ async def issue_clearance(student_id: int, current_user = Depends(get_current_us
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.get("/export")
-async def export_all_students(current_user = Depends(get_current_user), db: Session = Depends(get_db)):
+def export_all_students(current_user = Depends(get_current_user), db: Session = Depends(get_db)):
     students = db.query(Student).all()
     if not students:
         raise HTTPException(status_code=404, detail="No students found")
@@ -209,10 +212,7 @@ async def export_all_students(current_user = Depends(get_current_user), db: Sess
 
 
 @router.post("/financial_status/{student_id}")
-def update_financial_status(student_id: int, req: FinancialStatusUpdate, current_user = Depends(get_current_user), db: Session = Depends(get_db)):
-    if current_user.role not in ["Admin", "Editor"]:
-        raise HTTPException(status_code=403, detail="Insufficient permissions")
-        
+def update_financial_status(student_id: int, req: FinancialStatusUpdate, current_user = Depends(require_editor), db: Session = Depends(get_db)):
     student = db.get(Student, student_id)
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")

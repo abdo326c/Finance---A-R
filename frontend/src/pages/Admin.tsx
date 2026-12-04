@@ -1,57 +1,60 @@
-import React, { useState, useEffect } from 'react';
-import axios from 'axios';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Shield, Users, Wrench, Settings, FileText, Upload, UserPlus, Plus, Trash2 } from 'lucide-react';
 import DataTable from 'react-data-table-component';
 import { PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import './Admin.css';
+import { api } from '../utils/api';
+import { useLookups } from '../context/useLookups';
+import { useToast } from '../context/useToast';
+import { getApiErrorMessage } from '../utils/apiError';
+
+interface SystemUserItem {
+  id: number;
+  username: string;
+  role: string;
+  is_active: boolean;
+}
+
+interface AuditLogItem {
+  id: number;
+  time: string;
+  user: string;
+  action: string;
+  target: string;
+  detail: string;
+}
+
+type LookupKey = 'VALID_COLLEGES' | 'VALID_TERMS' | 'VALID_STATUSES';
+type LookupSettings = Record<LookupKey, string[]>;
+
+interface ScholarshipTypeItem {
+  id: number;
+  name: string;
+}
+
+interface ScholarshipMappingItem {
+  id: number;
+  charge_code: string;
+  scholarship_type_name: string;
+}
 
 const COLORS = ['#0d47a1', '#00897b', '#fb8c00', '#5e35b1', '#e53935'];
 
 export default function Admin() {
+  const { refreshLookups } = useLookups();
+  const { toast, confirm } = useToast();
   const [activeTab, setActiveTab] = useState('users');
-  const [users, setUsers] = useState<any[]>([]);
-  const [logs, setLogs] = useState<any[]>([]);
-  const [settings, setSettings] = useState<any>(null);
+  const [users, setUsers] = useState<SystemUserItem[]>([]);
+  const [logs, setLogs] = useState<AuditLogItem[]>([]);
+  const [settings, setSettings] = useState<LookupSettings | null>(null);
   
   // New user state
   const [newUsername, setNewUsername] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  const [newRole, setNewRole] = useState('User');
+  const [newRole, setNewRole] = useState('Editor');
 
-  const [scholarshipMappings, setScholarshipMappings] = useState<any[]>([]);
-
-  useEffect(() => {
-    fetchUsers();
-    fetchLogs();
-    fetchSettings();
-    fetchMappings();
-  }, []);
-
-  const fetchUsers = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      const res = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/admin/users`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      setUsers(res.data);
-    } catch (e) {
-      console.error(e);
-    }
-  };
-
-  const fetchLogs = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      const res = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/admin/audit-logs`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      setLogs(res.data.items || res.data || []);
-    } catch (e) {
-      console.error(e);
-    }
-  };
-
-  const [scholarshipTypes, setScholarshipTypes] = useState<any[]>([]);
+  const [scholarshipMappings, setScholarshipMappings] = useState<ScholarshipMappingItem[]>([]);
+  const [scholarshipTypes, setScholarshipTypes] = useState<ScholarshipTypeItem[]>([]);
   
   // New lookup inputs
   const [newCollege, setNewCollege] = useState('');
@@ -61,84 +64,120 @@ export default function Admin() {
   const [newMappingCode, setNewMappingCode] = useState('');
   const [newMappingType, setNewMappingType] = useState('');
 
-  const fetchMappings = async () => {
+  const fetchUsers = useCallback(async () => {
     try {
-      const token = localStorage.getItem('token');
-      const res = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/lookups/scholarship_mappings`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const res = await api.get<SystemUserItem[]>('/api/admin/users');
+      setUsers(res.data);
+    } catch (e) {
+      console.error(e);
+    }
+  }, []);
+
+  const fetchLogs = useCallback(async () => {
+    try {
+      const res = await api.get<{ items?: AuditLogItem[] } | AuditLogItem[]>('/api/admin/audit-logs');
+      const items = Array.isArray(res.data) ? res.data : (res.data.items || []);
+      setLogs(items);
+    } catch (e) {
+      console.error(e);
+    }
+  }, []);
+
+  const fetchMappings = useCallback(async () => {
+    try {
+      const res = await api.get<ScholarshipMappingItem[]>('/api/lookups/scholarship_mappings');
       setScholarshipMappings(res.data);
     } catch (e) {
       console.error("Failed to fetch mappings", e);
     }
-  };
+  }, []);
 
-  const fetchSettings = async () => {
+  const fetchSettings = useCallback(async () => {
     try {
-      const token = localStorage.getItem('token');
       const [lookupsRes, schRes] = await Promise.all([
-        axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/lookups/manage`, { headers: { Authorization: `Bearer ${token}` } }),
-        axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/lookups/scholarship_types`, { headers: { Authorization: `Bearer ${token}` } })
+        api.get<LookupSettings>('/api/lookups/manage'),
+        api.get<ScholarshipTypeItem[]>('/api/lookups/scholarship_types')
       ]);
       setSettings(lookupsRes.data);
       setScholarshipTypes(schRes.data);
     } catch (e) {
       console.error(e);
     }
-  };
+  }, []);
 
-  const saveList = async (key: string, values: string[]) => {
+  useEffect(() => {
+    let active = true;
+    const loadAll = async () => {
+      if (!active) return;
+      await Promise.all([fetchUsers(), fetchLogs(), fetchSettings(), fetchMappings()]);
+    };
+    void loadAll();
+    return () => { active = false; };
+  }, [fetchUsers, fetchLogs, fetchSettings, fetchMappings]);
+
+  const saveList = async (key: LookupKey, values: string[]) => {
     try {
-      const token = localStorage.getItem('token');
-      await axios.put(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/lookups/manage/${key}`, { values }, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      setSettings((prev: any) => ({ ...prev, [key]: values }));
-    } catch (err) {
-      alert(`Failed to save ${key}.`);
+      await api.put(`/api/lookups/manage/${key}`, { values });
+      setSettings((prev) => (prev ? { ...prev, [key]: values } : prev));
+      void refreshLookups();
+      toast.success('System setting updated.');
+    } catch (err: unknown) {
+      toast.error(getApiErrorMessage(err, `Failed to save ${key}.`));
     }
   };
 
-  const handleAddLookup = (key: string, newValue: string, setter: React.Dispatch<React.SetStateAction<string>>) => {
+  const handleAddLookup = (key: LookupKey, newValue: string, setter: React.Dispatch<React.SetStateAction<string>>) => {
     if (!newValue.trim() || !settings) return;
-    if (settings[key].includes(newValue.trim())) return alert("Item already exists!");
+    if (settings[key].includes(newValue.trim())) {
+      toast.warning("Item already exists!");
+      return;
+    }
     const newList = [...settings[key], newValue.trim()];
-    saveList(key, newList);
+    void saveList(key, newList);
     setter('');
   };
 
-  const handleDeleteLookup = (key: string, itemToRemove: string) => {
+  const handleDeleteLookup = async (key: LookupKey, itemToRemove: string) => {
     if (!settings) return;
-    if (!window.confirm(`Are you sure you want to remove '${itemToRemove}'?`)) return;
+    const ok = await confirm({
+      title: 'Remove Lookup Item?',
+      message: `Are you sure you want to remove '${itemToRemove}'?`,
+      confirmLabel: 'Remove',
+      variant: 'danger',
+    });
+    if (!ok) return;
     const newList = settings[key].filter((i: string) => i !== itemToRemove);
-    saveList(key, newList);
+    void saveList(key, newList);
   };
 
   const handleAddScholarship = async () => {
     if (!newScholarship.trim()) return;
     try {
-      const token = localStorage.getItem('token');
-      const res = await axios.post(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/lookups/scholarship_types`, 
-        { name: newScholarship.trim() },
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
+      const res = await api.post('/api/lookups/scholarship_types', { name: newScholarship.trim() });
       setScholarshipTypes(prev => [...prev, { id: res.data.id, name: res.data.name }]);
       setNewScholarship('');
-    } catch (err: any) {
-      alert(err.response?.data?.detail || "Failed to add scholarship");
+      void refreshLookups();
+      toast.success('Scholarship type added.');
+    } catch (err: unknown) {
+      toast.error(getApiErrorMessage(err, "Failed to add scholarship"));
     }
   };
 
   const handleDeleteScholarship = async (id: number, name: string) => {
-    if (!window.confirm(`Are you sure you want to delete '${name}'?`)) return;
+    const ok = await confirm({
+      title: 'Delete Scholarship Type?',
+      message: `Are you sure you want to delete '${name}'?`,
+      confirmLabel: 'Delete',
+      variant: 'danger',
+    });
+    if (!ok) return;
     try {
-      const token = localStorage.getItem('token');
-      await axios.delete(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/lookups/scholarship_types/${id}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      await api.delete(`/api/lookups/scholarship_types/${id}`);
       setScholarshipTypes(prev => prev.filter(s => s.id !== id));
-    } catch (err) {
-      alert("Failed to delete scholarship type");
+      void refreshLookups();
+      toast.success('Scholarship type deleted.');
+    } catch {
+      toast.error("Failed to delete scholarship type");
     }
   };
 
@@ -146,7 +185,7 @@ export default function Admin() {
     table: { style: { backgroundColor: 'transparent' } },
     header: { style: { backgroundColor: 'transparent', color: 'var(--text-primary)' } },
     headRow: { style: { backgroundColor: 'var(--surface-hover)', color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-color)' } },
-    headCells: { style: { fontSize: '0.85rem', fontWeight: 600, textTransform: 'uppercase' as any } },
+    headCells: { style: { fontSize: '0.85rem', fontWeight: 600, textTransform: 'uppercase' as const } },
     rows: {
       style: {
         backgroundColor: 'transparent',
@@ -161,7 +200,7 @@ export default function Admin() {
     }
   };
 
-  const createColumns = (key: string) => [
+  const createColumns = (key: LookupKey) => [
     { name: 'Value', selector: (row: { value: string }) => row.value, sortable: true, grow: 2 },
     {
       name: 'Actions',
@@ -176,11 +215,11 @@ export default function Admin() {
   ];
 
   const schColumns = [
-    { name: 'ID', selector: (row: any) => row.id, sortable: true, width: '80px' },
-    { name: 'Scholarship Name', selector: (row: any) => row.name, sortable: true, grow: 2 },
+    { name: 'ID', selector: (row: ScholarshipTypeItem) => row.id, sortable: true, width: '80px' },
+    { name: 'Scholarship Name', selector: (row: ScholarshipTypeItem) => row.name, sortable: true, grow: 2 },
     {
       name: 'Actions',
-      cell: (row: any) => (
+      cell: (row: ScholarshipTypeItem) => (
         <button className="btn-icon text-danger" onClick={() => handleDeleteScholarship(row.id, row.name)} title="Remove">
           <Trash2 size={16} />
         </button>
@@ -192,50 +231,44 @@ export default function Admin() {
 
   const handleUpdateUser = async (userId: number, role: string, isActive: boolean, password?: string) => {
     try {
-      const token = localStorage.getItem('token');
-      await axios.put(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/admin/users/${userId}`, {
+      await api.put(`/api/admin/users/${userId}`, {
         role,
         is_active: isActive,
         password: password || undefined
-      }, {
-        headers: { Authorization: `Bearer ${token}` }
       });
-      alert('User updated successfully');
-      fetchUsers();
-    } catch (e: any) {
-      alert(e.response?.data?.detail || 'Failed to update user');
+      toast.success('User updated successfully');
+      void fetchUsers();
+    } catch (e: unknown) {
+      toast.error(getApiErrorMessage(e, 'Failed to update user'));
     }
   };
 
   const handleCreateUser = async () => {
-    if (!newUsername || !newPassword) return alert("Username and Password required");
+    if (!newUsername || !newPassword) {
+      toast.warning("Username and Password required");
+      return;
+    }
     try {
-      const token = localStorage.getItem('token');
-      await axios.post(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/admin/users`, {
+      await api.post('/api/admin/users', {
         username: newUsername,
         password: newPassword,
         role: newRole
-      }, {
-        headers: { Authorization: `Bearer ${token}` }
       });
       setNewUsername('');
       setNewPassword('');
-      alert('User created successfully');
-      fetchUsers();
-    } catch (e: any) {
-      alert(e.response?.data?.detail || 'Failed to create user');
+      toast.success('User created successfully');
+      void fetchUsers();
+    } catch (e: unknown) {
+      toast.error(getApiErrorMessage(e, 'Failed to create user'));
     }
   };
 
   const runFix = async (endpoint: string) => {
     try {
-      const token = localStorage.getItem('token');
-      const res = await axios.post(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/admin/fixes/${endpoint}`, {}, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      alert(res.data.message);
-    } catch (e: any) {
-      alert(e.response?.data?.detail || 'Fix failed');
+      const res = await api.post(`/api/admin/fixes/${endpoint}`, {});
+      toast.success(res.data.message);
+    } catch (e: unknown) {
+      toast.error(getApiErrorMessage(e, 'Fix failed'));
     }
   };
 
@@ -247,16 +280,12 @@ export default function Admin() {
     formData.append('file', file);
     
     try {
-      const token = localStorage.getItem('token');
-      const res = await axios.post(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/admin/fixes/bulk-dimensions`, formData, {
-        headers: { 
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'multipart/form-data'
-        }
+      const res = await api.post('/api/admin/fixes/bulk-dimensions', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
       });
-      alert(res.data.message);
-    } catch (e: any) {
-      alert(e.response?.data?.detail || "Failed to upload file");
+      toast.success(res.data.message);
+    } catch (e: unknown) {
+      toast.error(getApiErrorMessage(e, "Failed to upload file"));
     } finally {
       e.target.value = '';
     }
@@ -270,17 +299,13 @@ export default function Admin() {
     formData.append('file', file);
     
     try {
-      const token = localStorage.getItem('token');
-      const res = await axios.post(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/lookups/scholarship_mappings/upload`, formData, {
-        headers: { 
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'multipart/form-data'
-        }
+      const res = await api.post('/api/lookups/scholarship_mappings/upload', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
       });
-      alert(res.data.message);
-      fetchMappings();
-    } catch (e: any) {
-      alert(e.response?.data?.detail || "Failed to upload file");
+      toast.success(res.data.message);
+      void fetchMappings();
+    } catch (e: unknown) {
+      toast.error(getApiErrorMessage(e, "Failed to upload file"));
     } finally {
       e.target.value = '';
     }
@@ -289,37 +314,39 @@ export default function Admin() {
   const handleAddMapping = async () => {
     if (!newMappingCode.trim() || !newMappingType) return;
     try {
-      const token = localStorage.getItem('token');
-      await axios.post(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/lookups/scholarship_mappings`, 
-        { charge_code: newMappingCode.trim(), scholarship_type_id: parseInt(newMappingType) },
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
+      await api.post('/api/lookups/scholarship_mappings', {
+        charge_code: newMappingCode.trim(),
+        scholarship_type_id: parseInt(newMappingType)
+      });
       setNewMappingCode('');
       setNewMappingType('');
-      fetchMappings();
-    } catch (e: any) {
-      alert(e.response?.data?.detail || "Failed to add mapping");
+      toast.success('Mapping added');
+      void fetchMappings();
+    } catch (e: unknown) {
+      toast.error(getApiErrorMessage(e, "Failed to add mapping"));
     }
   };
 
   const handleDeleteMapping = async (id: number) => {
-    if (!window.confirm("Are you sure you want to delete this mapping?")) return;
+    const ok = await confirm({
+      title: 'Delete Mapping?',
+      message: 'Are you sure you want to delete this scholarship charge-code mapping?',
+      confirmLabel: 'Delete',
+      variant: 'danger',
+    });
+    if (!ok) return;
     try {
-      const token = localStorage.getItem('token');
-      await axios.delete(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/lookups/scholarship_mappings/${id}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      fetchMappings();
-    } catch (e) {
-      alert("Failed to delete mapping");
+      await api.delete(`/api/lookups/scholarship_mappings/${id}`);
+      toast.success('Mapping deleted');
+      void fetchMappings();
+    } catch {
+      toast.error("Failed to delete mapping");
     }
   };
 
   const handleDownloadTemplate = async () => {
     try {
-      const token = localStorage.getItem('token');
-      const response = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/admin/fixes/template`, {
-        headers: { Authorization: `Bearer ${token}` },
+      const response = await api.get('/api/admin/fixes/template', {
         responseType: 'blob'
       });
       const url = window.URL.createObjectURL(new Blob([response.data]));
@@ -329,28 +356,26 @@ export default function Admin() {
       document.body.appendChild(link);
       link.click();
       link.remove();
-    } catch (e) {
-      alert("Failed to download template");
+    } catch {
+      toast.error("Failed to download template");
     }
   };
 
-  // The rest of the original functions follow here...
-
   // Prepare chart data
-  const actionCounts = logs.reduce((acc: any, log: any) => {
+  const actionCounts = logs.reduce<Record<string, number>>((acc, log) => {
     acc[log.action] = (acc[log.action] || 0) + 1;
     return acc;
   }, {});
   const actionChartData = Object.keys(actionCounts).map(k => ({ name: k, value: actionCounts[k] }));
 
-  const userCounts = logs.reduce((acc: any, log: any) => {
+  const userCounts = logs.reduce<Record<string, number>>((acc, log) => {
     acc[log.user] = (acc[log.user] || 0) + 1;
     return acc;
   }, {});
   const userChartData = Object.keys(userCounts).map(k => ({ name: k, count: userCounts[k] })).sort((a,b) => b.count - a.count).slice(0,10);
 
   return (
-    <div className="admin-page" style={{ padding: '24px' }}>
+    <div className="page-container admin-page">
       <div className="page-header">
         <h1><Shield size={28} style={{ marginRight: '10px' }} /> System Administration</h1>
         <p>Manage users, database health, system configs, and view audit logs.</p>
@@ -567,7 +592,7 @@ export default function Admin() {
                 style={{ flex: 1, maxWidth: '400px', padding: '10px', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.2)', background: 'var(--bg-color)', color: 'var(--text-color)' }}
               >
                 <option value="">-- Select Scholarship Category --</option>
-                {scholarshipTypes.map((st: any) => (
+                {scholarshipTypes.map((st) => (
                   <option key={st.id} value={st.id}>{st.name}</option>
                 ))}
               </select>
@@ -579,11 +604,11 @@ export default function Admin() {
             <div style={{ border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px' }}>
               <DataTable
                 columns={[
-                  { name: 'Charge Code', selector: (row: any) => row.charge_code, sortable: true },
-                  { name: 'Scholarship Category', selector: (row: any) => row.scholarship_type_name, sortable: true },
+                  { name: 'Charge Code', selector: (row: ScholarshipMappingItem) => row.charge_code, sortable: true },
+                  { name: 'Scholarship Category', selector: (row: ScholarshipMappingItem) => row.scholarship_type_name, sortable: true },
                   { 
                     name: 'Actions', 
-                    cell: (row: any) => (
+                    cell: (row: ScholarshipMappingItem) => (
                       <button 
                         onClick={() => handleDeleteMapping(row.id)}
                         style={{ background: 'none', border: 'none', color: '#dc2626', cursor: 'pointer' }}
@@ -701,7 +726,7 @@ export default function Admin() {
                     paddingAngle={5}
                     dataKey="value"
                   >
-                    {actionChartData.map((entry, index) => (
+                    {actionChartData.map((_, index) => (
                       <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
                     ))}
                   </Pie>
@@ -737,7 +762,7 @@ export default function Admin() {
                 </tr>
               </thead>
               <tbody>
-                {logs.map((l: any) => (
+                {logs.map((l) => (
                   <tr key={l.id}>
                     <td style={{ whiteSpace: 'nowrap' }}>{new Date(l.time).toLocaleString()}</td>
                     <td>{l.user}</td>

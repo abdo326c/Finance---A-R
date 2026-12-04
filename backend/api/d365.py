@@ -11,8 +11,14 @@ from api.auth import get_current_user
 
 router = APIRouter()
 
+ADJUSTMENT_TX_TYPES = [
+    'Credit Hours Adjustment', 'Credit Hours Adjustments',
+    'General Adjustment', 'General Adjustments',
+    'Adjustment', 'Bulk Adjustments',
+]
+
 @router.get("/export")
-async def generate_d365_export(
+def generate_d365_export(
     term: str,
     year: int,
     tx_type_filter: str,
@@ -52,7 +58,7 @@ async def generate_d365_export(
     elif tx_type_filter == "Other Fees Only":
         query = query.filter(Transaction.transaction_type.in_(['Other Fees', 'Bulk Other Fees']))
     elif tx_type_filter == "Adjustments Only":
-        query = query.filter(Transaction.transaction_type.in_(['Adjustment', 'Bulk Adjustments']))
+        query = query.filter(Transaction.transaction_type.in_(ADJUSTMENT_TX_TYPES))
     else: 
         query = query.filter(Transaction.transaction_type.in_(['Invoice', 'Bulk Invoices (Tuition)', 'Discount', 'Bulk Scholarships']))
         
@@ -65,7 +71,7 @@ async def generate_d365_export(
     for idx, (tx, student) in enumerate(results, start=1):
         is_discount = tx.transaction_type in ['Discount', 'Bulk Scholarships']
         is_other_fee = tx.transaction_type in ['Other Fees', 'Bulk Other Fees']
-        is_adjustment = tx.transaction_type in ['Adjustment', 'Bulk Adjustments']
+        is_adjustment = tx.transaction_type in ADJUSTMENT_TX_TYPES
         
         if is_discount:
             amount = -tx.credit

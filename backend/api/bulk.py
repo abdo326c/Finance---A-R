@@ -7,9 +7,9 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func
 
 from models import get_db, Student, StudentStatus, StudentScholarship, ScholarshipType, ScholarshipMapping, Transaction, FinancialStatusHistory, write_audit, next_ref_block, get_static_lookups
-from api.auth import get_current_user
+from api.auth import get_current_user, require_editor
 from config import VALID_TERMS, DEFAULT_YEAR, MAX_BULK_ROWS
-from helpers import build_auto_discount_transactions, get_semester_rank
+from helpers import build_auto_discount_transactions, get_semester_rank, get_retroactive_scholarship_tx
 
 router = APIRouter()
 
@@ -54,7 +54,7 @@ def _safe_float(val, default=0.0) -> float:
         return default
 
 @router.get("/template/{b_type}")
-async def get_template(b_type: str, current_user = Depends(get_current_user)):
+def get_template(b_type: str, current_user = Depends(get_current_user)):
     if b_type not in TEMPLATES:
         raise HTTPException(status_code=400, detail="Invalid template type.")
         
@@ -72,7 +72,7 @@ async def get_template(b_type: str, current_user = Depends(get_current_user)):
 def process_bulk_upload(
     b_type: str = Form(...),
     file: UploadFile = File(...),
-    current_user = Depends(get_current_user),
+    current_user = Depends(require_editor),
     db: Session = Depends(get_db)
 ):
     if b_type not in BULK_TYPES:
@@ -108,9 +108,9 @@ def process_bulk_upload(
             break
             
     if student_ids_in_file:
-        # Chunk the IN clause to prevent Postgres parser performance issues if the file has 25,000 rows
+        # Chunk the IN clause (500 per batch for SQLite/Turso bind-limit safety)
         all_students = {}
-        chunk_size = 5000
+        chunk_size = 500
         for i in range(0, len(student_ids_in_file), chunk_size):
             chunk = student_ids_in_file[i:i+chunk_size]
             chunk_students = {s.id: s.price_per_hr for s in db.query(Student).filter(Student.id.in_(chunk)).all()}
@@ -229,29 +229,156 @@ def process_bulk_upload(
             write_audit(db, current_user.username, "BULK_FIN_STATUS_UPDATE", "batch", f"{success} financial statuses updated")
             db.commit()
 
+    elif b_type == "Bulk Siblings":
+        full_students = {}
+        for i in range(0, len(student_ids_in_file), 500):
+            chunk = student_ids_in_file[i:i + 500]
+            for s in db.query(Student).filter(Student.id.in_(chunk)).all():
+                full_students[s.id] = s
+
+        sib_col = "Sibling_ID" if "Sibling_ID" in df_raw.columns else ("Sibling ID" if "Sibling ID" in df_raw.columns else None)
+        raw_sib_ids = set()
+        if sib_col:
+            for val in df_raw[sib_col].dropna().tolist():
+                try:
+                    sv = int(float(str(val).strip()))
+                    if sv > 0:
+                        raw_sib_ids.add(sv)
+                except (ValueError, TypeError):
+                    pass
+        valid_sib_ids = set()
+        sib_id_list = list(raw_sib_ids)
+        for i in range(0, len(sib_id_list), 500):
+            chunk = sib_id_list[i:i + 500]
+            for (sid_found,) in db.query(Student.id).filter(Student.id.in_(chunk)).all():
+                valid_sib_ids.add(sid_found)
+
+        for i, row in df_raw.iterrows():
+            rid = int(row.get("ID", 0)) if pd.notnull(row.get("ID")) else 0
+            orig = row.to_dict()
+            if rid <= 0 or rid not in full_students:
+                orig["Error Reason"] = "Invalid or unregistered ID"
+                failed.append(orig)
+                continue
+
+            raw_sib = row.get(sib_col) if sib_col else None
+            if pd.isna(raw_sib) or str(raw_sib).strip() in ("", "0", "0.0", "None"):
+                new_sib = None
+            else:
+                try:
+                    new_sib = int(float(str(raw_sib).strip()))
+                except (ValueError, TypeError):
+                    orig["Error Reason"] = f"Invalid Sibling_ID: {raw_sib}"
+                    failed.append(orig)
+                    continue
+                if new_sib == rid:
+                    orig["Error Reason"] = "Student cannot be their own sibling"
+                    failed.append(orig)
+                    continue
+                if new_sib not in valid_sib_ids:
+                    orig["Error Reason"] = f"Sibling ID {new_sib} not found in database"
+                    failed.append(orig)
+                    continue
+
+            full_students[rid].sibling_id = new_sib
+            success += 1
+
+        if success > 0:
+            write_audit(db, current_user.username, "BULK_SIBLINGS_UPDATE", batch_id, f"{success} sibling links updated")
+            db.commit()
+
+    elif b_type == "Bulk Sponsors":
+        full_students = {}
+        for i in range(0, len(student_ids_in_file), 500):
+            chunk = student_ids_in_file[i:i + 500]
+            for s in db.query(Student).filter(Student.id.in_(chunk)).all():
+                full_students[s.id] = s
+
+        for i, row in df_raw.iterrows():
+            rid = int(row.get("ID", 0)) if pd.notnull(row.get("ID")) else 0
+            orig = row.to_dict()
+            if rid <= 0 or rid not in full_students:
+                orig["Error Reason"] = "Invalid or unregistered ID"
+                failed.append(orig)
+                continue
+
+            raw_flag = row.get("Is_Sponsored", row.get("Is Sponsored", False))
+            is_sp = str(raw_flag).strip().lower() in ("true", "yes", "1", "y") if pd.notna(raw_flag) else False
+            raw_name = row.get("Sponsor_Name", row.get("Sponsor Name", None))
+            sp_name = str(raw_name).strip() if pd.notna(raw_name) and str(raw_name).strip() not in ("", "nan", "None") else None
+
+            full_students[rid].is_sponsored = is_sp
+            full_students[rid].sponsor_name = sp_name if is_sp else None
+            success += 1
+
+        if success > 0:
+            write_audit(db, current_user.username, "BULK_SPONSORS_UPDATE", batch_id, f"{success} sponsors updated")
+            db.commit()
+
     elif b_type == "Bulk Scholarships":
         types = db.query(ScholarshipType).all()
         sch_map = {str(t.name).lower().strip(): t.id for t in types}
         
-        from helpers import get_retroactive_scholarship_tx
         new_schs = []
         txns = []
         
         start = next_ref_block(db, total * 2 + 100)
         ctr = start
         
-        # Pre-fetch existing scholarships only for the students in the Excel file
+        # Pre-fetch existing scholarships, billed tuition, and SCH-% discounts in chunks of 500 (zero N+1 queries)
         all_schs = []
+        net_billed_map = {}
+        existing_disc_map = {}
         if student_ids_in_file:
-            chunk_size = 5000
-            for i in range(0, len(student_ids_in_file), chunk_size):
-                chunk = student_ids_in_file[i:i+chunk_size]
-                chunk_schs = db.query(StudentScholarship).filter(
-                    StudentScholarship.student_id.in_(chunk)
-                ).all()
-                all_schs.extend(chunk_schs)
+            for i in range(0, len(student_ids_in_file), 500):
+                chunk = student_ids_in_file[i:i+500]
+                all_schs.extend(
+                    db.query(StudentScholarship).filter(StudentScholarship.student_id.in_(chunk)).all()
+                )
+                tuition_rows = (
+                    db.query(
+                        Transaction.student_id, Transaction.term, Transaction.academic_year,
+                        func.sum(Transaction.debit - Transaction.credit)
+                    )
+                    .filter(
+                        Transaction.student_id.in_(chunk),
+                        Transaction.transaction_type.in_([
+                            "Invoice", "Bulk Invoices (Tuition)",
+                            "Credit Hours Adjustment", "Credit Hours Adjustments",
+                        ]),
+                    )
+                    .group_by(Transaction.student_id, Transaction.term, Transaction.academic_year)
+                    .all()
+                )
+                for sid_r, t_r, y_r, val_r in tuition_rows:
+                    net_billed_map[(sid_r, str(t_r), int(y_r))] = float(val_r or 0.0)
+
+                disc_rows = (
+                    db.query(
+                        Transaction.student_id, Transaction.term, Transaction.academic_year,
+                        Transaction.scholarship_type_id,
+                        func.sum(Transaction.credit - Transaction.debit)
+                    )
+                    .filter(
+                        Transaction.student_id.in_(chunk),
+                        Transaction.reference_no.like("SCH-%"),
+                        Transaction.scholarship_type_id.isnot(None),
+                    )
+                    .group_by(
+                        Transaction.student_id, Transaction.term,
+                        Transaction.academic_year, Transaction.scholarship_type_id
+                    )
+                    .all()
+                )
+                for sid_r, t_r, y_r, st_r, val_r in disc_rows:
+                    existing_disc_map[(sid_r, str(t_r), int(y_r), st_r)] = float(val_r or 0.0)
                 
-        existing_schs = {(s.student_id, s.scholarship_type_id, s.term, s.academic_year): s for s in all_schs}
+        existing_schs = {(s.student_id, s.scholarship_type_id, str(s.term), int(s.academic_year)): s for s in all_schs}
+        active_pcts_by_term = {}
+        for s in all_schs:
+            if s.is_active:
+                tkey = (s.student_id, str(s.term), int(s.academic_year))
+                active_pcts_by_term.setdefault(tkey, {})[s.scholarship_type_id] = float(s.percentage or 0.0)
 
         for i, row in df_raw.iterrows():
             sid = int(row.get("ID", 0)) if pd.notnull(row.get("ID")) else 0
@@ -270,47 +397,66 @@ def process_bulk_upload(
                 failed.append(orig)
                 continue
                 
-            term_v = str(row.get("Term", VALID_TERMS[1]))
+            term_v = str(row.get("Term", VALID_TERMS[1])).strip()
             year_v = int(row.get("Year", DEFAULT_YEAR)) if pd.notnull(row.get("Year")) else DEFAULT_YEAR
+            tkey = (sid, term_v, year_v)
             
             try:
+                term_pcts = active_pcts_by_term.setdefault(tkey, {})
+                other_pct = sum(p for st_id, p in term_pcts.items() if st_id != s_id)
+                capped_pct = min(max(pct, 0.0), max(0.0, 100.0 - other_pct))
+                is_sch_active = capped_pct > 0.0
+
                 existing = existing_schs.get((sid, s_id, term_v, year_v))
                 if existing:
-                    existing.percentage = pct
-                    existing.is_active = True
+                    existing.percentage = capped_pct if is_sch_active else pct
+                    existing.is_active = is_sch_active
+                    existing.internal_note = f"Imported from {batch_id}"
                 else:
                     new_sch = StudentScholarship(
                         student_id=sid,
                         scholarship_type_id=s_id,
-                        percentage=pct,
+                        percentage=capped_pct if is_sch_active else pct,
                         term=term_v,
                         academic_year=year_v,
-                        is_active=True,
+                        is_active=is_sch_active,
                         internal_note=f"Imported from {batch_id}"
                     )
                     new_schs.append(new_sch)
-                    
-                    tx = get_retroactive_scholarship_tx(
-                        db, sid, term_v, year_v,
-                        s_id, s_n, pct, ctr,
-                        batch_id=batch_id
+                    existing_schs[(sid, s_id, term_v, year_v)] = new_sch
+
+                if is_sch_active:
+                    term_pcts[s_id] = capped_pct
+                else:
+                    term_pcts.pop(s_id, None)
+
+                tx = get_retroactive_scholarship_tx(
+                    db, sid, term_v, year_v,
+                    s_id, s_n, capped_pct if is_sch_active else 0.0, ctr,
+                    batch_id=batch_id,
+                    pre_fetched_net_billed=net_billed_map.get(tkey, 0.0),
+                    pre_fetched_other_pct=other_pct,
+                    pre_fetched_existing_disc=existing_disc_map.get((sid, term_v, year_v, s_id), 0.0),
+                )
+                if tx:
+                    txns.append(tx)
+                    existing_disc_map[(sid, term_v, year_v, s_id)] = (
+                        existing_disc_map.get((sid, term_v, year_v, s_id), 0.0) + (tx.credit - tx.debit)
                     )
-                    if tx:
-                        txns.append(tx)
-                        ctr += 1
-                    else:
-                        txns.append(Transaction(
-                            student_id=sid,
-                            reference_no=f"SCH-ASSIGN-{ctr}",
-                            batch_id=batch_id,
-                            scholarship_type_id=s_id,
-                            transaction_type="Bulk Scholarships",
-                            description=f"Assigned {s_n} ({pct}%) - No Retroactive Invoice",
-                            term=term_v,
-                            academic_year=year_v,
-                            entry_date=datetime.date.today()
-                        ))
-                        ctr += 1
+                    ctr += 1
+                elif not existing:
+                    txns.append(Transaction(
+                        student_id=sid,
+                        reference_no=f"SCH-ASSIGN-{ctr:06d}",
+                        batch_id=batch_id,
+                        scholarship_type_id=s_id,
+                        transaction_type="Bulk Scholarships",
+                        description=f"Assigned {s_n} ({capped_pct:.1f}%) - No Retroactive Invoice",
+                        term=term_v,
+                        academic_year=year_v,
+                        entry_date=datetime.date.today()
+                    ))
+                    ctr += 1
                 success += 1
             except Exception as e:
                 orig["Error Reason"] = str(e)
@@ -321,7 +467,8 @@ def process_bulk_upload(
                 if new_schs:
                     db.add_all(new_schs)
                 if txns:
-                    db.bulk_save_objects(txns)
+                    for idx_c in range(0, len(txns), 500):
+                        db.bulk_save_objects(txns[idx_c:idx_c + 500])
                 write_audit(db, current_user.username, "BULK_SCHOLARSHIP_ASSIGN", batch_id, f"{success} scholarships assigned")
                 db.commit()
                 get_static_lookups.cache_clear()
@@ -330,7 +477,6 @@ def process_bulk_upload(
                 raise HTTPException(status_code=500, detail=f"Database error during bulk save: {str(e)}")
 
     else:
-        from sqlalchemy import func
         max_schs = db.query(func.count(StudentScholarship.id)).filter(
             StudentScholarship.is_active == True
         ).group_by(StudentScholarship.student_id).order_by(
@@ -341,10 +487,10 @@ def process_bulk_upload(
         ctr = start
         txns = []
         
-        # Pre-fetch latest financial holds to prevent N+1 queries during bulk invoices
+        # Pre-fetch latest financial holds in chunks of 500
         latest_holds = {}
         if b_type == "Bulk Invoices (Tuition)" and student_ids_in_file:
-            chunk_size = 5000
+            chunk_size = 500
             for i in range(0, len(student_ids_in_file), chunk_size):
                 chunk = student_ids_in_file[i:i+chunk_size]
                 subq = db.query(
@@ -362,10 +508,10 @@ def process_bulk_upload(
                 for h in holds:
                     latest_holds[h.student_id] = h
             
-        # Pre-fetch all active scholarships for students in this file to prevent N+1 queries
+        # Pre-fetch all active scholarships for students in this file in chunks of 500
         pre_fetched_schs = {}
         if b_type in ("Bulk Invoices (Tuition)", "Credit Hours Adjustments") and student_ids_in_file:
-            chunk_size = 5000
+            chunk_size = 500
             for i in range(0, len(student_ids_in_file), chunk_size):
                 chunk = student_ids_in_file[i:i+chunk_size]
                 rows = db.query(StudentScholarship, ScholarshipType).join(ScholarshipType).filter(
@@ -419,7 +565,7 @@ def process_bulk_upload(
                 dr = h_change * rt
                 dsc = f"Tuition Invoice ({h_change} CH)"
             elif b_type == "Bulk Other Fees":
-                pfx = "INV"
+                pfx = "FEE"
                 dr = _safe_float(row.get("Fee Amount"))
                 dsc = raw_desc or "Other Fee"
             elif b_type == "Credit Hours Adjustments":
@@ -475,7 +621,8 @@ def process_bulk_upload(
                 
         if txns:
             try:
-                db.bulk_save_objects(txns)
+                for idx_c in range(0, len(txns), 500):
+                    db.bulk_save_objects(txns[idx_c:idx_c + 500])
                 write_audit(db, current_user.username, "BULK_TX", batch_id, f"{b_type} | {success} rows | batch={batch_id}")
                 db.commit()
                 get_static_lookups.cache_clear()
@@ -511,10 +658,10 @@ def process_bulk_upload(
 import json
 
 @router.post("/power-campus/preview")
-async def preview_power_campus(
+def preview_power_campus(
     file: UploadFile = File(...),
     filters: str = Form(...),
-    current_user = Depends(get_current_user),
+    current_user = Depends(require_editor),
     db: Session = Depends(get_db)
 ):
     try:
@@ -719,7 +866,7 @@ async def preview_power_campus(
             else:
                 valid_row["computed_desc"] = desc
                 valid_row["hours_change"] = 0.0
-                valid_row["transaction_type"] = "Invoice" if c_type == "C" else "Adjustment"
+                valid_row["transaction_type"] = "Invoice" if c_type == "C" else "General Adjustment"
 
             valid_rows.append(valid_row)
         except Exception as e:
@@ -757,9 +904,9 @@ class PCCommitRequest(BaseModel):
     rows: List[PCCommitRow]
 
 @router.post("/power-campus/commit")
-async def commit_power_campus(
+def commit_power_campus(
     req: PCCommitRequest,
-    current_user = Depends(get_current_user),
+    current_user = Depends(require_editor),
     db: Session = Depends(get_db)
 ):
     if not req.rows:
@@ -773,10 +920,14 @@ async def commit_power_campus(
     txns = []
     scholarships_to_add = []
     
-    # Pre-fetch existing scholarships to prevent N+1 queries
-    all_schs = db.query(StudentScholarship).filter(
-        StudentScholarship.student_id.in_([r.student_id for r in req.rows])
-    ).all()
+    # Pre-fetch existing scholarships in chunks of 500 to prevent N+1 & bind-limit issues
+    pc_student_ids = list({r.student_id for r in req.rows})
+    all_schs = []
+    for i in range(0, len(pc_student_ids), 500):
+        chunk = pc_student_ids[i:i + 500]
+        all_schs.extend(
+            db.query(StudentScholarship).filter(StudentScholarship.student_id.in_(chunk)).all()
+        )
     existing_schs = {(s.student_id, s.scholarship_type_id, s.term, s.academic_year): s for s in all_schs}
     
     for i, row in enumerate(req.rows):
@@ -830,12 +981,15 @@ async def commit_power_campus(
                 )
 
     try:
-        db.bulk_save_objects(txns)
+        for idx_c in range(0, len(txns), 500):
+            db.bulk_save_objects(txns[idx_c:idx_c + 500])
         if scholarships_to_add:
-            db.bulk_save_objects(scholarships_to_add)
+            for idx_c in range(0, len(scholarships_to_add), 500):
+                db.bulk_save_objects(scholarships_to_add[idx_c:idx_c + 500])
             
         write_audit(db, current_user.username, "BULK_PC_SYNC", batch_id, f"Synced {len(txns)} transactions")
         db.commit()
+        get_static_lookups.cache_clear()
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Commit failed: {str(e)}")

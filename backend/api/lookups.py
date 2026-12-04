@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from sqlalchemy.orm import Session
 from models import get_static_lookups, get_db, SystemConfig, ScholarshipType, ScholarshipMapping
-from api.auth import get_current_user
+from api.auth import get_current_user, require_admin
 from typing import List
 import json
 import logging
@@ -168,11 +168,11 @@ def add_scholarship_mapping(data: ScholarshipMappingCreate, current_user = Depen
     return {"message": "Mapping added"}
 
 @router.post("/scholarship_mappings/upload")
-async def upload_scholarship_mappings(file: UploadFile = File(...), current_user = Depends(get_current_user), db: Session = Depends(get_db)):
+def upload_scholarship_mappings(file: UploadFile = File(...), current_user = Depends(require_admin), db: Session = Depends(get_db)):
     if not file.filename.endswith(('.xlsx', '.xls')):
         raise HTTPException(status_code=400, detail="Only Excel files (.xlsx, .xls) are supported.")
         
-    contents = await file.read()
+    contents = file.file.read()
     try:
         df = pd.read_excel(io.BytesIO(contents))
     except Exception as e:

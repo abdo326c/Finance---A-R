@@ -1,67 +1,84 @@
-import React, { useState, useEffect } from 'react';
-import axios from 'axios';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Trash2, Download, Archive, AlertTriangle } from 'lucide-react';
+import { api } from '../utils/api';
+import { useToast } from '../context/useToast';
+import { isAdmin as checkIsAdmin } from '../utils/auth';
+import { getApiErrorMessage } from '../utils/apiError';
+
+interface ActiveBatch {
+  batch_id: string;
+  type: string;
+  records: number;
+  total_debit: number;
+  total_credit: number;
+  uploaded_at: string;
+}
+
+interface DeletedBatch {
+  id: number;
+  batch_id: string;
+  type: string;
+  records: number;
+  total_debit: number;
+  total_credit: number;
+  deleted_by: string;
+  deleted_at: string;
+}
 
 export default function BatchManagement() {
+  const { toast, confirm } = useToast();
   const [activeTab, setActiveTab] = useState<'active' | 'deleted'>('active');
-  const [activeBatches, setActiveBatches] = useState<any[]>([]);
-  const [deletedBatches, setDeletedBatches] = useState<any[]>([]);
+  const [activeBatches, setActiveBatches] = useState<ActiveBatch[]>([]);
+  const [deletedBatches, setDeletedBatches] = useState<DeletedBatch[]>([]);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   
   const [batchToDelete, setBatchToDelete] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [isAdmin] = useState(() => {
-    try {
-      const token = localStorage.getItem('token');
-      if (!token) return false;
-      const payload = JSON.parse(atob(token.split('.')[1]));
-      return payload.role === 'Admin';
-    } catch {
-      return false;
-    }
-  });
+  const [isAdmin] = useState(() => checkIsAdmin());
 
-  const fetchActive = async () => {
+  const fetchActive = useCallback(async () => {
     setLoading(true);
+    setErrorMsg('');
     try {
-      const token = localStorage.getItem('token');
-      const res = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/batches/active`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const res = await api.get<ActiveBatch[]>('/api/batches/active');
       setActiveBatches(res.data);
-    } catch (err: any) {
-      setErrorMsg('Failed to load active batches.');
+    } catch (err: unknown) {
+      setErrorMsg(getApiErrorMessage(err, 'Failed to load active batches.'));
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
-  const fetchDeleted = async () => {
+  const fetchDeleted = useCallback(async () => {
     setLoading(true);
+    setErrorMsg('');
     try {
-      const token = localStorage.getItem('token');
-      const res = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/batches/deleted`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const res = await api.get<DeletedBatch[]>('/api/batches/deleted');
       setDeletedBatches(res.data);
-    } catch (err: any) {
-      setErrorMsg('Failed to load deleted batches.');
+    } catch (err: unknown) {
+      setErrorMsg(getApiErrorMessage(err, 'Failed to load deleted batches.'));
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    if (activeTab === 'active') fetchActive();
-    else fetchDeleted();
-  }, [activeTab]);
+    let active = true;
+    const load = async () => {
+      if (activeTab === 'active') {
+        if (active) await fetchActive();
+      } else {
+        if (active) await fetchDeleted();
+      }
+    };
+    void load();
+    return () => { active = false; };
+  }, [activeTab, fetchActive, fetchDeleted]);
 
   const handleDownload = async (batchId: string) => {
     try {
-      const token = localStorage.getItem('token');
-      const response = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/batches/export/${batchId}`, {
-        headers: { Authorization: `Bearer ${token}` },
+      const response = await api.get(`/api/batches/export/${batchId}`, {
         responseType: 'blob'
       });
       const url = window.URL.createObjectURL(new Blob([response.data]));
@@ -71,8 +88,8 @@ export default function BatchManagement() {
       document.body.appendChild(link);
       link.click();
       link.remove();
-    } catch (err) {
-      alert('Failed to download batch details.');
+    } catch (err: unknown) {
+      toast.error(getApiErrorMessage(err, 'Failed to download batch details.'));
     }
   };
 
@@ -80,24 +97,28 @@ export default function BatchManagement() {
     e.preventDefault();
     if (!batchToDelete || !confirmDelete) return;
     
-    if (!window.confirm(`Are you absolutely sure you want to rollback and delete batch ${batchToDelete}?`)) return;
+    const ok = await confirm({
+      title: 'Rollback Batch?',
+      message: `Are you absolutely sure you want to rollback and delete batch ${batchToDelete}? This removes all transactions in the batch.`,
+      confirmLabel: 'Delete Batch',
+      variant: 'danger',
+    });
+    if (!ok) return;
 
     try {
-      const token = localStorage.getItem('token');
-      await axios.delete(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/batches/${batchToDelete}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const targetId = batchToDelete;
+      await api.delete(`/api/batches/${targetId}`);
       setBatchToDelete('');
       setConfirmDelete(false);
-      fetchActive();
-      alert(`Batch ${batchToDelete} successfully deleted.`);
-    } catch (err: any) {
-      alert(err.response?.data?.detail || 'Failed to delete batch.');
+      void fetchActive();
+      toast.success(`Batch ${targetId} successfully deleted.`);
+    } catch (err: unknown) {
+      toast.error(getApiErrorMessage(err, 'Failed to delete batch.'));
     }
   };
 
   return (
-    <div className="operations-page animate-fade-in" style={{ padding: '24px' }}>
+    <div className="page-container animate-fade-in">
       <div className="page-header">
         <h1><Archive size={28} style={{ marginRight: '10px' }} /> Batch Management</h1>
         <p>Audit and manage bulk transaction blocks generated by the system.</p>
@@ -119,6 +140,11 @@ export default function BatchManagement() {
       </div>
 
       <div className="glass-panel" style={{ padding: '24px' }}>
+        {errorMsg && (
+          <div style={{ background: 'rgba(239, 68, 68, 0.1)', color: 'var(--danger-color)', border: '1px solid var(--danger-color)', padding: '12px 16px', borderRadius: '8px', marginBottom: '16px' }}>
+            {errorMsg}
+          </div>
+        )}
         {activeTab === 'active' && (
           <>
             <h3 style={{ marginTop: 0, marginBottom: '20px', color: 'var(--text-primary)' }}>Active Ledger Batches</h3>
@@ -172,7 +198,7 @@ export default function BatchManagement() {
                   </thead>
                   <tbody>
                     {activeBatches.map(b => (
-                      <tr key={b.batch_id}>
+                      <tr key={`${b.batch_id}-${b.type}`}>
                         <td><strong>{b.batch_id}</strong></td>
                         <td>{b.type}</td>
                         <td>{b.records}</td>
@@ -184,9 +210,22 @@ export default function BatchManagement() {
                         </td>
                         <td>{new Date(b.uploaded_at).toLocaleString()}</td>
                         <td>
-                          <button onClick={() => handleDownload(b.batch_id)} className="btn-secondary" style={{ padding: '4px 8px', fontSize: '12px' }}>
-                            <Download size={14} /> Export
-                          </button>
+                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                            <button onClick={() => handleDownload(b.batch_id)} className="btn-secondary" style={{ padding: '4px 8px', fontSize: '12px' }}>
+                              <Download size={14} /> Export
+                            </button>
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => setBatchToDelete(b.batch_id)}
+                                className="btn-danger"
+                                style={{ padding: '4px 8px', fontSize: '12px' }}
+                                title="Select batch for rollback"
+                              >
+                                <Trash2 size={14} /> Select
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))}

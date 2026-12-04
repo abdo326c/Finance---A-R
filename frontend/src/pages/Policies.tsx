@@ -1,7 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import axios from 'axios';
-import { FileText, Download, Trash2, Eye, Upload, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { FileText, Download, Trash2, Eye, Upload } from 'lucide-react';
 import './Policies.css';
+import { api } from '../utils/api';
+import { useToast } from '../context/useToast';
+import { isAdmin as checkIsAdmin } from '../utils/auth';
+import { getApiErrorMessage } from '../utils/apiError';
 
 interface PolicyDoc {
   id: number;
@@ -13,11 +16,13 @@ interface PolicyDoc {
 }
 
 export default function Policies() {
+  const { toast, confirm } = useToast();
   const [docs, setDocs] = useState<PolicyDoc[]>([]);
   const [years, setYears] = useState<string[]>([]);
   const [selectedYear, setSelectedYear] = useState<string>('');
   const [loading, setLoading] = useState(true);
-  const [isAdmin, setIsAdmin] = useState(false);
+  const [reloadCount, setReloadCount] = useState(0);
+  const [isAdmin] = useState(() => checkIsAdmin());
   
   const [viewingDoc, setViewingDoc] = useState<PolicyDoc | null>(null);
 
@@ -26,57 +31,46 @@ export default function Policies() {
   const [uploadYear, setUploadYear] = useState('');
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [flash, setFlash] = useState<{msg: string, type: 'success'|'error'} | null>(null);
 
   useEffect(() => {
-    // Decode JWT to check role (naive check for UI purposes, backend still enforces security)
-    try {
-      const token = localStorage.getItem('token');
-      if (token) {
-        const payload = JSON.parse(atob(token.split('.')[1]));
-        if (payload.role === 'Admin') setIsAdmin(true);
+    let active = true;
+    const fetchYears = async () => {
+      try {
+        const res = await api.get<string[]>('/api/policies/years');
+        if (!active) return;
+        const fetchedYears = res.data.length ? res.data : ["2024/2025"];
+        setYears(fetchedYears);
+        setSelectedYear(fetchedYears[0]);
+      } catch (err) {
+        console.error(err);
+        if (!active) return;
+        setYears(["2024/2025"]);
+        setSelectedYear("2024/2025");
       }
-    } catch (e) {}
-    
-    fetchYears();
+    };
+    void fetchYears();
+    return () => { active = false; };
   }, []);
 
-  const fetchYears = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      const res = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/policies/years`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      const fetchedYears = res.data.length ? res.data : ["2024/2025"];
-      setYears(fetchedYears);
-      setSelectedYear(fetchedYears[0]);
-    } catch (err) {
-      console.error(err);
-      setYears(["2024/2025"]);
-      setSelectedYear("2024/2025");
-    }
-  };
-
   useEffect(() => {
-    if (selectedYear) fetchDocs();
-  }, [selectedYear]);
-
-  const fetchDocs = async () => {
-    setLoading(true);
-    try {
-      const token = localStorage.getItem('token');
-      const res = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/policies`, {
-        params: { academic_year: selectedYear },
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      setDocs(res.data);
-    } catch (err) {
-      console.error(err);
-      setDocs([]);
-    } finally {
-      setLoading(false);
-    }
-  };
+    if (!selectedYear) return;
+    let active = true;
+    const loadDocs = async () => {
+      try {
+        const res = await api.get<PolicyDoc[]>('/api/policies', {
+          params: { academic_year: selectedYear },
+        });
+        if (active) setDocs(res.data);
+      } catch (err) {
+        console.error(err);
+        if (active) setDocs([]);
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    void loadDocs();
+    return () => { active = false; };
+  }, [selectedYear, reloadCount]);
 
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -89,59 +83,50 @@ export default function Policies() {
     formData.append('file', uploadFile);
 
     try {
-      const token = localStorage.getItem('token');
-      await axios.post(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/policies/upload`, formData, {
-        headers: { 
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'multipart/form-data'
-        }
+      await api.post('/api/policies/upload', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
       });
-      setFlash({ msg: 'Document uploaded successfully!', type: 'success' });
+      toast.success('Document uploaded successfully!');
       setUploadTitle('');
       setUploadFile(null);
-      // If we uploaded to a new year, add it to the dropdown
       if (!years.includes(uploadYear)) {
         setYears(prev => [...prev, uploadYear].sort().reverse());
       }
       if (selectedYear === uploadYear) {
-        fetchDocs();
+        setLoading(true);
+        setReloadCount(c => c + 1);
       } else {
+        setLoading(true);
         setSelectedYear(uploadYear);
       }
-    } catch (err: any) {
-      setFlash({ msg: err.response?.data?.detail || 'Upload failed.', type: 'error' });
+    } catch (err: unknown) {
+      toast.error(getApiErrorMessage(err, 'Upload failed.'));
     } finally {
       setUploading(false);
-      setTimeout(() => setFlash(null), 3000);
     }
   };
 
   const handleDelete = async (doc: PolicyDoc) => {
-    if (!window.confirm(`Are you sure you want to delete '${doc.title}'?`)) return;
+    const ok = await confirm({
+      title: 'Delete Document?',
+      message: `Are you sure you want to delete '${doc.title}'?`,
+      confirmLabel: 'Delete',
+      variant: 'danger',
+    });
+    if (!ok) return;
     try {
-      const token = localStorage.getItem('token');
-      await axios.delete(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/policies/${doc.id}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      await api.delete(`/api/policies/${doc.id}`);
       setDocs(prev => prev.filter(d => d.id !== doc.id));
       if (viewingDoc?.id === doc.id) setViewingDoc(null);
-    } catch (err) {
-      alert("Failed to delete document.");
+      toast.success('Document deleted.');
+    } catch {
+      toast.error("Failed to delete document.");
     }
-  };
-
-  const getDownloadUrl = (id: number) => {
-    const token = localStorage.getItem('token');
-    // Using a direct URL might not send Auth header easily in an iframe, 
-    // but we can fetch it as blob or just pass token in URL if backend supported it.
-    // For now, since it's an authenticated API, we should fetch blob.
   };
 
   const handleDownload = async (doc: PolicyDoc) => {
     try {
-      const token = localStorage.getItem('token');
-      const res = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/policies/${doc.id}/download`, {
-        headers: { Authorization: `Bearer ${token}` },
+      const res = await api.get(`/api/policies/${doc.id}/download`, {
         responseType: 'blob'
       });
       const url = window.URL.createObjectURL(new Blob([res.data]));
@@ -153,7 +138,7 @@ export default function Policies() {
       link.parentNode?.removeChild(link);
     } catch (err) {
       console.error(err);
-      alert("Failed to download file.");
+      toast.error("Failed to download file.");
     }
   };
 
@@ -168,13 +153,6 @@ export default function Policies() {
         <p className="page-subtitle">View and manage official scholarship policies, tuition guidelines, and procedural documents.</p>
       </header>
 
-      {flash && (
-        <div className={`flash-message ${flash.type} animate-fade-in`}>
-          {flash.type === 'error' ? <AlertTriangle size={20} /> : <CheckCircle2 size={20} />}
-          <span>{flash.msg}</span>
-        </div>
-      )}
-
       <div className="policies-layout">
         {/* Left Column: List & Upload */}
         <div className="policies-sidebar">
@@ -186,7 +164,7 @@ export default function Policies() {
             <div className="card-body">
               <div className="form-group mb-4">
                 <label>Academic Year</label>
-                <select value={selectedYear} onChange={e => setSelectedYear(e.target.value)}>
+                <select value={selectedYear} onChange={e => { setLoading(true); setSelectedYear(e.target.value); }}>
                   {years.map(y => <option key={y} value={y}>{y}</option>)}
                 </select>
               </div>
@@ -308,9 +286,7 @@ function PdfIframe({ doc }: { doc: PolicyDoc }) {
     const fetchBlob = async () => {
       setLoading(true);
       try {
-        const token = localStorage.getItem('token');
-        const res = await axios.get(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api/policies/${doc.id}/download`, {
-          headers: { Authorization: `Bearer ${token}` },
+        const res = await api.get(`/api/policies/${doc.id}/download`, {
           responseType: 'blob'
         });
         url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));

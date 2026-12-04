@@ -8,7 +8,7 @@ from sqlalchemy.sql import func
 from pydantic import BaseModel
 from jose import JWTError, jwt
 
-from models import get_db, SystemUser
+from models import get_db, SystemUser, write_audit
 import bcrypt
 import os
 
@@ -52,15 +52,16 @@ class TokenData(BaseModel):
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     to_encode = data.copy()
+    now = datetime.now(timezone.utc)
     if expires_delta:
-        expire = datetime.now(timezone.utc) + expires_delta
+        expire = now + expires_delta
     else:
-        expire = datetime.now(timezone.utc) + timedelta(minutes=15)
-    to_encode.update({"exp": expire})
+        expire = now + timedelta(minutes=15)
+    to_encode.update({"exp": expire, "iat": now.timestamp()})
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
 
-async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)):
+def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)):
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
@@ -94,11 +95,24 @@ async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = De
 
     return user
 
+
+def require_editor(current_user: SystemUser = Depends(get_current_user)) -> SystemUser:
+    if current_user.role not in ("Admin", "Editor"):
+        raise HTTPException(status_code=403, detail="Editor or Admin role required")
+    return current_user
+
+
+def require_admin(current_user: SystemUser = Depends(get_current_user)) -> SystemUser:
+    if current_user.role != "Admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return current_user
+
+
 from limiter_instance import limiter
 
 @router.post("/token", response_model=Token)
 @limiter.limit("10/minute")
-async def login_for_access_token(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+def login_for_access_token(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
     user = db.query(SystemUser).filter(
         func.lower(SystemUser.username) == form_data.username.lower().strip(),
         SystemUser.is_active == True
@@ -123,7 +137,7 @@ async def login_for_access_token(request: Request, form_data: OAuth2PasswordRequ
     return {"access_token": access_token, "token_type": "bearer", "user_role": user.role, "username": user.username}
 
 @router.get("/me")
-async def read_users_me(current_user: SystemUser = Depends(get_current_user)):
+def read_users_me(current_user: SystemUser = Depends(get_current_user)):
     return {"username": current_user.username, "role": current_user.role}
 
 class ChangePasswordRequest(BaseModel):
@@ -132,11 +146,19 @@ class ChangePasswordRequest(BaseModel):
     new_password: str
 
 @router.post("/change-password")
-async def change_password(req: ChangePasswordRequest, current_user: SystemUser = Depends(get_current_user), db: Session = Depends(get_db)):
-    if not verify_pw(req.current_password, current_user.password_hash):
-        raise HTTPException(status_code=400, detail="Incorrect current password")
-    
-    current_user.password_hash = hash_pw(req.new_password)
-    current_user.password_changed_at = datetime.now(timezone.utc)
+@limiter.limit("5/minute")
+def change_password(request: Request, req: ChangePasswordRequest, db: Session = Depends(get_db)):
+    user = db.query(SystemUser).filter(
+        func.lower(SystemUser.username) == req.username.lower().strip(),
+        SystemUser.is_active == True,
+    ).first()
+    if not user or not verify_pw(req.current_password, user.password_hash):
+        raise HTTPException(status_code=400, detail="Invalid username or current password")
+    if len(req.new_password) < 6:
+        raise HTTPException(status_code=400, detail="New password must be at least 6 characters")
+
+    user.password_hash = hash_pw(req.new_password)
+    user.password_changed_at = datetime.now(timezone.utc)
+    write_audit(db, user.username, "CHANGE_PASSWORD", f"username={user.username}", "User changed password")
     db.commit()
     return {"message": "Password changed successfully"}
