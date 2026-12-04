@@ -1,7 +1,29 @@
+import { api, clearApiCache } from './api';
+
 export type UserRole = 'Admin' | 'Editor' | 'Viewer';
 
 export function getToken(): string | null {
   return localStorage.getItem('token');
+}
+
+export function clearAuthStorage(): void {
+  clearApiCache();
+  localStorage.removeItem('token');
+  localStorage.removeItem('user_role');
+  localStorage.removeItem('username');
+}
+
+export async function logoutSession(): Promise<void> {
+  const token = getToken();
+  try {
+    if (token && !isTokenExpired(token)) {
+      await api.post('/api/auth/logout', undefined, { timeout: 4000 });
+    }
+  } catch {
+    // Best-effort revocation; local session is always cleared
+  } finally {
+    clearAuthStorage();
+  }
 }
 
 export function isTokenExpired(token: string): boolean {
@@ -16,6 +38,10 @@ export function isTokenExpired(token: string): boolean {
 
 export function getUserRole(): UserRole {
   try {
+    const storedRole = localStorage.getItem('user_role');
+    if (storedRole === 'Admin' || storedRole === 'Editor' || storedRole === 'Viewer') {
+      return storedRole;
+    }
     const token = getToken();
     if (!token) return 'Viewer';
     const payload = JSON.parse(atob(token.split('.')[1])) as { role?: string };

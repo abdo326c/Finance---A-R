@@ -10,6 +10,7 @@ from models import get_db, Student, write_audit, get_static_lookups
 from api.auth import get_current_user, require_editor
 from api.lookups import get_db_config_list
 from config import VALID_COLLEGES, DEFAULT_YEAR
+from security import read_upload_bounded
 
 router = APIRouter()
 
@@ -60,7 +61,7 @@ def register_student(req: RegisterStudentRequest, current_user = Depends(require
 
 @router.post("/bulk")
 def bulk_register(file: UploadFile = File(...), current_user = Depends(require_editor), db: Session = Depends(get_db)):
-    contents = file.file.read()
+    contents = read_upload_bounded(file, max_bytes=15 * 1024 * 1024, allowed_exts=(".xlsx", ".xls"))
     try:
         df = pd.read_excel(io.BytesIO(contents))
         df.columns = [str(c).strip() for c in df.columns]

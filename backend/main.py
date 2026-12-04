@@ -1,32 +1,103 @@
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-import uvicorn
+import logging
 import os
+
 from dotenv import load_dotenv
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+import uvicorn
 
 load_dotenv()
 
-from api import auth, registration, lookups, scholarships, operations, dashboard, reports, statement, policies, d365, reconciliation, bulk, batches, admin, explorer
-from models import init_db, seed_default_users, sync_ref_counter, SessionLocal
+from api import (  # noqa: E402
+    admin,
+    auth,
+    batches,
+    bulk,
+    d365,
+    dashboard,
+    explorer,
+    lookups,
+    operations,
+    policies,
+    reconciliation,
+    registration,
+    reports,
+    scholarships,
+    statement,
+)
+from limiter_instance import limiter  # noqa: E402
+from models import SessionLocal, init_db, seed_default_users, sync_ref_counter  # noqa: E402
+from security import is_retryable_db_error, is_write_retryable_db_error  # noqa: E402
 
-from slowapi import _rate_limit_exceeded_handler
-from slowapi.errors import RateLimitExceeded
-from limiter_instance import limiter
+logger = logging.getLogger(__name__)
 
-app = FastAPI(title="Finance A/R API")
+disable_docs = (
+    os.getenv("DISABLE_DOCS", "").lower() in ("1", "true", "yes")
+    or os.getenv("ENV", "").lower() == "production"
+)
+
+app = FastAPI(
+    title="Finance A/R API",
+    docs_url=None if disable_docs else "/docs",
+    redoc_url=None if disable_docs else "/redoc",
+    openapi_url=None if disable_docs else "/openapi.json",
+)
 
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-# Setup CORS — whitelist your actual domains
-allowed_origins = os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,https://finance-a-r.vercel.app").split(",")
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+# Setup CORS — whitelist actual domains
+raw_origins = os.getenv(
+    "CORS_ORIGINS",
+    "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,https://finance-a-r.vercel.app",
+)
+allowed_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-AR-Client"],
+    expose_headers=["Content-Disposition", "Retry-After"],
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault(
+        "Permissions-Policy",
+        "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+    )
+    if request.url.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+    if is_write_retryable_db_error(exc):
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Database is temporarily busy. Please retry."},
+        )
+    if is_retryable_db_error(exc):
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Database connection timeout. Please retry."},
+        )
+    return JSONResponse(status_code=500, content={"detail": "Internal server error."})
+
 
 # Include Routers
 app.include_router(auth.router, prefix="/api/auth", tags=["auth"])
@@ -45,6 +116,7 @@ app.include_router(batches.router, prefix="/api/batches", tags=["batches"])
 app.include_router(admin.router, prefix="/api/admin", tags=["admin"])
 app.include_router(explorer.router, prefix="/api/explorer", tags=["explorer"])
 
+
 @app.on_event("startup")
 def startup_event():
     init_db()
@@ -52,9 +124,16 @@ def startup_event():
     with SessionLocal() as db:
         sync_ref_counter(db)
 
+
 @app.get("/")
 def root():
     return {"message": "Welcome to Finance A/R System API"}
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
 
 if __name__ == "__main__":
     uvicorn.run("main:app", host="127.0.0.1", port=8000, reload=True)

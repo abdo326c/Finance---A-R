@@ -1,4 +1,5 @@
 import io
+import logging
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
@@ -7,6 +8,9 @@ from sqlalchemy.orm import Session
 
 from models import get_db, Transaction, DeletedBatchLog, write_audit, Student, StudentScholarship
 from api.auth import get_current_user, require_admin
+from security import safe_filename, sanitize_dataframe_for_excel
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -54,15 +58,16 @@ def export_batch(batch_id: str, current_user = Depends(get_current_user), db: Se
     rows = res.fetchall()
     if not rows:
         raise HTTPException(status_code=404, detail="Batch ID not found or is empty.")
-    df = pd.DataFrame(rows, columns=list(res.keys()))
+    df = sanitize_dataframe_for_excel(pd.DataFrame(rows, columns=list(res.keys())))
         
     buf = io.BytesIO()
     df.to_excel(buf, index=False)
     
+    fname = safe_filename(f"Batch_{batch_id}.xlsx", "Batch.xlsx")
     return Response(
         content=buf.getvalue(),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="Batch_{batch_id}.xlsx"'}
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'}
     )
 
 @router.delete("/{batch_id}")
@@ -109,9 +114,10 @@ def delete_batch(
         
         write_audit(db, current_user.username, "DELETE_BATCH", batch_id, f"{total_records} records removed")
         db.commit()
-    except Exception as e:
+    except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Failed to delete batch: {str(e)}")
+        logger.exception("Failed to delete batch %s", batch_id)
+        raise HTTPException(status_code=500, detail="Failed to delete batch.")
         
     return {"message": f"Batch {batch_id} successfully deleted.", "deleted_records": total_records}
 

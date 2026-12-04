@@ -1,5 +1,6 @@
 import io
 import datetime
+import logging
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 from fastapi.responses import Response
@@ -10,6 +11,9 @@ from models import get_db, Student, StudentStatus, StudentScholarship, Scholarsh
 from api.auth import get_current_user, require_editor
 from config import VALID_TERMS, DEFAULT_YEAR, MAX_BULK_ROWS
 from helpers import build_auto_discount_transactions, get_semester_rank, get_retroactive_scholarship_tx
+from security import read_upload_bounded, safe_filename
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -62,10 +66,11 @@ def get_template(b_type: str, current_user = Depends(get_current_user)):
     buf = io.BytesIO()
     df.to_excel(buf, index=False)
     
+    tpl_fname = safe_filename(f"Tpl_{b_type}.xlsx", "Template.xlsx")
     return Response(
         content=buf.getvalue(),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="Tpl_{b_type}.xlsx"'}
+        headers={"Content-Disposition": f'attachment; filename="{tpl_fname}"'}
     )
 
 @router.post("/upload")
@@ -77,15 +82,16 @@ def process_bulk_upload(
 ):
     if b_type not in BULK_TYPES:
         raise HTTPException(status_code=400, detail="Invalid bulk type.")
-        
+
+    contents = read_upload_bounded(file, max_bytes=25 * 1024 * 1024, allowed_exts=(".xlsx", ".xls"))
     try:
-        contents = file.file.read()
         # Cap reading at MAX_BULK_ROWS + 1 to prevent 7-minute hangs on 1M-row formatted Excel files
         df_raw = pd.read_excel(io.BytesIO(contents), nrows=MAX_BULK_ROWS + 1)
         # Drop completely empty rows caused by Excel formatting
         df_raw.dropna(how='all', inplace=True)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Failed to read Excel file: {e}")
+    except Exception:
+        logger.warning("Failed to read Excel upload for bulk type %s", b_type)
+        raise HTTPException(status_code=400, detail="Failed to read Excel file.")
         
     df_raw.columns = [str(c).strip() for c in df_raw.columns]
     
@@ -472,9 +478,10 @@ def process_bulk_upload(
                 write_audit(db, current_user.username, "BULK_SCHOLARSHIP_ASSIGN", batch_id, f"{success} scholarships assigned")
                 db.commit()
                 get_static_lookups.cache_clear()
-            except Exception as e:
+            except Exception:
                 db.rollback()
-                raise HTTPException(status_code=500, detail=f"Database error during bulk save: {str(e)}")
+                logger.exception("Database error during bulk scholarship save (batch=%s)", batch_id)
+                raise HTTPException(status_code=500, detail="Database error during bulk save.")
 
     else:
         max_schs = db.query(func.count(StudentScholarship.id)).filter(
@@ -626,9 +633,10 @@ def process_bulk_upload(
                 write_audit(db, current_user.username, "BULK_TX", batch_id, f"{b_type} | {success} rows | batch={batch_id}")
                 db.commit()
                 get_static_lookups.cache_clear()
-            except Exception as e:
+            except Exception:
                 db.rollback()
-                raise HTTPException(status_code=500, detail=f"Database error during bulk save: {str(e)}")
+                logger.exception("Database error during bulk transaction save (batch=%s)", batch_id)
+                raise HTTPException(status_code=500, detail="Database error during bulk save.")
                 
     safe_failed = []
     for r in failed:
@@ -669,7 +677,7 @@ def preview_power_campus(
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid filters JSON")
 
-    contents = file.file.read()
+    contents = read_upload_bounded(file, max_bytes=25 * 1024 * 1024, allowed_exts=(".csv",))
     try:
         try:
             df = pd.read_csv(io.BytesIO(contents), encoding='utf-8')
@@ -682,8 +690,9 @@ def preview_power_campus(
             
         # VERY IMPORTANT: JSON does not support NaN. Replace all NaNs with None so FastAPI doesn't crash on serialization.
         df = df.where(pd.notnull(df), None)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Failed to parse CSV: {str(e)}")
+    except Exception:
+        logger.warning("Failed to parse PowerCampus CSV upload")
+        raise HTTPException(status_code=400, detail="Failed to parse CSV file.")
 
     # Ensure required columns exist
     required_cols = ["PEOPLE_ORG_ID", "AMOUNT", "SUMMARY_TYPE", "CHARGE_CREDIT_TYPE", "VOID_FLAG", "CRG_CRD_DESC", "CHARGE_CREDIT_CODE"]
@@ -990,8 +999,9 @@ def commit_power_campus(
         write_audit(db, current_user.username, "BULK_PC_SYNC", batch_id, f"Synced {len(txns)} transactions")
         db.commit()
         get_static_lookups.cache_clear()
-    except Exception as e:
+    except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Commit failed: {str(e)}")
+        logger.exception("PowerCampus commit failed (batch=%s)", batch_id)
+        raise HTTPException(status_code=500, detail="Commit failed.")
 
     return {"message": "Success", "batch_id": batch_id, "imported_count": len(txns)}

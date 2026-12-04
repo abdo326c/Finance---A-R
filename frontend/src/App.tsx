@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import Login from './pages/Login';
 import Sidebar from './components/Sidebar';
@@ -6,7 +6,8 @@ import Topbar from './components/Topbar';
 import { ThemeProvider } from './context/ThemeContext';
 import { ToastProvider } from './context/ToastContext';
 import { LookupsProvider } from './context/LookupsContext';
-import { getToken, isTokenExpired } from './utils/auth';
+import { api } from './utils/api';
+import { clearAuthStorage, getToken, isTokenExpired, logoutSession } from './utils/auth';
 
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const StudentStatement = lazy(() => import('./pages/StudentStatement'));
@@ -29,11 +30,14 @@ const PageLoader = () => (
   </div>
 );
 
+const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+
 const AppLayout = ({ children }: { children: React.ReactNode }) => {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(
     () => localStorage.getItem('nu-ar-sidebar-collapsed') === 'true'
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const lastActivityRef = useRef<number>(0);
 
   useEffect(() => {
     const handleResize = () => {
@@ -43,6 +47,45 @@ const AppLayout = ({ children }: { children: React.ReactNode }) => {
     };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  // Verify live session against backend on app mount (enforces token_version revocation)
+  useEffect(() => {
+    api
+      .get<{ username: string; role: string }>('/api/auth/me')
+      .then((res) => {
+        if (res.data?.role) localStorage.setItem('user_role', res.data.role);
+        if (res.data?.username) localStorage.setItem('username', res.data.username);
+      })
+      .catch(() => {
+        // 401 interceptor handles clearing storage and redirecting to /login
+      });
+  }, []);
+
+  // Enforce 30-minute inactivity timeout matching backend config
+  useEffect(() => {
+    lastActivityRef.current = Date.now();
+    const markActive = () => {
+      const now = Date.now();
+      if (now - lastActivityRef.current > 30_000) {
+        lastActivityRef.current = now;
+      }
+    };
+    const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'scroll'];
+    events.forEach((ev) => window.addEventListener(ev, markActive, { passive: true }));
+
+    const timer = window.setInterval(() => {
+      if (Date.now() - lastActivityRef.current >= IDLE_TIMEOUT_MS) {
+        void logoutSession().then(() => {
+          window.location.href = '/login';
+        });
+      }
+    }, 60_000);
+
+    return () => {
+      events.forEach((ev) => window.removeEventListener(ev, markActive));
+      window.clearInterval(timer);
+    };
   }, []);
 
   const handleToggleSidebar = () => {
@@ -77,9 +120,7 @@ const AppLayout = ({ children }: { children: React.ReactNode }) => {
 const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
   const token = getToken();
   if (!token || isTokenExpired(token)) {
-    localStorage.removeItem('token');
-    localStorage.removeItem('user_role');
-    localStorage.removeItem('username');
+    clearAuthStorage();
     return <Navigate to="/login" replace />;
   }
   return <AppLayout>{children}</AppLayout>;

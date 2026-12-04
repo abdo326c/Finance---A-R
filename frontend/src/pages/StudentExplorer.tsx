@@ -315,9 +315,25 @@ export default function StudentExplorer() {
                 type="button"
                 className="btn-teal-soft btn-sm"
                 onClick={() => {
-                  const csv = `Student ID,Name,College,Program,Email,Mobile\n${profile.student.id},"${profile.student.name}","${profile.student.college}","${profile.student.program}","${profile.student.email}","${profile.student.mobile}"`;
-                  const url = window.URL.createObjectURL(new Blob([csv]));
+                  const safeCsvCell = (v: unknown) => {
+                    const s = String(v ?? '').replace(/"/g, '""');
+                    const neutralized = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+                    return `"${neutralized}"`;
+                  };
+                  const csv = [
+                    'Student ID,Name,College,Program,Email,Mobile',
+                    [
+                      profile.student.id,
+                      safeCsvCell(profile.student.name),
+                      safeCsvCell(profile.student.college),
+                      safeCsvCell(profile.student.program),
+                      safeCsvCell(profile.student.email),
+                      safeCsvCell(profile.student.mobile),
+                    ].join(','),
+                  ].join('\n');
+                  const url = window.URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
                   const a = document.createElement('a'); a.href = url; a.download = `Student_${profile.student.id}_Profile.csv`; a.click();
+                  window.URL.revokeObjectURL(url);
                 }}
               >
                 <Download size={14} /> Export Profile CSV
