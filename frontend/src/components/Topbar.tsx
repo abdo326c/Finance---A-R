@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Award,
@@ -10,11 +10,15 @@ import {
   Moon,
   X,
   ArrowRight,
-  Lock,
+  User,
+  KeyRound,
+  LogOut,
 } from 'lucide-react';
 import { useTheme } from '../context/useTheme';
+import { useToast } from '../context/useToast';
 import { getUserRole } from '../utils/auth';
 import { api } from '../utils/api';
+import { getApiErrorMessage } from '../utils/apiError';
 import './Topbar.css';
 
 interface StudentResult {
@@ -32,10 +36,10 @@ interface RouteMeta {
 }
 
 const ROUTES: RouteMeta[] = [
-  { path: '/dashboard', title: 'Dashboard', section: 'Overview' },
-  { path: '/explorer', title: 'Student Explorer', section: 'Overview' },
-  { path: '/statement', title: 'Student Statement', section: 'Overview' },
-  { path: '/reports', title: 'Reports', section: 'Overview' },
+  { path: '/dashboard', title: 'Dashboard', section: 'Analytics' },
+  { path: '/explorer', title: 'Student Explorer', section: 'Analytics' },
+  { path: '/statement', title: 'Student Statement', section: 'Analytics' },
+  { path: '/reports', title: 'Reports', section: 'Analytics' },
   { path: '/registration', title: 'Registration', section: 'Operations', writeOnly: true },
   { path: '/scholarships', title: 'Scholarships', section: 'Operations' },
   { path: '/policies', title: 'Policies', section: 'Operations' },
@@ -43,21 +47,21 @@ const ROUTES: RouteMeta[] = [
   { path: '/bulk', title: 'Bulk Operations', section: 'Operations', writeOnly: true },
   { path: '/d365', title: 'D365 Export', section: 'Integrations' },
   { path: '/reconciliation', title: 'Reconciliation', section: 'Integrations' },
-  { path: '/batches', title: 'Batch Management', section: 'Administration' },
-  { path: '/admin', title: 'System Admin', section: 'Administration', adminOnly: true },
+  { path: '/batches', title: 'Batch Management', section: 'System' },
+  { path: '/admin', title: 'System Admin', section: 'System', adminOnly: true },
 ];
 
 export default function Topbar({
-  sidebarOpen,
   onToggleSidebar,
 }: {
-  sidebarOpen: boolean;
   onToggleSidebar: () => void;
 }) {
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const { theme, toggleTheme } = useTheme();
+  const { toast } = useToast();
   const [role] = useState(() => getUserRole());
+  const username = localStorage.getItem('username') || 'User';
   const canWrite = role === 'Admin' || role === 'Editor';
 
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -66,8 +70,15 @@ export default function Topbar({
   const [searching, setSearching] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  const [pwOpen, setPwOpen] = useState(false);
+  const [curPw, setCurPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [confirmPw, setConfirmPw] = useState('');
+  const [savingPw, setSavingPw] = useState(false);
+  const pwRef = useRef<HTMLDivElement>(null);
+
   const currentMeta = useMemo(
-    () => ROUTES.find((r) => pathname.startsWith(r.path)) || { path: pathname, title: 'Finance A/R', section: 'Overview' },
+    () => ROUTES.find((r) => pathname.startsWith(r.path)) || { path: pathname, title: 'Finance A/R', section: 'Studio' },
     [pathname]
   );
 
@@ -108,11 +119,23 @@ export default function Topbar({
         });
       } else if (e.key === 'Escape') {
         closePalette();
+        setPwOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
+
+  useEffect(() => {
+    if (!pwOpen) return;
+    const onOutside = (e: MouseEvent) => {
+      if (pwRef.current && !pwRef.current.contains(e.target as Node)) {
+        setPwOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onOutside);
+    return () => window.removeEventListener('mousedown', onOutside);
+  }, [pwOpen]);
 
   useEffect(() => {
     if (paletteOpen) {
@@ -150,55 +173,159 @@ export default function Topbar({
     navigate(to);
   };
 
+  const handleLogout = () => {
+    localStorage.removeItem('token');
+    localStorage.removeItem('user_role');
+    localStorage.removeItem('username');
+    navigate('/login');
+  };
+
+  const handlePasswordChange = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPw.length < 6) {
+      toast.warning('New password must be at least 6 characters.');
+      return;
+    }
+    if (newPw !== confirmPw) {
+      toast.warning('Passwords do not match.');
+      return;
+    }
+    setSavingPw(true);
+    try {
+      await api.post('/api/auth/change-password', {
+        username,
+        current_password: curPw,
+        new_password: newPw,
+      });
+      toast.success('Password updated successfully.');
+      setCurPw('');
+      setNewPw('');
+      setConfirmPw('');
+      setPwOpen(false);
+    } catch (err: unknown) {
+      toast.error(getApiErrorMessage(err, 'Failed to change password.'));
+    } finally {
+      setSavingPw(false);
+    }
+  };
+
   return (
     <>
-      <header className="app-topbar">
+      <header className="workspace-topbar">
         <div className="topbar-left">
           <button
             type="button"
-            className="btn-icon topbar-toggle"
+            className="sidebar-collapse-btn"
             onClick={onToggleSidebar}
-            title={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
-            aria-label={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
+            title="Collapse / Expand Sidebar"
+            aria-label="Toggle Sidebar"
           >
-            <PanelLeft size={19} />
+            <PanelLeft size={15} />
           </button>
-          <div className="topbar-breadcrumb">
-            <span className="topbar-section">{currentMeta.section}</span>
-            <span className="topbar-sep">/</span>
-            <h1 className="topbar-title">{currentMeta.title}</h1>
-          </div>
-        </div>
 
-        <button
-          type="button"
-          className="topbar-search-trigger"
-          onClick={() => setPaletteOpen(true)}
-        >
-          <Search size={15} />
-          <span className="topbar-search-placeholder">Search students or pages...</span>
-          <kbd className="topbar-kbd">Ctrl K</kbd>
-        </button>
-
-        <div className="topbar-right">
-          {role === 'Viewer' && (
-            <span className="topbar-role-pill topbar-role-readonly" title="Read-only permissions">
-              <Lock size={12} />
-              <span>Read-Only</span>
-            </span>
-          )}
-          {role !== 'Viewer' && (
-            <span className="topbar-role-pill">{role}</span>
-          )}
           <button
             type="button"
-            onClick={toggleTheme}
-            className="topbar-theme-btn"
-            title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            className="topbar-search-trigger"
+            onClick={() => setPaletteOpen(true)}
+            title="Quick Search across Students & Views (Ctrl+K)"
           >
-            {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
-            <span className="topbar-theme-label">{theme === 'dark' ? 'Light' : 'Dark'}</span>
+            <Search size={14} />
+            <span className="topbar-search-placeholder">Search Student ID, Name or Page...</span>
+            <span className="search-shortcut">Ctrl+K</span>
           </button>
+
+          <span className="topbar-route-chip" title={`${currentMeta.section} / ${currentMeta.title}`}>
+            {currentMeta.title}
+          </span>
+        </div>
+
+        <div className="topbar-right" ref={pwRef}>
+          <div className="user-profile-topbar">
+            <div className="user-avatar-mini" aria-hidden="true">
+              <User size={13} />
+            </div>
+            <span className="user-email-text" title={username}>{username}</span>
+            <span className="role-pill">{role}</span>
+            <span className="topbar-user-divider" aria-hidden="true" />
+            <button
+              type="button"
+              className="action-icon-btn"
+              onClick={() => setPwOpen((prev) => !prev)}
+              title="Change My Password"
+              aria-label="Change My Password"
+            >
+              <KeyRound size={14} />
+            </button>
+            <button
+              type="button"
+              className="action-icon-btn"
+              onClick={toggleTheme}
+              title={theme === 'dark' ? 'Switch to Warm Light Theme' : 'Switch to Studio Dark Theme'}
+              aria-label="Toggle Theme"
+            >
+              {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+            </button>
+            <button
+              type="button"
+              className="action-icon-btn text-danger"
+              onClick={handleLogout}
+              title="Sign Out"
+              aria-label="Sign Out"
+            >
+              <LogOut size={14} />
+            </button>
+          </div>
+
+          {pwOpen && (
+            <div className="pw-popover animate-fade-in">
+              <h4>Change My Password</h4>
+              <form onSubmit={handlePasswordChange} className="stack-sm">
+                <div className="form-group">
+                  <label htmlFor="tb-cur-pw">Current Password</label>
+                  <input
+                    id="tb-cur-pw"
+                    type="password"
+                    value={curPw}
+                    onChange={(e) => setCurPw(e.target.value)}
+                    required
+                    autoComplete="current-password"
+                  />
+                </div>
+                <div className="form-group">
+                  <label htmlFor="tb-new-pw">New Password</label>
+                  <input
+                    id="tb-new-pw"
+                    type="password"
+                    value={newPw}
+                    onChange={(e) => setNewPw(e.target.value)}
+                    minLength={6}
+                    required
+                    autoComplete="new-password"
+                  />
+                </div>
+                <div className="form-group">
+                  <label htmlFor="tb-conf-pw">Confirm New Password</label>
+                  <input
+                    id="tb-conf-pw"
+                    type="password"
+                    value={confirmPw}
+                    onChange={(e) => setConfirmPw(e.target.value)}
+                    minLength={6}
+                    required
+                    autoComplete="new-password"
+                  />
+                </div>
+                <div className="row-gap" style={{ justifyContent: 'flex-end', marginTop: '0.25rem' }}>
+                  <button type="button" className="btn-secondary btn-sm" onClick={() => setPwOpen(false)}>
+                    Cancel
+                  </button>
+                  <button type="submit" className="btn-primary btn-sm" disabled={savingPw}>
+                    {savingPw ? 'Saving...' : 'Update Password'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
         </div>
       </header>
 
@@ -211,12 +338,12 @@ export default function Topbar({
         >
           <div className="cmd-modal" role="dialog" aria-modal="true" aria-label="Quick search">
             <div className="cmd-input-row">
-              <Search size={17} className="cmd-search-icon" />
+              <Search size={16} className="cmd-search-icon" />
               <input
                 ref={inputRef}
                 type="text"
                 className="cmd-input"
-                placeholder="Type a student ID, name, email, or page name..."
+                placeholder="Type a student ID, name, email, or page..."
                 value={query}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -235,14 +362,10 @@ export default function Topbar({
                   }}
                   aria-label="Clear search"
                 >
-                  <X size={15} />
+                  <X size={14} />
                 </button>
               )}
-              <button
-                type="button"
-                className="cmd-esc"
-                onClick={closePalette}
-              >
+              <button type="button" className="cmd-esc" onClick={closePalette}>
                 ESC
               </button>
             </div>
@@ -267,30 +390,15 @@ export default function Topbar({
                           </div>
                         </div>
                         <div className="cmd-student-actions">
-                          <button
-                            type="button"
-                            className="cmd-chip"
-                            onClick={() => go(`/statement?sid=${s.id}`)}
-                          >
-                            <FileText size={13} />
-                            Statement
+                          <button type="button" className="cmd-chip" onClick={() => go(`/statement?sid=${s.id}`)}>
+                            <FileText size={13} /> Statement
                           </button>
-                          <button
-                            type="button"
-                            className="cmd-chip"
-                            onClick={() => go(`/scholarships?sid=${s.id}`)}
-                          >
-                            <Award size={13} />
-                            Scholarships
+                          <button type="button" className="cmd-chip" onClick={() => go(`/scholarships?sid=${s.id}`)}>
+                            <Award size={13} /> Scholarships
                           </button>
                           {canWrite && (
-                            <button
-                              type="button"
-                              className="cmd-chip cmd-chip-primary"
-                              onClick={() => go(`/operations?sid=${s.id}`)}
-                            >
-                              <Calculator size={13} />
-                              Post Tx
+                            <button type="button" className="cmd-chip cmd-chip-primary" onClick={() => go(`/operations?sid=${s.id}`)}>
+                              <Calculator size={13} /> Post Tx
                             </button>
                           )}
                         </div>
@@ -308,12 +416,7 @@ export default function Topbar({
                   <div className="cmd-empty">No matching pages</div>
                 ) : (
                   filteredRoutes.map((r) => (
-                    <button
-                      key={r.path}
-                      type="button"
-                      className="cmd-route-row"
-                      onClick={() => go(r.path)}
-                    >
+                    <button key={r.path} type="button" className="cmd-route-row" onClick={() => go(r.path)}>
                       <span className="cmd-route-left">
                         <span className="cmd-route-section">{r.section}</span>
                         <span className="cmd-route-title">{r.title}</span>

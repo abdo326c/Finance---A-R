@@ -1,7 +1,9 @@
+/* Student Explorer — Fawry Query Student Dossier + Ledger Sheet */
+
 .exp-search-card {
   position: relative;
-  z-index: 40;
-  margin-bottom: 20px;
+  overflow: visible;
+  z-index: 20;
 }
 
 .exp-dropdown {
@@ -9,13 +11,13 @@
   top: calc(100% + 6px);
   left: 0;
   right: 0;
-  background: var(--surface-color);
+  background: var(--bg-elevated);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-md);
-  z-index: 50;
   max-height: 280px;
   overflow-y: auto;
+  z-index: 100;
+  box-shadow: var(--shadow-modal);
 }
 
 .exp-dropdown-item {
@@ -23,16 +25,16 @@
   text-align: left;
   background: transparent;
   border: none;
-  border-bottom: 1px solid var(--border-color);
-  padding: 10px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  padding: 10px 14px;
+  cursor: pointer;
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
-  cursor: pointer;
+  font-size: 0.85rem;
   color: var(--text-primary);
-  font-size: 0.875rem;
-  transition: var(--transition);
+  transition: background var(--transition-fast);
 }
 
 .exp-dropdown-item:last-child {
@@ -40,89 +42,236 @@
 }
 
 .exp-dropdown-item:hover {
-  background: var(--surface-hover);
+  background: var(--bg-hover);
 }
 
-.exp-profile-banner {
-  background: var(--sidebar-bg);
+/* Unified Student Dossier Card (matching Fawry Query .student-profile-dossier) */
+.exp-dossier {
+  background: var(--bg-card);
   border: 1px solid var(--border-color);
-  padding: 22px 26px;
-  border-radius: var(--radius-md);
-  color: #ffffff;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 18px;
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+
+.exp-dossier-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 16px;
+  gap: 18px;
+  padding: 20px 22px;
+  background: linear-gradient(135deg, rgba(20, 184, 166, 0.06) 0%, transparent 65%);
 }
 
 .exp-avatar-wrap {
   display: flex;
   align-items: center;
-  gap: 18px;
+  gap: 14px;
+  min-width: 0;
 }
 
-.exp-avatar {
-  width: 56px;
-  height: 56px;
-  background: rgba(255, 255, 255, 0.14);
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  border-radius: 50%;
+.exp-avatar-monogram {
+  width: 50px;
+  height: 50px;
+  border-radius: 12px;
+  background: rgba(20, 184, 166, 0.14);
+  border: 1px solid rgba(20, 184, 166, 0.35);
+  color: var(--accent-primary);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 1.15rem;
+  font-family: var(--font-mono);
+  font-size: 1.05rem;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: -0.02em;
   flex-shrink: 0;
+}
+
+.exp-identity {
+  min-width: 0;
+}
+
+.exp-identity-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 5px;
 }
 
 .exp-identity h2 {
   margin: 0;
-  font-size: 1.35rem;
+  font-size: 1.18rem;
   font-weight: 700;
-  color: #ffffff;
+  color: var(--text-primary);
+  letter-spacing: -0.02em;
 }
 
-.exp-identity p {
-  margin: 4px 0 0;
-  opacity: 0.82;
-  font-size: 0.85rem;
+.exp-identity-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.exp-sid-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
+}
+
+.exp-sid-pill:hover {
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+}
+
+.exp-sid-pill.copied {
+  border-color: var(--color-success);
+  color: var(--color-success);
+  background: rgba(34, 197, 94, 0.08);
+}
+
+.exp-kpi-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.exp-kpi-box {
+  padding: 9px 14px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  min-width: 130px;
+}
+
+.exp-kpi-box-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  margin-bottom: 3px;
+}
+
+.exp-kpi-box-value {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+/* 4-column hairline-divided dossier grid */
+.exp-dossier-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-top: 1px solid var(--border-subtle);
+}
+
+.exp-dossier-tile {
+  padding: 16px 20px;
+  min-width: 0;
+}
+
+.exp-dossier-tile + .exp-dossier-tile {
+  border-left: 1px solid var(--border-subtle);
+}
+
+.exp-tile-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--text-muted);
+  margin: 0 0 10px 0;
 }
 
 .exp-detail-row {
-  padding: 9px 0;
   display: flex;
   justify-content: space-between;
-  gap: 12px;
-  border-bottom: 1px solid var(--border-color);
-  font-size: 0.875rem;
-}
-
-.exp-detail-row:last-child {
-  border-bottom: none;
-  padding-bottom: 0;
+  align-items: baseline;
+  gap: 10px;
+  padding: 5px 0;
+  font-size: 0.82rem;
 }
 
 .exp-detail-row strong {
-  color: var(--text-secondary);
+  color: var(--text-muted);
   font-weight: 500;
+  flex-shrink: 0;
 }
 
-.exp-edit-panel {
-  margin-top: 16px;
-  padding: 20px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-color);
-  background: var(--surface-subtle);
+.exp-detail-row span {
+  color: var(--text-primary);
+  text-align: right;
+  word-break: break-word;
+}
+
+.exp-dossier-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
 }
 
 .exp-inline-form {
-  margin-top: 20px;
-  padding: 16px;
+  padding: 16px 20px;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.exp-edit-panel {
+  padding: 18px 20px;
+  background: var(--bg-panel);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
-  background: var(--surface-subtle);
+}
+
+@media (max-width: 1100px) {
+  .exp-dossier-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .exp-dossier-tile:nth-child(3) {
+    border-left: none;
+  }
+
+  .exp-dossier-tile:nth-child(n + 3) {
+    border-top: 1px solid var(--border-subtle);
+  }
+}
+
+@media (max-width: 640px) {
+  .exp-dossier-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .exp-dossier-tile + .exp-dossier-tile {
+    border-left: none;
+    border-top: 1px solid var(--border-subtle);
+  }
 }

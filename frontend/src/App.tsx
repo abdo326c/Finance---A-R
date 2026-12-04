@@ -23,31 +23,52 @@ const Admin = lazy(() => import('./pages/Admin'));
 const StudentExplorer = lazy(() => import('./pages/StudentExplorer'));
 
 const PageLoader = () => (
-  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '60vh', gap: '12px', color: 'var(--text-secondary)', fontSize: '0.88rem' }}>
+  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '60vh', gap: '12px', color: 'var(--text-muted)', fontSize: '0.86rem' }}>
     <div className="spinner-large" />
     <span>Loading view...</span>
   </div>
 );
 
 const AppLayout = ({ children }: { children: React.ReactNode }) => {
-  const [sidebarOpen, setSidebarOpen] = useState(window.innerWidth > 768);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(
+    () => localStorage.getItem('nu-ar-sidebar-collapsed') === 'true'
+  );
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   useEffect(() => {
     const handleResize = () => {
-      if (window.innerWidth <= 768) setSidebarOpen(false);
-      else setSidebarOpen(true);
+      if (window.innerWidth > 768) {
+        setMobileMenuOpen(false);
+      }
     };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  return (
-    <div className="app-container" style={{ display: 'flex', height: '100vh', width: '100vw', background: 'var(--bg-color)', overflow: 'hidden' }}>
-      <Sidebar isOpen={sidebarOpen} setIsOpen={setSidebarOpen} />
+  const handleToggleSidebar = () => {
+    if (window.innerWidth <= 768) {
+      setMobileMenuOpen((prev) => !prev);
+    } else {
+      setSidebarCollapsed((prev) => {
+        const next = !prev;
+        localStorage.setItem('nu-ar-sidebar-collapsed', String(next));
+        return next;
+      });
+    }
+  };
 
-      <div className="main-content-area" style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0, overflowY: 'auto', overflowX: 'hidden', position: 'relative' }}>
-        <Topbar sidebarOpen={sidebarOpen} onToggleSidebar={() => setSidebarOpen((prev) => !prev)} />
-        <Suspense fallback={<PageLoader />}>{children}</Suspense>
+  return (
+    <div className={`app-layout ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
+      <Sidebar
+        mobileOpen={mobileMenuOpen}
+        setMobileOpen={setMobileMenuOpen}
+      />
+
+      <div className="workspace-column">
+        <Topbar onToggleSidebar={handleToggleSidebar} />
+        <main className="main-content">
+          <Suspense fallback={<PageLoader />}>{children}</Suspense>
+        </main>
       </div>
     </div>
   );

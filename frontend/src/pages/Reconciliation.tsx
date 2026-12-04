@@ -465,28 +465,43 @@ export default function Reconciliation() {
         {result && (
           <div className="stack-lg animate-fade-in">
             <div className="kpi-grid" style={{ marginBottom: 0 }}>
-              <div className="kpi-card">
-                <span className="kpi-label">Clean Matches</span>
-                <div className="kpi-value text-success">{result.matched.length}</div>
+              <div className="stat-card">
+                <div className="stat-label"><span className="kpi-dot emerald" />Clean Matches</div>
+                <div className="stat-value numeric text-success">{result.matched.length}</div>
               </div>
-              <div className="kpi-card">
-                <span className="kpi-label">Mismatched Students</span>
-                <div className="kpi-value text-warning">{result.mismatched.length}</div>
+              <div className="stat-card">
+                <div className="stat-label"><span className="kpi-dot amber" />Mismatched Students</div>
+                <div className="stat-value numeric text-warning">{result.mismatched.length}</div>
               </div>
-              <div className="kpi-card">
-                <span className="kpi-label">Missing in Local</span>
-                <div className="kpi-value text-danger">{result.missing_local.length}</div>
+              <div className="stat-card">
+                <div className="stat-label"><span className="kpi-dot rose" />Missing in Local</div>
+                <div className="stat-value numeric text-danger">{result.missing_local.length}</div>
               </div>
-              <div className="kpi-card">
-                <span className="kpi-label">Missing in External</span>
-                <div className="kpi-value text-primary">{result.missing_ext.length}</div>
+              <div className="stat-card">
+                <div className="stat-label"><span className="kpi-dot teal" />Missing in External</div>
+                <div className="stat-value numeric text-primary">{result.missing_ext.length}</div>
               </div>
             </div>
 
             {result.mismatched.length > 0 && (
-              <div className="card stack-md">
-                <div className="card-header" style={{ marginBottom: 0 }}>
-                  <h3 className="card-title"><AlertTriangle size={17} className="text-warning" /> Mismatched Balances ({result.mismatched.length})</h3>
+              <div className="ledger-sheet">
+                <div className="ledger-telemetry">
+                  <div className="telemetry-metrics">
+                    <div className="telemetry-metric">
+                      <span className="telemetry-label"><AlertTriangle size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />Exception Ledger</span>
+                      <span className="telemetry-value">Mismatched Balances</span>
+                    </div>
+                    <div className="telemetry-metric">
+                      <span className="telemetry-label">Students</span>
+                      <span className="telemetry-value numeric">{result.mismatched.length}</span>
+                    </div>
+                    <div className="telemetry-metric">
+                      <span className="telemetry-label">Abs Discrepancy Sum</span>
+                      <span className="telemetry-value numeric text-danger">
+                        {result.mismatched.reduce((s, m) => s + Math.abs(m.discrepancy), 0).toLocaleString()} EGP
+                      </span>
+                    </div>
+                  </div>
                 </div>
                 <div className="table-wrapper">
                   <table className="data-table">
@@ -503,11 +518,11 @@ export default function Reconciliation() {
                     <tbody>
                       {result.mismatched.map((m, idx) => (
                         <tr key={idx} className={selectedAuditId === m.student_id ? 'recon-selected-row' : ''}>
-                          <td>{m.student_id}</td>
+                          <td className="numeric">{m.student_id}</td>
                           <td>{m.name} {m.is_disputed ? <ShieldAlert size={14} className="text-danger" style={{ verticalAlign: 'middle' }} /> : ''}</td>
-                          <td className="num-col">{m.pc_balance.toLocaleString()}</td>
-                          <td className="num-col">{m.loc_balance.toLocaleString()}</td>
-                          <td className="num-col text-danger" style={{ fontWeight: 700 }}>
+                          <td className="num-col numeric">{m.pc_balance.toLocaleString()}</td>
+                          <td className="num-col numeric">{m.loc_balance.toLocaleString()}</td>
+                          <td className="num-col numeric text-danger" style={{ fontWeight: 700 }}>
                             {m.discrepancy > 0 ? '+' : ''}{m.discrepancy.toLocaleString()}
                           </td>
                           <td>
@@ -530,9 +545,24 @@ export default function Reconciliation() {
             )}
 
             {result.missing_local.length > 0 && (
-              <div className="card stack-md">
-                <div className="card-header" style={{ marginBottom: 0 }}>
-                  <h3 className="card-title"><AlertCircle size={17} className="text-danger" /> Missing in Local A/R ({result.missing_local.length})</h3>
+              <div className="ledger-sheet">
+                <div className="ledger-telemetry">
+                  <div className="telemetry-metrics">
+                    <div className="telemetry-metric">
+                      <span className="telemetry-label"><AlertCircle size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />External Only</span>
+                      <span className="telemetry-value">Missing in Local A/R</span>
+                    </div>
+                    <div className="telemetry-metric">
+                      <span className="telemetry-label">Students</span>
+                      <span className="telemetry-value numeric">{result.missing_local.length}</span>
+                    </div>
+                    <div className="telemetry-metric">
+                      <span className="telemetry-label">Ext Balance Sum</span>
+                      <span className="telemetry-value numeric">
+                        {result.missing_local.reduce((s, m) => s + m.pc_balance, 0).toLocaleString()} EGP
+                      </span>
+                    </div>
+                  </div>
                 </div>
                 <div className="table-wrapper">
                   <table className="data-table">
@@ -548,11 +578,11 @@ export default function Reconciliation() {
                     <tbody>
                       {result.missing_local.map((m, idx) => (
                         <tr key={idx}>
-                          <td>{m.student_id}</td>
+                          <td className="numeric">{m.student_id}</td>
                           <td>{m.name}</td>
-                          <td className="num-col">{m.pc_charges.toLocaleString()}</td>
-                          <td className="num-col">{m.pc_payments.toLocaleString()}</td>
-                          <td className="num-col">{m.pc_balance.toLocaleString()}</td>
+                          <td className="num-col numeric">{m.pc_charges.toLocaleString()}</td>
+                          <td className="num-col numeric">{m.pc_payments.toLocaleString()}</td>
+                          <td className="num-col numeric">{m.pc_balance.toLocaleString()}</td>
                         </tr>
                       ))}
                     </tbody>

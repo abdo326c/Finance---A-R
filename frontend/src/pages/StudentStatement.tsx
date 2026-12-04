@@ -140,8 +140,8 @@ export default function StudentStatement() {
         }
       />
 
-      <div className="stack-lg">
-        <form onSubmit={handleSearchSubmit} className="card">
+      <div className="ledger-sheet">
+        <form onSubmit={handleSearchSubmit} className="ledger-toolbar" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '14px', padding: '16px 20px' }}>
           <div className="form-grid cols-auto">
             <div className="form-group">
               <label>Student (ID or Name)</label>
@@ -175,7 +175,7 @@ export default function StudentStatement() {
             </div>
           </div>
 
-          <div className="form-actions">
+          <div className="form-actions" style={{ marginTop: 0 }}>
             <button type="submit" className="btn-primary" disabled={loading || (!sid && !sysRef && !bankRef)}>
               {loading ? <span className="spinner-small" /> : <Search size={16} />}
               Search Transactions
@@ -184,7 +184,7 @@ export default function StudentStatement() {
         </form>
 
         {hasSearched && !loading && transactions.length === 0 && (
-          <div className="empty-state">
+          <div className="empty-state" style={{ border: 'none', borderRadius: 0 }}>
             <div className="empty-state-icon"><FileText size={20} /></div>
             <h3>No Transactions Found</h3>
             <p>No statement records matched the entered student or reference filters.</p>
@@ -192,57 +192,73 @@ export default function StudentStatement() {
         )}
 
         {transactions.length > 0 && (
-          <div className="stack-md animate-fade-in">
-            {sid && (
-              <div className="kpi-grid kpi-grid-3" style={{ marginBottom: 0 }}>
-                <div className="kpi-card">
-                  <span className="kpi-label">Total Debit</span>
-                  <div className="kpi-value text-danger">{formatCurrency(metrics.total_debit)}</div>
+          <div className="animate-fade-in">
+            <div className="ledger-telemetry">
+              <div className="telemetry-metrics">
+                <div className="telemetry-metric">
+                  <span className="telemetry-label">Transactions</span>
+                  <span className="telemetry-value numeric">{transactions.length}</span>
                 </div>
-                <div className="kpi-card">
-                  <span className="kpi-label">Total Credit</span>
-                  <div className="kpi-value text-success">{formatCurrency(metrics.total_credit)}</div>
-                </div>
-                <div className="kpi-card kpi-card-highlight">
-                  <span className="kpi-label">Net Balance Due</span>
-                  <div className="kpi-value">{formatCurrency(metrics.net_balance)}</div>
-                </div>
+                {sid && (
+                  <>
+                    <div className="telemetry-metric">
+                      <span className="telemetry-label">Total Debit</span>
+                      <span className="telemetry-value numeric text-danger">{formatCurrency(metrics.total_debit)}</span>
+                    </div>
+                    <div className="telemetry-metric">
+                      <span className="telemetry-label">Total Credit</span>
+                      <span className="telemetry-value numeric text-success">{formatCurrency(metrics.total_credit)}</span>
+                    </div>
+                    <div className="telemetry-metric">
+                      <span className="telemetry-label">Net Balance Due</span>
+                      <span className="telemetry-value numeric text-primary">{formatCurrency(metrics.net_balance)}</span>
+                    </div>
+                  </>
+                )}
               </div>
-            )}
+              {sid && (
+                <div className="row-gap">
+                  <button type="button" onClick={() => downloadFile('pdf')} className="btn-secondary btn-sm">
+                    <FileText size={14} /> PDF
+                  </button>
+                  <button type="button" onClick={() => downloadFile('excel')} className="btn-teal-soft btn-sm">
+                    <Download size={14} /> Excel
+                  </button>
+                </div>
+              )}
+            </div>
 
-            <div className="card card-flush">
-              <div className="table-wrapper" style={{ border: 'none', borderRadius: 0 }}>
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>Date</th>
-                      <th>Ref No</th>
-                      <th>Term / Year</th>
-                      <th>Type</th>
-                      <th>Description</th>
-                      <th className="num-col">Debit</th>
-                      <th className="num-col">Credit</th>
+            <div className="table-wrapper">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Ref No</th>
+                    <th>Term / Year</th>
+                    <th>Type</th>
+                    <th>Description</th>
+                    <th className="num-col">Debit</th>
+                    <th className="num-col">Credit</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {transactions.map((t, idx) => (
+                    <tr key={idx}>
+                      <td className="numeric">{t.Date}</td>
+                      <td className="numeric"><strong>{t['Ref No']}</strong></td>
+                      <td>{t.Term} {t.Year}</td>
+                      <td><span className={`badge ${getBadgeClass(t.Type)}`}>{t.Type}</span></td>
+                      <td>{t.Description}</td>
+                      <td className={`num-col numeric ${t.Debit > 0 ? 'text-danger' : 'text-muted'}`} style={{ fontWeight: t.Debit > 0 ? 600 : 400 }}>
+                        {t.Debit > 0 ? formatCurrency(t.Debit) : '—'}
+                      </td>
+                      <td className={`num-col numeric ${t.Credit > 0 ? 'text-success' : 'text-muted'}`} style={{ fontWeight: t.Credit > 0 ? 600 : 400 }}>
+                        {t.Credit > 0 ? formatCurrency(t.Credit) : '—'}
+                      </td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    {transactions.map((t, idx) => (
-                      <tr key={idx}>
-                        <td>{t.Date}</td>
-                        <td><strong>{t['Ref No']}</strong></td>
-                        <td>{t.Term} {t.Year}</td>
-                        <td><span className={`badge ${getBadgeClass(t.Type)}`}>{t.Type}</span></td>
-                        <td>{t.Description}</td>
-                        <td className={`num-col ${t.Debit > 0 ? 'text-danger' : 'text-muted'}`} style={{ fontWeight: t.Debit > 0 ? 600 : 400 }}>
-                          {t.Debit > 0 ? formatCurrency(t.Debit) : '—'}
-                        </td>
-                        <td className={`num-col ${t.Credit > 0 ? 'text-success' : 'text-muted'}`} style={{ fontWeight: t.Credit > 0 ? 600 : 400 }}>
-                          {t.Credit > 0 ? formatCurrency(t.Credit) : '—'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </div>
         )}

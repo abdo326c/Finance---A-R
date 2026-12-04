@@ -1,17 +1,14 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  Award,
   BarChart3,
   Building2,
   Calculator,
   FileSpreadsheet,
+  Landmark,
   PieChart as PieChartIcon,
-  Receipt,
   RotateCcw,
-  Scale,
   UserPlus,
-  Wallet,
 } from 'lucide-react';
 import {
   BarChart,
@@ -92,7 +89,7 @@ export default function Dashboard() {
 
   const formatCurrency = (value: number) => `EGP ${formatNumber(value)}`;
 
-  const PIE_COLORS = ['#16325b', '#2b5c8f', '#157347', '#b4822c', '#64748b'];
+  const PIE_COLORS = ['#14b8a6', '#f59e0b', '#60a5fa', '#22c55e', '#a78bfa'];
   const hasFilters = term !== 'All Terms' || year !== 'All Years' || college !== 'All Colleges';
 
   const breakdown = data?.breakdown ?? [];
@@ -106,6 +103,15 @@ export default function Dashboard() {
     }),
     { Students: 0, Tuition_Billed: 0, Discounts: 0, Payments: 0, Net_Balance: 0 }
   );
+
+  const gross = data?.metrics.gross_billed || 0;
+  const collected = data?.metrics.total_payments || 0;
+  const discounts = data?.metrics.total_discounts || 0;
+  const openDue = Math.max(data?.metrics.net_balance || 0, 0);
+  const splitDenom = Math.max(collected + discounts + openDue, gross, 1);
+  const collectedShare = Math.round((collected / splitDenom) * 100);
+  const discountShare = Math.round((discounts / splitDenom) * 100);
+  const dueShare = Math.max(0, 100 - collectedShare - discountShare);
 
   const netExpected = data
     ? Math.max(data.metrics.gross_billed - data.metrics.total_discounts, 0)
@@ -133,7 +139,7 @@ export default function Dashboard() {
                 <UserPlus size={15} />
                 Registration
               </Link>
-              <Link to="/bulk" className="btn-secondary">
+              <Link to="/bulk" className="btn-teal-soft">
                 <FileSpreadsheet size={15} />
                 Bulk Upload
               </Link>
@@ -142,7 +148,7 @@ export default function Dashboard() {
         }
       />
 
-      <div className="card dash-filters-bar">
+      <div className="card" style={{ marginBottom: '1rem', padding: '0.85rem 1.15rem' }}>
         <div className="filter-bar">
           <div className="form-group">
             <label htmlFor="dash-term">Term</label>
@@ -198,68 +204,96 @@ export default function Dashboard() {
         </div>
       ) : data ? (
         <>
-          <div className="kpi-grid">
-            <div className="kpi-card">
-              <div className="kpi-top">
-                <span className="kpi-label">Gross Billed</span>
-                <span className="dash-icon-badge dash-icon-navy">
-                  <Receipt size={16} />
-                </span>
+          {/* 60/40 Bento Hero Architecture matching Fawry Query */}
+          <div className="dash-bento-hero">
+            <div className="hero-treasury-card">
+              <div className="hero-metric-top">
+                <div>
+                  <span className="hero-eyebrow">
+                    <Landmark size={13} /> Gross Tuition Billed
+                  </span>
+                  <div className="hero-currency-value">
+                    {formatCurrency(data.metrics.gross_billed)}
+                  </div>
+                </div>
+
+                <Link to="/explorer" className="hero-tx-pill" title="Open Student Explorer">
+                  <span className="hero-tx-pill-label">Total Students</span>
+                  <span className="hero-tx-pill-val">{data.metrics.total_students.toLocaleString()}</span>
+                </Link>
               </div>
-              <div className="kpi-value dash-kpi-amount">
-                <span className="dash-kpi-currency">EGP</span>
-                <span>{formatNumber(data.metrics.gross_billed)}</span>
-              </div>
-              <div className="kpi-sub">
-                {data.metrics.total_students.toLocaleString()} students ({data.metrics.active_count.toLocaleString()} active)
+
+              <div className="hero-split-box">
+                <div className="split-track" role="img" aria-label="Receivables allocation breakdown">
+                  <div className="split-seg-collected" style={{ width: `${collectedShare}%` }} />
+                  <div className="split-seg-discount" style={{ width: `${discountShare}%` }} />
+                  <div className="split-seg-due" style={{ width: `${dueShare}%` }} />
+                </div>
+                <div className="split-legend">
+                  <span className="split-legend-item">
+                    <span className="kpi-dot is-primary" /> Collected ({collectedShare}%)
+                  </span>
+                  <span className="split-legend-item">
+                    <span className="kpi-dot is-warning" /> Scholarships ({discountShare}%)
+                  </span>
+                  <span className="split-legend-item">
+                    <span className="kpi-dot is-info" /> Open Receivable ({dueShare}%)
+                  </span>
+                </div>
               </div>
             </div>
 
-            <div className="kpi-card">
-              <div className="kpi-top">
-                <span className="kpi-label">Total Scholarships</span>
-                <span className="dash-icon-badge dash-icon-amber">
-                  <Award size={16} />
-                </span>
+            <div className="health-quadrant-grid">
+              <div className="stat-card">
+                <div className="kpi-top">
+                  <span className="kpi-label-row">
+                    <span className={`kpi-dot ${data.metrics.net_balance > 0 ? 'is-danger' : 'is-success'}`} />
+                    <span className="kpi-label">Net Balance Due</span>
+                  </span>
+                </div>
+                <div className={`kpi-value ${data.metrics.net_balance > 0 ? 'text-danger' : 'text-success'}`}>
+                  {formatCurrency(data.metrics.net_balance)}
+                </div>
+                <div className="kpi-sub">
+                  {data.metrics.net_balance > 0 ? 'Outstanding receivable' : 'No open balance'}
+                </div>
               </div>
-              <div className="kpi-value dash-kpi-amount">
-                <span className="dash-kpi-currency">EGP</span>
-                <span>{formatNumber(data.metrics.total_discounts)}</span>
-              </div>
-              <div className="kpi-sub">
-                {discountPct}% of gross tuition billed
-              </div>
-            </div>
 
-            <div className="kpi-card">
-              <div className="kpi-top">
-                <span className="kpi-label">Total Payments</span>
-                <span className="dash-icon-badge dash-icon-green">
-                  <Wallet size={16} />
-                </span>
+              <div className="stat-card">
+                <div className="kpi-top">
+                  <span className="kpi-label-row">
+                    <span className="kpi-dot is-success" />
+                    <span className="kpi-label">Total Collected</span>
+                  </span>
+                </div>
+                <div className="kpi-value">{formatCurrency(data.metrics.total_payments)}</div>
+                <div className="kpi-sub">{collectionPct}% of net receivable</div>
               </div>
-              <div className="kpi-value dash-kpi-amount">
-                <span className="dash-kpi-currency">EGP</span>
-                <span>{formatNumber(data.metrics.total_payments)}</span>
-              </div>
-              <div className="kpi-sub">
-                {collectionPct}% collected of net receivables
-              </div>
-            </div>
 
-            <div className="kpi-card">
-              <div className="kpi-top">
-                <span className="kpi-label">Net Balance Due</span>
-                <span className="dash-icon-badge dash-icon-slate">
-                  <Scale size={16} />
-                </span>
+              <div className="stat-card">
+                <div className="kpi-top">
+                  <span className="kpi-label-row">
+                    <span className="kpi-dot is-warning" />
+                    <span className="kpi-label">Total Scholarships</span>
+                  </span>
+                </div>
+                <div className="kpi-value">{formatCurrency(data.metrics.total_discounts)}</div>
+                <div className="kpi-sub">{discountPct}% of gross billed</div>
               </div>
-              <div className="kpi-value dash-kpi-amount">
-                <span className="dash-kpi-currency">EGP</span>
-                <span>{formatNumber(data.metrics.net_balance)}</span>
-              </div>
-              <div className="kpi-sub">
-                {data.metrics.net_balance > 0 ? 'Outstanding student receivable' : 'No open receivable balance'}
+
+              <div className="stat-card">
+                <div className="kpi-top">
+                  <span className="kpi-label-row">
+                    <span className="kpi-dot is-primary" />
+                    <span className="kpi-label">Active Cohort Rate</span>
+                  </span>
+                </div>
+                <div className="kpi-value">
+                  {data.metrics.active_count.toLocaleString()}
+                </div>
+                <div className="kpi-sub">
+                  of {data.metrics.total_students.toLocaleString()} enrolled students
+                </div>
               </div>
             </div>
           </div>
@@ -267,7 +301,7 @@ export default function Dashboard() {
           {breakdown.length === 0 ? (
             <div className="empty-state">
               <div className="empty-state-icon">
-                <BarChart3 size={22} />
+                <BarChart3 size={20} />
               </div>
               <h3>No Financial Activity Recorded Yet</h3>
               <p>
@@ -310,29 +344,29 @@ export default function Dashboard() {
                   <div className="card-header">
                     <h2 className="card-title"><BarChart3 size={16} /> Revenue Breakdown by College</h2>
                   </div>
-                  <div style={{ width: '100%', height: 320 }}>
+                  <div style={{ width: '100%', height: 300 }}>
                     <ResponsiveContainer>
-                      <BarChart data={breakdown} margin={{ top: 12, right: 16, left: 8, bottom: 4 }}>
+                      <BarChart data={breakdown} margin={{ top: 10, right: 16, left: 8, bottom: 4 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke="var(--border-color)" vertical={false} />
-                        <XAxis dataKey="College" stroke="var(--text-secondary)" tick={{ fontSize: 12 }} />
+                        <XAxis dataKey="College" stroke="var(--text-muted)" tick={{ fontSize: 12 }} />
                         <YAxis
-                          stroke="var(--text-secondary)"
+                          stroke="var(--text-muted)"
                           tick={{ fontSize: 12 }}
                           tickFormatter={(v) => `${(v / 1000000).toFixed(1)}M`}
                         />
                         <RechartsTooltip
                           formatter={(value) => formatCurrency(Number(value ?? 0))}
                           contentStyle={{
-                            backgroundColor: 'var(--surface-color)',
+                            backgroundColor: 'var(--bg-elevated)',
                             borderColor: 'var(--border-strong)',
-                            borderRadius: '8px',
-                            boxShadow: 'var(--shadow-md)',
+                            borderRadius: '10px',
+                            boxShadow: 'var(--shadow-modal)',
                           }}
                         />
-                        <Legend wrapperStyle={{ paddingTop: '14px', fontSize: '12px' }} />
-                        <Bar dataKey="Tuition_Billed" name="Gross Tuition" fill="#16325b" radius={[4, 4, 0, 0]} />
-                        <Bar dataKey="Discounts" name="Scholarships" fill="#b42318" radius={[4, 4, 0, 0]} />
-                        <Bar dataKey="Payments" name="Collected" fill="#157347" radius={[4, 4, 0, 0]} />
+                        <Legend wrapperStyle={{ paddingTop: '12px', fontSize: '12px' }} />
+                        <Bar dataKey="Tuition_Billed" name="Gross Tuition" fill="#14b8a6" radius={[4, 4, 0, 0]} />
+                        <Bar dataKey="Discounts" name="Scholarships" fill="#f59e0b" radius={[4, 4, 0, 0]} />
+                        <Bar dataKey="Payments" name="Collected" fill="#22c55e" radius={[4, 4, 0, 0]} />
                       </BarChart>
                     </ResponsiveContainer>
                   </div>
@@ -342,15 +376,15 @@ export default function Dashboard() {
                   <div className="card-header">
                     <h2 className="card-title"><PieChartIcon size={16} /> Students by College</h2>
                   </div>
-                  <div style={{ width: '100%', height: 320 }}>
+                  <div style={{ width: '100%', height: 300 }}>
                     <ResponsiveContainer>
                       <PieChart>
                         <Pie
                           data={breakdown}
                           cx="50%"
                           cy="46%"
-                          innerRadius={66}
-                          outerRadius={104}
+                          innerRadius={62}
+                          outerRadius={98}
                           paddingAngle={3}
                           dataKey="Students"
                           nameKey="College"
@@ -362,9 +396,9 @@ export default function Dashboard() {
                         </Pie>
                         <RechartsTooltip
                           contentStyle={{
-                            backgroundColor: 'var(--surface-color)',
+                            backgroundColor: 'var(--bg-elevated)',
                             borderColor: 'var(--border-strong)',
-                            borderRadius: '8px',
+                            borderRadius: '10px',
                           }}
                         />
                         <Legend wrapperStyle={{ fontSize: '12px' }} />
@@ -374,11 +408,27 @@ export default function Dashboard() {
                 </div>
               </div>
 
-              <div className="card card-flush">
-                <div className="card-header" style={{ padding: '16px 20px', marginBottom: 0 }}>
-                  <h2 className="card-title"><Building2 size={16} /> Detailed Revenue Breakdown</h2>
+              <div className="ledger-sheet">
+                <div className="ledger-telemetry">
+                  <span className="card-title"><Building2 size={15} /> Detailed Revenue Breakdown</span>
+                  <div className="telemetry-group">
+                    <div className="telemetry-metric">
+                      <span className="telemetry-label">Colleges:</span>
+                      <span className="telemetry-value">{breakdown.length}</span>
+                    </div>
+                    <div className="telemetry-metric">
+                      <span className="telemetry-label">Net Billed:</span>
+                      <span className="telemetry-value">{formatCurrency(totals.Tuition_Billed - totals.Discounts)}</span>
+                    </div>
+                    <div className="telemetry-metric">
+                      <span className="telemetry-label">Net Due:</span>
+                      <span className={`telemetry-value ${totals.Net_Balance > 0 ? 'text-danger' : 'text-success'}`}>
+                        {formatCurrency(totals.Net_Balance)}
+                      </span>
+                    </div>
+                  </div>
                 </div>
-                <div className="table-wrapper" style={{ border: 'none', borderRadius: 0 }}>
+                <div className="table-wrapper">
                   <table className="data-table">
                     <thead>
                       <tr>

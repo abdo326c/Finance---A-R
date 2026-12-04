@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Search, Download, FileText, Medal, Edit3, Save, User, Users, GraduationCap, Mail, HeartHandshake, AlertTriangle, Calculator, DollarSign, Unlock } from 'lucide-react';
+import { Search, Download, FileText, Medal, Edit3, Save, User, Users, GraduationCap, Mail, HeartHandshake, AlertTriangle, Calculator, DollarSign, Unlock, Copy, Check } from 'lucide-react';
 import './StudentExplorer.css';
 import { api } from '../utils/api';
 import { useLookups } from '../context/useLookups';
@@ -55,14 +55,20 @@ interface StudentProfileResponse {
   }>;
 }
 
-const STATUS_COLORS: Record<string, string> = {
-  "Active": "background-color: #d4edda; color: #155724; border: 1px solid #c3e6cb;",
-  "Semester Withdraw": "background-color: #fff3cd; color: #856404; border: 1px solid #ffeeba;",
-  "Inactive": "background-color: #f8d7da; color: #721c24; border: 1px solid #f5c6cb;",
-  "Graduated": "background-color: #d1ecf1; color: #0c5460; border: 1px solid #bee5eb;",
-  "Program Withdraw": "background-color: #e2e3e5; color: #383d41; border: 1px solid #d6d8db;",
-  "Test": "background-color: #f8f9fa; color: #6c757d; border: 1px dashed #6c757d;"
-};
+function getStatusBadgeClass(status: string): string {
+  switch (status) {
+    case 'Active':
+      return 'badge-success';
+    case 'Semester Withdraw':
+      return 'badge-warning';
+    case 'Inactive':
+      return 'badge-danger';
+    case 'Graduated':
+      return 'badge-info';
+    default:
+      return 'badge-neutral';
+  }
+}
 
 export default function StudentExplorer() {
   const navigate = useNavigate();
@@ -173,6 +179,14 @@ export default function StudentExplorer() {
     return name ? name.split(' ').slice(0,2).map(n => n[0]).join('').toUpperCase() : 'NU';
   };
 
+  const [copiedSid, setCopiedSid] = useState(false);
+
+  const handleCopyId = (id: number) => {
+    navigator.clipboard.writeText(String(id));
+    setCopiedSid(true);
+    setTimeout(() => setCopiedSid(false), 1800);
+  };
+
   return (
     <div className="page-container">
       <PageHeader
@@ -236,34 +250,79 @@ export default function StudentExplorer() {
 
       {profile && (
         <div className="stack-lg animate-fade-in">
-          <div className="exp-profile-banner">
-            <div className="exp-avatar-wrap">
-              <div className="exp-avatar">{getInitials(profile.student.name)}</div>
-              <div className="exp-identity">
-                <div className="row-gap">
-                  <h2>{profile.student.name}</h2>
-                  {profile.financial_status === 'Financial Hold' && (
-                    <span className="badge badge-danger">
-                      <AlertTriangle size={12} /> FINANCIAL HOLD
-                    </span>
-                  )}
+          <div className="exp-dossier">
+            <div className="exp-dossier-banner">
+              <div className="exp-avatar-wrap">
+                <div className="exp-avatar-monogram">{getInitials(profile.student.name)}</div>
+                <div className="exp-identity">
+                  <div className="exp-identity-top">
+                    <h2>{profile.student.name}</h2>
+                    <span className={`badge ${getStatusBadgeClass(profile.status)}`}>{profile.status}</span>
+                    {profile.financial_status === 'Financial Hold' && (
+                      <span className="badge badge-danger">
+                        <AlertTriangle size={11} /> FINANCIAL HOLD
+                      </span>
+                    )}
+                  </div>
+                  <div className="exp-identity-meta">
+                    <button
+                      type="button"
+                      className={`exp-sid-pill ${copiedSid ? 'copied' : ''}`}
+                      onClick={() => handleCopyId(profile.student.id)}
+                      title="Click to copy Student ID"
+                    >
+                      <span>ID {profile.student.id}</span>
+                      {copiedSid ? <Check size={12} /> : <Copy size={12} />}
+                    </button>
+                    <span>Admit Year: {profile.student.admit_year || '—'}</span>
+                  </div>
                 </div>
-                <p>Student ID: <b>{profile.student.id}</b> &middot; Admit Year: {profile.student.admit_year || '—'}</p>
+              </div>
+
+              <div className="exp-kpi-strip">
+                <div className="exp-kpi-box">
+                  <span className="exp-kpi-box-label"><GraduationCap size={12} /> College</span>
+                  <div className="exp-kpi-box-value">{profile.student.college || '—'}</div>
+                </div>
+                <div className="exp-kpi-box">
+                  <span className="exp-kpi-box-label"><FileText size={12} /> Program</span>
+                  <div className="exp-kpi-box-value">{profile.student.program || '—'}</div>
+                </div>
+                <div className="exp-kpi-box">
+                  <span className="exp-kpi-box-label"><DollarSign size={12} /> Rate / Hr</span>
+                  <div className="exp-kpi-box-value numeric">
+                    {profile.student.price_per_hr ? `${profile.student.price_per_hr.toLocaleString()} EGP` : '—'}
+                  </div>
+                </div>
               </div>
             </div>
 
-            <span
-              className="badge"
-              style={{
-                padding: '6px 14px',
-                fontSize: '0.78rem',
-                ...(STATUS_COLORS[profile.status]
-                  ? Object.fromEntries(STATUS_COLORS[profile.status].split(';').filter(Boolean).map(s => s.split(':').map(v => v.trim())))
-                  : { backgroundColor: '#e2e3e5', color: '#383d41' })
-              }}
-            >
-              {profile.status}
-            </span>
+            <div className="exp-dossier-footer">
+              <div className="row-gap">
+                <button type="button" className="btn-secondary btn-sm" onClick={() => navigate(`/statement?sid=${profile.student.id}`)}>
+                  <FileText size={14} /> Statement of Account
+                </button>
+                <button type="button" className="btn-secondary btn-sm" onClick={() => navigate(`/scholarships?sid=${profile.student.id}`)}>
+                  <Medal size={14} /> Scholarships
+                </button>
+                {canEdit && (
+                  <button type="button" className="btn-secondary btn-sm" onClick={() => navigate(`/operations?sid=${profile.student.id}`)}>
+                    <Calculator size={14} /> Post Transaction
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                className="btn-teal-soft btn-sm"
+                onClick={() => {
+                  const csv = `Student ID,Name,College,Program,Email,Mobile\n${profile.student.id},"${profile.student.name}","${profile.student.college}","${profile.student.program}","${profile.student.email}","${profile.student.mobile}"`;
+                  const url = window.URL.createObjectURL(new Blob([csv]));
+                  const a = document.createElement('a'); a.href = url; a.download = `Student_${profile.student.id}_Profile.csv`; a.click();
+                }}
+              >
+                <Download size={14} /> Export Profile CSV
+              </button>
+            </div>
           </div>
 
           {profile.financial_status === 'Financial Hold' && (
@@ -278,31 +337,6 @@ export default function StudentExplorer() {
             </div>
           )}
 
-          <div className="row-gap">
-            <button type="button" className="btn-secondary" onClick={() => navigate(`/statement?sid=${profile.student.id}`)}>
-              <FileText size={15} /> Statement of Account
-            </button>
-            <button type="button" className="btn-secondary" onClick={() => navigate(`/scholarships?sid=${profile.student.id}`)}>
-              <Medal size={15} /> Scholarships
-            </button>
-            {canEdit && (
-              <button type="button" className="btn-secondary" onClick={() => navigate(`/operations?sid=${profile.student.id}`)}>
-                <Calculator size={15} /> Post Transaction
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={() => {
-                const csv = `Student ID,Name,College,Program,Email,Mobile\n${profile.student.id},"${profile.student.name}","${profile.student.college}","${profile.student.program}","${profile.student.email}","${profile.student.mobile}"`;
-                const url = window.URL.createObjectURL(new Blob([csv]));
-                const a = document.createElement('a'); a.href = url; a.download = `Student_${profile.student.id}_Profile.csv`; a.click();
-              }}
-            >
-              <Download size={15} /> Export Profile CSV
-            </button>
-          </div>
-
           <div className="tabs" style={{ marginBottom: 0, alignSelf: 'flex-start' }}>
             <button type="button" className={`tab-btn ${activeTab === 'profile' ? 'active' : ''}`} onClick={() => setActiveTab('profile')}><User size={15} /> Profile Details</button>
             <button type="button" className={`tab-btn ${activeTab === 'history' ? 'active' : ''}`} onClick={() => setActiveTab('history')}><FileText size={15} /> Academic History</button>
@@ -312,63 +346,42 @@ export default function StudentExplorer() {
 
           {activeTab === 'profile' && (
             <div className="stack-md animate-fade-in">
-              <div className="kpi-grid kpi-grid-3" style={{ marginBottom: 0 }}>
-                <div className="kpi-card">
-                  <span className="kpi-label"><GraduationCap size={13} style={{ verticalAlign: '-2px', marginRight: 5 }} />College</span>
-                  <div className="kpi-value" style={{ fontSize: '1.15rem' }}>{profile.student.college || '—'}</div>
-                </div>
-                <div className="kpi-card">
-                  <span className="kpi-label"><FileText size={13} style={{ verticalAlign: '-2px', marginRight: 5 }} />Program</span>
-                  <div className="kpi-value" style={{ fontSize: '1.15rem' }}>{profile.student.program || '—'}</div>
-                </div>
-                <div className="kpi-card">
-                  <span className="kpi-label"><DollarSign size={13} style={{ verticalAlign: '-2px', marginRight: 5 }} />Price / Credit Hour</span>
-                  <div className="kpi-value" style={{ fontSize: '1.15rem' }}>{profile.student.price_per_hr ? `${profile.student.price_per_hr.toLocaleString()} EGP` : '—'}</div>
-                </div>
-              </div>
-
-              <div className="form-grid cols-2">
-                <div className="card">
-                  <div className="card-header">
-                    <h3 className="card-title"><Mail size={16} /> Contact Details</h3>
+              <div className="exp-dossier">
+                <div className="exp-dossier-grid" style={{ borderTop: 'none' }}>
+                  <div className="exp-dossier-tile">
+                    <h3 className="exp-tile-title"><Mail size={13} /> Contact Details</h3>
+                    <div className="exp-detail-row"><strong>Email</strong> <span>{profile.student.email || '—'}</span></div>
+                    <div className="exp-detail-row"><strong>Mobile</strong> <span className="numeric">{profile.student.mobile || '—'}</span></div>
+                    <div className="exp-detail-row"><strong>Admit Year</strong> <span className="numeric">{profile.student.admit_year || '—'}</span></div>
                   </div>
-                  <div className="exp-detail-row"><strong>Email</strong> <span>{profile.student.email || '—'}</span></div>
-                  <div className="exp-detail-row"><strong>Mobile</strong> <span>{profile.student.mobile || '—'}</span></div>
-                  <div className="exp-detail-row"><strong>Admit Year</strong> <span>{profile.student.admit_year || '—'}</span></div>
-                </div>
 
-                <div className="card">
-                  <div className="card-header">
-                    <h3 className="card-title"><User size={16} /> Identification</h3>
+                  <div className="exp-dossier-tile">
+                    <h3 className="exp-tile-title"><User size={13} /> Identification</h3>
+                    <div className="exp-detail-row"><strong>National ID</strong> <span className="numeric">{profile.student.national_id || '—'}</span></div>
+                    <div className="exp-detail-row"><strong>Nationality</strong> <span>{profile.student.nationality || '—'}</span></div>
+                    <div className="exp-detail-row"><strong>Birth Date</strong> <span className="numeric">{profile.student.birth_date || '—'}</span></div>
                   </div>
-                  <div className="exp-detail-row"><strong>National ID</strong> <span>{profile.student.national_id || '—'}</span></div>
-                  <div className="exp-detail-row"><strong>Nationality</strong> <span>{profile.student.nationality || '—'}</span></div>
-                  <div className="exp-detail-row"><strong>Birth Date</strong> <span>{profile.student.birth_date || '—'}</span></div>
-                </div>
 
-                <div className="card">
-                  <div className="card-header">
-                    <h3 className="card-title"><HeartHandshake size={16} /> Sponsorship</h3>
+                  <div className="exp-dossier-tile">
+                    <h3 className="exp-tile-title"><HeartHandshake size={13} /> Sponsorship</h3>
+                    {profile.student.is_sponsored ? (
+                      <div className="exp-detail-row"><strong>Sponsor</strong> <span>{profile.student.sponsor_name || 'Sponsored Student'}</span></div>
+                    ) : (
+                      <div className="text-muted" style={{ fontSize: '0.82rem' }}>Self-funded (No Sponsor)</div>
+                    )}
                   </div>
-                  {profile.student.is_sponsored ? (
-                    <div><b>Sponsored Student</b> (By: {profile.student.sponsor_name})</div>
-                  ) : (
-                    <div className="text-muted">None</div>
-                  )}
-                </div>
 
-                <div className="card">
-                  <div className="card-header">
-                    <h3 className="card-title"><Users size={16} /> Sibling</h3>
+                  <div className="exp-dossier-tile">
+                    <h3 className="exp-tile-title"><Users size={13} /> Sibling</h3>
+                    {profile.student.sibling_id ? (
+                      <div className="stack-md" style={{ gap: '8px' }}>
+                        <div className="exp-detail-row"><strong>Sibling ID</strong> <span className="numeric">{profile.student.sibling_id}</span></div>
+                        <button type="button" className="btn-secondary btn-sm" onClick={() => profile.student.sibling_id && loadProfile(Number(profile.student.sibling_id))}>Jump to Sibling</button>
+                      </div>
+                    ) : (
+                      <div className="text-muted" style={{ fontSize: '0.82rem' }}>No linked sibling</div>
+                    )}
                   </div>
-                  {profile.student.sibling_id ? (
-                    <div className="row-between">
-                      <b>Sibling ID: {profile.student.sibling_id}</b>
-                      <button type="button" className="btn-secondary btn-sm" onClick={() => profile.student.sibling_id && loadProfile(Number(profile.student.sibling_id))}>Jump to Sibling</button>
-                    </div>
-                  ) : (
-                    <div className="text-muted">None</div>
-                  )}
                 </div>
               </div>
 
@@ -456,9 +469,18 @@ export default function StudentExplorer() {
           )}
 
           {activeTab === 'history' && (
-            <div className="card stack-md animate-fade-in">
-              <div className="card-header" style={{ marginBottom: 0 }}>
-                <h3 className="card-title">Academic Status History</h3>
+            <div className="ledger-sheet animate-fade-in">
+              <div className="ledger-telemetry">
+                <div className="telemetry-metrics">
+                  <div className="telemetry-metric">
+                    <span className="telemetry-label">Ledger View</span>
+                    <span className="telemetry-value">Academic Status History</span>
+                  </div>
+                  <div className="telemetry-metric">
+                    <span className="telemetry-label">Entries</span>
+                    <span className="telemetry-value numeric">{profile.status_history.length}</span>
+                  </div>
+                </div>
               </div>
               {profile.status_history.length > 0 ? (
                 <div className="table-wrapper">
@@ -468,15 +490,15 @@ export default function StudentExplorer() {
                       {profile.status_history.map((s, idx) => (
                         <tr key={idx}>
                           <td>{s.term}</td>
-                          <td>{s.year}</td>
-                          <td><span className="badge" style={{ ...(STATUS_COLORS[s.status] ? Object.fromEntries(STATUS_COLORS[s.status].split(';').filter(Boolean).map(st => st.split(':').map(v => v.trim()))) : {}) }}>{s.status}</span></td>
+                          <td className="numeric">{s.year}</td>
+                          <td><span className={`badge ${getStatusBadgeClass(s.status)}`}>{s.status}</span></td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
               ) : (
-                <p className="text-muted">No status history yet.</p>
+                <p className="text-muted" style={{ padding: '20px' }}>No status history yet.</p>
               )}
 
               {canEdit && (
@@ -507,9 +529,18 @@ export default function StudentExplorer() {
           )}
 
           {activeTab === 'fin_history' && (
-            <div className="card stack-md animate-fade-in">
-              <div className="card-header" style={{ marginBottom: 0 }}>
-                <h3 className="card-title">Financial Status History</h3>
+            <div className="ledger-sheet animate-fade-in">
+              <div className="ledger-telemetry">
+                <div className="telemetry-metrics">
+                  <div className="telemetry-metric">
+                    <span className="telemetry-label">Ledger View</span>
+                    <span className="telemetry-value">Financial Status History</span>
+                  </div>
+                  <div className="telemetry-metric">
+                    <span className="telemetry-label">Records</span>
+                    <span className="telemetry-value numeric">{profile.financial_history?.length ?? 0}</span>
+                  </div>
+                </div>
               </div>
               {profile.financial_history && profile.financial_history.length > 0 ? (
                 <div className="table-wrapper">
@@ -519,14 +550,14 @@ export default function StudentExplorer() {
                       {profile.financial_history.map((h, idx) => (
                         <tr key={idx}>
                           <td>{h.term}</td>
-                          <td>{h.year}</td>
+                          <td className="numeric">{h.year}</td>
                           <td>
                             <span className={`badge ${h.status === 'Good Standing' || h.status === 'Cleared' ? 'badge-success' : h.status === 'Financial Hold' ? 'badge-danger' : 'badge-info'}`}>
                               {h.status}
                             </span>
                           </td>
                           <td>{h.comment}</td>
-                          <td>{new Date(h.created_at).toLocaleString()}</td>
+                          <td className="numeric">{new Date(h.created_at).toLocaleString()}</td>
                           <td>{h.created_by}</td>
                         </tr>
                       ))}
@@ -534,7 +565,7 @@ export default function StudentExplorer() {
                   </table>
                 </div>
               ) : (
-                <p className="text-muted">No financial status history found. Student is implicitly in Good Standing.</p>
+                <p className="text-muted" style={{ padding: '20px' }}>No financial status history found. Student is implicitly in Good Standing.</p>
               )}
 
               {canEdit && (
@@ -588,9 +619,18 @@ export default function StudentExplorer() {
           )}
 
           {activeTab === 'scholarships' && (
-            <div className="card stack-md animate-fade-in">
-              <div className="card-header" style={{ marginBottom: 0 }}>
-                <h3 className="card-title">Scholarships (All Terms)</h3>
+            <div className="ledger-sheet animate-fade-in">
+              <div className="ledger-telemetry">
+                <div className="telemetry-metrics">
+                  <div className="telemetry-metric">
+                    <span className="telemetry-label">Ledger View</span>
+                    <span className="telemetry-value">Scholarships (All Terms)</span>
+                  </div>
+                  <div className="telemetry-metric">
+                    <span className="telemetry-label">Awards</span>
+                    <span className="telemetry-value numeric">{profile.scholarships.length}</span>
+                  </div>
+                </div>
               </div>
               {profile.scholarships.length > 0 ? (
                 <div className="table-wrapper">
@@ -600,9 +640,9 @@ export default function StudentExplorer() {
                       {profile.scholarships.map((s, idx) => (
                         <tr key={idx}>
                           <td>{s.term}</td>
-                          <td>{s.year}</td>
+                          <td className="numeric">{s.year}</td>
                           <td>{s.name}</td>
-                          <td className="num-col">{s.percentage.toFixed(1)}%</td>
+                          <td className="num-col numeric">{s.percentage.toFixed(1)}%</td>
                           <td><span className={`badge ${s.is_active ? 'badge-active' : 'badge-inactive'}`}>{s.is_active ? 'Active' : 'Inactive'}</span></td>
                         </tr>
                       ))}
@@ -610,7 +650,7 @@ export default function StudentExplorer() {
                   </table>
                 </div>
               ) : (
-                <p className="text-muted">No scholarships found for this student.</p>
+                <p className="text-muted" style={{ padding: '20px' }}>No scholarships found for this student.</p>
               )}
             </div>
           )}
