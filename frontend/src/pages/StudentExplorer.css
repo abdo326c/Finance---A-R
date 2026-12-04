@@ -61,7 +61,7 @@
   flex-wrap: wrap;
   gap: 18px;
   padding: 20px 22px;
-  background: linear-gradient(135deg, rgba(20, 184, 166, 0.06) 0%, transparent 65%);
+  background: linear-gradient(135deg, var(--primary-soft) 0%, transparent 65%);
 }
 
 .exp-avatar-wrap {
@@ -75,9 +75,9 @@
   width: 50px;
   height: 50px;
   border-radius: 12px;
-  background: rgba(20, 184, 166, 0.14);
-  border: 1px solid rgba(20, 184, 166, 0.35);
-  color: var(--accent-primary);
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-border);
+  color: var(--primary);
   display: flex;
   align-items: center;
   justify-content: center;

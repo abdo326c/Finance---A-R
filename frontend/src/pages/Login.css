@@ -115,7 +115,7 @@
   text-decoration: underline;
 }
 
-/* Right Forest-Ink Editorial Showcase Panel */
+/* Right Burnt-Copper Editorial Showcase Panel */
 .auth-right-showcase {
   position: relative;
   display: flex;
@@ -123,9 +123,9 @@
   justify-content: space-between;
   padding: 2.35rem;
   background:
-    radial-gradient(circle at 20% 20%, rgba(20, 184, 166, 0.2), transparent 55%),
-    radial-gradient(circle at 85% 85%, rgba(245, 158, 11, 0.1), transparent 50%),
-    linear-gradient(155deg, #0d1d1c 0%, #0b0e14 60%, #101520 100%);
+    radial-gradient(circle at 20% 20%, rgba(234, 88, 12, 0.24), transparent 55%),
+    radial-gradient(circle at 85% 85%, rgba(251, 146, 60, 0.11), transparent 50%),
+    linear-gradient(155deg, #21120b 0%, #0d0b0a 60%, #17110e 100%);
   border-left: 1px solid var(--border-color);
   color: #f3f4f6;
 }
@@ -133,8 +133,8 @@
 :root.light .auth-right-showcase,
 .light .auth-right-showcase {
   background:
-    radial-gradient(circle at 20% 20%, rgba(20, 184, 166, 0.22), transparent 55%),
-    linear-gradient(155deg, #0f2926 0%, #131c28 100%);
+    radial-gradient(circle at 20% 20%, rgba(234, 88, 12, 0.26), transparent 55%),
+    linear-gradient(155deg, #2b150c 0%, #1a120e 100%);
 }
 
 .showcase-org-tag {
@@ -143,9 +143,9 @@
   font-weight: 600;
   letter-spacing: 0.09em;
   text-transform: uppercase;
-  color: #5eead4;
-  background: rgba(20, 184, 166, 0.14);
-  border: 1px solid rgba(94, 234, 212, 0.28);
+  color: #fdba74;
+  background: rgba(234, 88, 12, 0.16);
+  border: 1px solid rgba(253, 186, 116, 0.3);
   padding: 0.28rem 0.72rem;
   border-radius: 999px;
 }
@@ -169,7 +169,7 @@
   width: 38px;
   height: 3px;
   border-radius: 3px;
-  background: #14b8a6;
+  background: #ea580c;
   margin: 1.25rem 0;
 }
 
@@ -191,7 +191,7 @@
   font-family: var(--font-heading);
   font-size: 1.32rem;
   font-weight: 700;
-  color: #5eead4;
+  color: #fdba74;
   letter-spacing: -0.02em;
 }
 

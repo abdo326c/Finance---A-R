@@ -39,7 +39,7 @@ interface ScholarshipMappingItem {
   scholarship_type_name: string;
 }
 
-const COLORS = ['#14b8a6', '#f59e0b', '#22c55e', '#60a5fa', '#a78bfa'];
+const COLORS = ['#ea580c', '#fb923c', '#eab308', '#60a5fa', '#a78bfa'];
 
 export default function Admin() {
   const { refreshLookups } = useLookups();
@@ -756,7 +756,7 @@ export default function Admin() {
                     <XAxis type="number" stroke="var(--text-secondary)" tick={{ fontSize: 12 }} />
                     <YAxis dataKey="name" type="category" stroke="var(--text-secondary)" width={84} tick={{ fontSize: 12 }} />
                     <Tooltip contentStyle={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-color)', color: 'var(--text-primary)', borderRadius: '8px', boxShadow: 'var(--shadow-modal)' }} />
-                    <Bar dataKey="count" fill="#14b8a6" radius={[0, 4, 4, 0]} />
+                    <Bar dataKey="count" fill="#ea580c" radius={[0, 4, 4, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>

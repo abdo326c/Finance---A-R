@@ -93,7 +93,7 @@ export default function Dashboard() {
 
   const formatCurrency = (value: number) => `EGP ${formatNumber(value)}`;
 
-  const PIE_COLORS = ['#14b8a6', '#f59e0b', '#60a5fa', '#22c55e', '#a78bfa'];
+  const PIE_COLORS = ['#ea580c', '#fb923c', '#eab308', '#60a5fa', '#a78bfa'];
   const hasFilters = term !== 'All Terms' || year !== 'All Years' || college !== 'All Colleges';
 
   const breakdown = data?.breakdown ?? [];
@@ -368,8 +368,8 @@ export default function Dashboard() {
                           }}
                         />
                         <Legend wrapperStyle={{ paddingTop: '12px', fontSize: '12px' }} />
-                        <Bar dataKey="Tuition_Billed" name="Gross Tuition" fill="#14b8a6" radius={[4, 4, 0, 0]} />
-                        <Bar dataKey="Discounts" name="Scholarships" fill="#f59e0b" radius={[4, 4, 0, 0]} />
+                        <Bar dataKey="Tuition_Billed" name="Gross Tuition" fill="#ea580c" radius={[4, 4, 0, 0]} />
+                        <Bar dataKey="Discounts" name="Scholarships" fill="#eab308" radius={[4, 4, 0, 0]} />
                         <Bar dataKey="Payments" name="Collected" fill="#22c55e" radius={[4, 4, 0, 0]} />
                       </BarChart>
                     </ResponsiveContainer>

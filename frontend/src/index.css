@@ -1,6 +1,6 @@
 /* ==========================================================================
-   NU Finance A/R — Modern Studio Design System
-   Warm Charcoal + Jade-Teal Dark Default • Warm Paper Light Theme
+   NU Finance — Modern Studio Design System
+   Warm Charcoal + Dark Orange Dark Default • Warm Paper Light Theme
    Unified Ledger Sheets • Collapsible Icon Rail • Compact 35px Controls
    ========================================================================== */
 
@@ -8,7 +8,7 @@
 .dark {
   color-scheme: dark;
 
-  /* Dark Theme — Warm Charcoal & Forest Ink */
+  /* Dark Theme — Warm Charcoal & Burnt Copper Ink */
   --bg-canvas: #090a0d;
   --bg-sidebar: #0e1015;
   --bg-topbar: rgba(14, 16, 21, 0.85);
@@ -18,16 +18,16 @@
   --bg-subtle: #0f1218;
   --bg-input: #0b0d12;
 
-  /* Signature Accent — Jade-Teal + Warm Amber Secondary */
-  --primary: #14b8a6;
-  --primary-hover: #2dd4bf;
-  --primary-ink: #042420;
-  --primary-glow: rgba(20, 184, 166, 0.16);
-  --primary-soft: rgba(20, 184, 166, 0.11);
-  --primary-border: rgba(20, 184, 166, 0.28);
+  /* Signature Accent — Dark Orange + Warm Amber Secondary */
+  --primary: #ea580c;
+  --primary-hover: #f97316;
+  --primary-ink: #ffffff;
+  --primary-glow: rgba(234, 88, 12, 0.2);
+  --primary-soft: rgba(234, 88, 12, 0.13);
+  --primary-border: rgba(234, 88, 12, 0.34);
 
-  --accent-color: #f59e0b;
-  --accent-bg: rgba(245, 158, 11, 0.12);
+  --accent-color: #fb923c;
+  --accent-bg: rgba(251, 146, 60, 0.12);
 
   /* Typography */
   --text-main: #f4f5f7;
@@ -43,9 +43,9 @@
   --success: #22c55e;
   --success-bg: rgba(34, 197, 94, 0.12);
   --success-border: rgba(34, 197, 94, 0.28);
-  --warning: #f59e0b;
-  --warning-bg: rgba(245, 158, 11, 0.12);
-  --warning-border: rgba(245, 158, 11, 0.28);
+  --warning: #eab308;
+  --warning-bg: rgba(234, 179, 8, 0.12);
+  --warning-border: rgba(234, 179, 8, 0.28);
   --danger: #f43f5e;
   --danger-bg: rgba(244, 63, 94, 0.12);
   --danger-border: rgba(244, 63, 94, 0.28);
@@ -110,15 +110,15 @@
   --bg-subtle: #e8e4db;
   --bg-input: #f2efe7;
 
-  --primary: #0f766e;
-  --primary-hover: #0d9488;
-  --primary-ink: #f8fafc;
-  --primary-glow: rgba(15, 118, 110, 0.14);
-  --primary-soft: rgba(15, 118, 110, 0.09);
-  --primary-border: rgba(15, 118, 110, 0.25);
+  --primary: #c2410c;
+  --primary-hover: #9a3412;
+  --primary-ink: #ffffff;
+  --primary-glow: rgba(194, 65, 12, 0.15);
+  --primary-soft: rgba(194, 65, 12, 0.1);
+  --primary-border: rgba(194, 65, 12, 0.28);
 
-  --accent-color: #b45309;
-  --accent-bg: rgba(217, 119, 6, 0.1);
+  --accent-color: #9a3412;
+  --accent-bg: rgba(194, 65, 12, 0.1);
 
   --text-main: #09090b;
   --text-primary: #09090b;
@@ -131,9 +131,9 @@
   --success: #15803d;
   --success-bg: rgba(21, 128, 61, 0.09);
   --success-border: rgba(21, 128, 61, 0.24);
-  --warning: #b45309;
-  --warning-bg: rgba(217, 119, 6, 0.1);
-  --warning-border: rgba(217, 119, 6, 0.26);
+  --warning: #a16207;
+  --warning-bg: rgba(161, 98, 7, 0.1);
+  --warning-border: rgba(161, 98, 7, 0.26);
   --danger: #be123c;
   --danger-bg: rgba(190, 18, 60, 0.08);
   --danger-border: rgba(190, 18, 60, 0.22);
