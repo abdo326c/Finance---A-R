@@ -188,7 +188,9 @@ export default function BulkOperations() {
           {result.failed_count > 0 && (
             <div className="failed-rows">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', gap: '10px', flexWrap: 'wrap' }}>
-                <h4 style={{ margin: 0 }}>⚠️ Failed Rows</h4>
+                <h4 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--danger)' }}>
+                  <AlertTriangle size={18} /> Failed Rows
+                </h4>
                 <button
                   type="button"
                   className="btn-secondary"

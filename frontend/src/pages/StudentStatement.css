@@ -1,5 +1,5 @@
 .statement-container {
-  padding: 32px;
+  padding: 0;
   max-width: 1400px;
   margin: 0 auto;
   width: 100%;
@@ -73,23 +73,23 @@
 
 .btn-search {
   background: var(--primary-color);
-  color: white;
-  border: none;
-  padding: 12px 24px;
-  border-radius: 8px;
+  color: #ffffff;
+  border: 1px solid transparent;
+  padding: 10px 20px;
+  border-radius: 7px;
   font-weight: 600;
-  font-size: 1rem;
-  display: flex;
+  font-size: 0.875rem;
+  display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   cursor: pointer;
   transition: var(--transition);
-  box-shadow: 0 4px 12px rgba(59, 130, 246, 0.3);
+  box-shadow: var(--shadow-xs);
 }
 
 .btn-search:hover:not(:disabled) {
-  transform: translateY(-2px);
-  box-shadow: 0 6px 16px rgba(59, 130, 246, 0.4);
+  background: var(--primary-hover);
+  box-shadow: var(--shadow-sm);
 }
 
 .btn-search:disabled {
@@ -136,7 +136,7 @@
 
 .metric-box.highlight {
   border-left-color: var(--primary-color);
-  background: linear-gradient(135deg, rgba(59, 130, 246, 0.1), var(--glass-bg));
+  background: var(--primary-light);
 }
 
 .action-buttons {
@@ -163,43 +163,40 @@
 }
 
 .btn-download.pdf {
-  background: rgba(239, 68, 68, 0.1);
-  color: #ef4444;
-  border: 1px solid rgba(239, 68, 68, 0.3);
+  background: var(--danger-bg);
+  color: var(--danger);
+  border: 1px solid var(--danger-border);
 }
 
 .btn-download.pdf:hover {
-  background: rgba(239, 68, 68, 0.2);
+  filter: brightness(0.96);
 }
 
 .btn-download.excel {
-  background: rgba(16, 185, 129, 0.1);
-  color: #10b981;
-  border: 1px solid rgba(16, 185, 129, 0.3);
+  background: var(--success-bg);
+  color: var(--success);
+  border: 1px solid var(--success-border);
 }
 
 .btn-download.excel:hover {
-  background: rgba(16, 185, 129, 0.2);
+  filter: brightness(0.96);
 }
 
 .badge {
-  padding: 4px 10px;
-  border-radius: 12px;
-  font-size: 0.75rem;
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.72rem;
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.04em;
 }
 
-.badge.invoice { background: rgba(59, 130, 246, 0.15); color: #1d4ed8; }
-.badge.payment-receipt { background: rgba(16, 185, 129, 0.15); color: #047857; }
-.badge.discount { background: rgba(239, 68, 68, 0.15); color: #b91c1c; }
-.badge.other-fees { background: rgba(245, 158, 11, 0.15); color: #b45309; }
-
-.dark .badge.invoice { background: rgba(59, 130, 246, 0.22); color: #93c5fd; }
-.dark .badge.payment-receipt { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; }
-.dark .badge.discount { background: rgba(239, 68, 68, 0.22); color: #fca5a5; }
-.dark .badge.other-fees { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
+.badge.invoice { background: var(--info-bg); color: var(--info); border: 1px solid var(--info-border); }
+.badge.payment-receipt { background: var(--success-bg); color: var(--success); border: 1px solid var(--success-border); }
+.badge.discount { background: var(--danger-bg); color: var(--danger); border: 1px solid var(--danger-border); }
+.badge.other-fees { background: var(--warning-bg); color: var(--warning); border: 1px solid var(--warning-border); }
 
 .text-right {
   text-align: right;

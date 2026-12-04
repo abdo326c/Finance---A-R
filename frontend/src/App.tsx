@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import Login from './pages/Login';
 import Sidebar from './components/Sidebar';
+import Topbar from './components/Topbar';
 import { ThemeProvider } from './context/ThemeContext';
 import { ToastProvider } from './context/ToastContext';
 import { LookupsProvider } from './context/LookupsContext';
@@ -22,9 +23,9 @@ const Admin = lazy(() => import('./pages/Admin'));
 const StudentExplorer = lazy(() => import('./pages/StudentExplorer'));
 
 const PageLoader = () => (
-  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '60vh', gap: '12px', color: 'var(--text-secondary)' }}>
+  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '60vh', gap: '12px', color: 'var(--text-secondary)', fontSize: '0.88rem' }}>
     <div className="spinner-large" />
-    <span>Loading page...</span>
+    <span>Loading view...</span>
   </div>
 );
 
@@ -45,17 +46,7 @@ const AppLayout = ({ children }: { children: React.ReactNode }) => {
       <Sidebar isOpen={sidebarOpen} setIsOpen={setSidebarOpen} />
 
       <div className="main-content-area" style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0, overflowY: 'auto', overflowX: 'hidden', position: 'relative' }}>
-        {!sidebarOpen && (
-          <div className="top-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 20px', background: 'var(--glass-bg)', backdropFilter: 'blur(12px)', borderBottom: 'var(--glass-border)', position: 'sticky', top: 0, zIndex: 50 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-              <button className="btn-icon" onClick={() => setSidebarOpen(true)}>
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--text-primary)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
-              </button>
-              <h2 style={{ margin: 0, fontSize: '1.1rem', color: 'var(--primary-color)' }}>Finance A/R</h2>
-            </div>
-          </div>
-        )}
-
+        <Topbar sidebarOpen={sidebarOpen} onToggleSidebar={() => setSidebarOpen((prev) => !prev)} />
         <Suspense fallback={<PageLoader />}>{children}</Suspense>
       </div>
     </div>

@@ -1,5 +1,5 @@
 .lookups-container {
-  padding: 32px;
+  padding: 0;
   width: 100%;
   max-width: 1400px;
   margin: 0 auto;
@@ -69,7 +69,7 @@
 }
 
 .btn-icon:hover {
-  background: rgba(239, 68, 68, 0.1);
+  background: var(--danger-bg);
 }
 
 .error-state {
@@ -77,9 +77,9 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 60px;
+  padding: 48px;
   text-align: center;
-  color: #ef4444;
+  color: var(--danger);
 }
 
 .error-state p {

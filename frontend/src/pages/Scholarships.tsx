@@ -204,7 +204,7 @@ function ManageTab({ lookups, canEdit = false, initialSid = '', showFlash }: Tab
             <>
               {/* Gauge */}
               <div className="gauge-container mb-4">
-                <h4>🎓 Scholarship Stacking Gauge</h4>
+                <h4 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><GraduationCap size={18} /> Scholarship Stacking Gauge</h4>
                 <div className="progress-bg">
                   <div 
                     className={`progress-fill ${totalActivePct > 100 ? 'bg-danger' : 'bg-success'}`} 
@@ -214,7 +214,9 @@ function ManageTab({ lookups, canEdit = false, initialSid = '', showFlash }: Tab
                 {totalActivePct <= 100 ? (
                   <p className="gauge-text">Combined active scholarships cover <strong>{totalActivePct}%</strong> of tuition. Student pays {100 - totalActivePct}%.</p>
                 ) : (
-                  <p className="gauge-text text-danger"><strong>⚠️ Capping Alert:</strong> Combined active scholarships ({totalActivePct}%) exceed the 100% cap. Excess will be capped at 100% during invoice runs.</p>
+                  <p className="gauge-text text-danger" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <AlertTriangle size={16} /> <strong>Capping Alert:</strong> Combined active scholarships ({totalActivePct}%) exceed the 100% cap. Excess will be capped at 100% during invoice runs.
+                  </p>
                 )}
               </div>
 
@@ -228,7 +230,7 @@ function ManageTab({ lookups, canEdit = false, initialSid = '', showFlash }: Tab
                         <span className="sch-pct">{sch.percentage}%</span>
                       </div>
                       <span className={`status-badge ${sch.is_active ? 'active' : 'inactive'}`}>
-                        {sch.is_active ? '✅ Active' : '🔴 Inactive'}
+                        {sch.is_active ? 'Active' : 'Inactive'}
                       </span>
                     </div>
                     <div className="sch-item-body">
@@ -350,7 +352,9 @@ function AssignTab({ lookups, initialSid = '', showFlash }: TabProps) {
 
         {schType === 'SCH: Sibiling %' && (
           <div className="form-group mb-4">
-            <label className="text-warning">⚠️ Sibling ID (Required)</label>
+            <label className="text-warning" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <AlertTriangle size={15} /> Sibling ID (Required)
+            </label>
             <input type="number" required placeholder="e.g. 25100999" value={siblingId} onChange={e => setSiblingId(e.target.value)} />
           </div>
         )}

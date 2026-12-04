@@ -1,5 +1,5 @@
 import React, { useState, useCallback } from 'react';
-import { UserPlus, Upload, FileSpreadsheet, Download } from 'lucide-react';
+import { UserPlus, Upload, FileSpreadsheet, Download, AlertTriangle } from 'lucide-react';
 import './Registration.css';
 import { api } from '../utils/api';
 import { useLookups } from '../context/useLookups';
@@ -295,7 +295,9 @@ function BulkUploadTab({ showFlash }: { showFlash: (m: string, t: 'success'|'err
         {failedRows.length > 0 && (
           <div className="failed-rows mt-4">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', gap: '10px', flexWrap: 'wrap' }}>
-              <h4 className="text-danger" style={{ margin: 0 }}>⚠️ {failedRows.length} rows failed to import:</h4>
+              <h4 className="text-danger" style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <AlertTriangle size={18} /> {failedRows.length} rows failed to import:
+              </h4>
               <button
                 type="button"
                 className="btn-secondary"

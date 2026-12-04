@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Search, Download, FileText, Medal, Edit3, Save, User, Users, GraduationCap, Mail, HeartHandshake, AlertTriangle, Calculator } from 'lucide-react';
+import { Search, Download, FileText, Medal, Edit3, Save, User, Users, GraduationCap, Mail, HeartHandshake, AlertTriangle, Calculator, DollarSign, Unlock } from 'lucide-react';
 import './StudentExplorer.css';
 import { api } from '../utils/api';
 import { useLookups } from '../context/useLookups';
@@ -310,7 +310,7 @@ export default function StudentExplorer() {
                   <span className="info-card-value">{profile.student.program || '—'}</span>
                 </div>
                 <div className="info-card">
-                  <span className="info-card-label">💰 Price / Credit Hour</span>
+                  <span className="info-card-label"><DollarSign size={14}/> Price / Credit Hour</span>
                   <span className="info-card-value">{profile.student.price_per_hr ? `${profile.student.price_per_hr.toLocaleString()} EGP` : '—'}</span>
                 </div>
               </div>
@@ -365,7 +365,7 @@ export default function StudentExplorer() {
               {canEdit && (
                 <div style={{ marginBottom: '40px' }}>
                   <button className={`btn-${editMode ? 'primary' : 'secondary'}`} onClick={() => setEditMode(!editMode)}>
-                    {editMode ? 'Cancel Editing' : '🔓 Unlock Edit Mode'}
+                    {editMode ? 'Cancel Editing' : <><Unlock size={15} /> Unlock Edit Mode</>}
                   </button>
                   
                   {editMode && (
@@ -567,7 +567,7 @@ export default function StudentExplorer() {
                         <td>{s.year}</td>
                         <td>{s.name}</td>
                         <td>{s.percentage.toFixed(1)}%</td>
-                        <td><span className={`badge ${s.is_active ? 'badge-active' : 'badge-inactive'}`}>{s.is_active ? '✅ Active' : '❌ Inactive'}</span></td>
+                        <td><span className={`badge ${s.is_active ? 'badge-active' : 'badge-inactive'}`}>{s.is_active ? 'Active' : 'Inactive'}</span></td>
                       </tr>
                     ))}
                   </tbody>

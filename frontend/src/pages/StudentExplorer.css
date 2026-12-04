@@ -3,15 +3,16 @@
 }
 
 .premium-header {
-  background: linear-gradient(135deg, #0d47a1, #1a237e);
-  padding: 30px;
-  border-radius: 16px;
-  color: white;
+  background: var(--sidebar-bg);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 24px 28px;
+  border-radius: 10px;
+  color: #ffffff;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 24px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
+  margin-bottom: 20px;
+  box-shadow: var(--shadow-sm);
   flex-wrap: wrap;
   gap: 20px;
 }
@@ -135,12 +136,13 @@
 
 .detail-box h4 {
   margin-top: 0;
-  color: #3b82f6;
+  color: var(--primary-color);
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 16px;
-  margin-bottom: 15px;
+  font-size: 0.95rem;
+  font-weight: 700;
+  margin-bottom: 14px;
 }
 
 .detail-row {
