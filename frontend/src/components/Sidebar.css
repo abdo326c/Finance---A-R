@@ -123,6 +123,17 @@
   padding-top: 0.15rem;
 }
 
+:root.light .nav-section-label,
+.light .nav-section-label {
+  opacity: 1;
+  color: var(--text-muted);
+}
+
+:root.light .nav-link,
+.light .nav-link {
+  color: var(--text-secondary);
+}
+
 .nav-link {
   display: flex;
   align-items: center;

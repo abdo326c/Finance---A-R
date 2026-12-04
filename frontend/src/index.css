@@ -18,16 +18,16 @@
   --bg-subtle: #0f1218;
   --bg-input: #0b0d12;
 
-  /* Signature Accent — Dark Orange + Warm Amber Secondary */
-  --primary: #ea580c;
-  --primary-hover: #f97316;
+  /* Signature Accent — Darker Burnt Orange + Copper Secondary */
+  --primary: #c2410c;
+  --primary-hover: #d95216;
   --primary-ink: #ffffff;
-  --primary-glow: rgba(234, 88, 12, 0.2);
-  --primary-soft: rgba(234, 88, 12, 0.13);
-  --primary-border: rgba(234, 88, 12, 0.34);
+  --primary-glow: rgba(194, 65, 12, 0.24);
+  --primary-soft: rgba(194, 65, 12, 0.16);
+  --primary-border: rgba(217, 82, 22, 0.42);
 
-  --accent-color: #fb923c;
-  --accent-bg: rgba(251, 146, 60, 0.12);
+  --accent-color: #d95216;
+  --accent-bg: rgba(194, 65, 12, 0.14);
 
   /* Typography */
   --text-main: #f4f5f7;
@@ -96,53 +96,61 @@
   --transition: all 0.15s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-/* Light Theme — Warm Paper & Soft Stone (Zero Pure White Glare) */
+/* Light Theme — Warm Ivory & High-Contrast Charcoal Ink */
 :root.light,
 .light {
   color-scheme: light;
 
-  --bg-canvas: #ebe8e1;
-  --bg-sidebar: #e3dfd6;
-  --bg-topbar: rgba(235, 232, 225, 0.9);
-  --bg-card: #f5f2eb;
-  --bg-card-hover: #efeae0;
-  --bg-elevated: #f7f4ee;
-  --bg-subtle: #e8e4db;
-  --bg-input: #f2efe7;
+  --bg-canvas: #f1eee8;
+  --bg-sidebar: #e7e3da;
+  --bg-topbar: rgba(241, 238, 232, 0.94);
+  --bg-card: #fcfbf8;
+  --bg-card-hover: #f3efe7;
+  --bg-elevated: #fdfcfa;
+  --bg-subtle: #edeae2;
+  --bg-input: #faf9f5;
 
-  --primary: #c2410c;
-  --primary-hover: #9a3412;
+  --primary: #9a3412;
+  --primary-hover: #7c2d12;
   --primary-ink: #ffffff;
-  --primary-glow: rgba(194, 65, 12, 0.15);
-  --primary-soft: rgba(194, 65, 12, 0.1);
-  --primary-border: rgba(194, 65, 12, 0.28);
+  --primary-glow: rgba(154, 52, 18, 0.16);
+  --primary-soft: rgba(154, 52, 18, 0.11);
+  --primary-border: rgba(154, 52, 18, 0.34);
 
-  --accent-color: #9a3412;
-  --accent-bg: rgba(194, 65, 12, 0.1);
+  --accent-color: #7c2d12;
+  --accent-bg: rgba(154, 52, 18, 0.11);
 
   --text-main: #09090b;
   --text-primary: #09090b;
   --text-secondary: #18181b;
-  --text-muted: #52525b;
+  --text-muted: #2e2e34;
 
-  --border-color: #d9d4ca;
-  --border-strong: #c5bfb3;
+  --border-color: #cfc9bc;
+  --border-strong: #b4ad9e;
 
-  --success: #15803d;
-  --success-bg: rgba(21, 128, 61, 0.09);
-  --success-border: rgba(21, 128, 61, 0.24);
-  --warning: #a16207;
-  --warning-bg: rgba(161, 98, 7, 0.1);
-  --warning-border: rgba(161, 98, 7, 0.26);
-  --danger: #be123c;
-  --danger-bg: rgba(190, 18, 60, 0.08);
-  --danger-border: rgba(190, 18, 60, 0.22);
-  --info: #1d4ed8;
-  --info-bg: rgba(29, 78, 216, 0.08);
-  --info-border: rgba(29, 78, 216, 0.22);
+  --success: #166534;
+  --success-bg: rgba(22, 101, 52, 0.1);
+  --success-border: rgba(22, 101, 52, 0.28);
+  --warning: #854d0e;
+  --warning-bg: rgba(133, 77, 14, 0.1);
+  --warning-border: rgba(133, 77, 14, 0.28);
+  --danger: #9f1239;
+  --danger-bg: rgba(159, 18, 57, 0.09);
+  --danger-border: rgba(159, 18, 57, 0.26);
+  --info: #1e40af;
+  --info-bg: rgba(30, 64, 175, 0.09);
+  --info-border: rgba(30, 64, 175, 0.26);
 
   --shadow-card: 0 1px 2px rgba(40, 36, 28, 0.05), 0 4px 16px -8px rgba(40, 36, 28, 0.08);
   --shadow-modal: 0 24px 48px -12px rgba(35, 34, 31, 0.22);
+}
+
+:root.light input::placeholder,
+:root.light textarea::placeholder,
+.light input::placeholder,
+.light textarea::placeholder {
+  color: #52525b;
+  opacity: 1;
 }
 
 /* Reset & Base Typography (14px Studio Scale) */
