@@ -204,125 +204,128 @@ export default function PowerCampusSync() {
   };
 
   return (
-    <div className="power-campus-sync">
-      <div className="glass-panel" style={{ padding: '20px', marginBottom: '20px' }}>
-        <h3>1. Select File & Filters</h3>
-        
-        <div className="file-input-wrapper" style={{ margin: '20px 0' }}>
-          <input 
-            type="file" 
-            accept=".csv" 
-            onChange={handleFileDrop} 
-            className="file-input"
-            id="pc-file"
-          />
-          <label htmlFor="pc-file" className="file-label">
-            <UploadCloud size={24} />
-            <span>{file ? file.name : "Click to select Power Campus .csv export"}</span>
-          </label>
+    <div className="stack-lg">
+      <div className="card stack-md">
+        <div className="card-header" style={{ marginBottom: 0 }}>
+          <h3 className="card-title">1. Select File &amp; Filters</h3>
         </div>
 
+        <label htmlFor="pc-file" className={`dropzone ${file ? 'has-file' : ''}`}>
+          <input
+            type="file"
+            accept=".csv"
+            onChange={handleFileDrop}
+            className="dropzone-input"
+            id="pc-file"
+          />
+          <UploadCloud size={24} />
+          <span className="dropzone-title">{file ? file.name : 'Click to select Power Campus .csv export'}</span>
+          <span className="dropzone-sub">CSV ledger export</span>
+        </label>
+
         {file && (
-          <div className="filters-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '15px', marginTop: '20px' }}>
+          <div className="form-grid cols-auto">
             <div className="form-group">
-              <label style={{ display: 'block', marginBottom: '5px' }}>Year</label>
-              <select value={filters.year} onChange={e => handleFilterChange('year', e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--surface-color)', color: 'var(--text-primary)' }}>
+              <label>Year</label>
+              <select value={filters.year} onChange={e => handleFilterChange('year', e.target.value)}>
                 <option value="">All Years</option>
                 {dynamicOptions.years.map(y => <option key={y} value={y}>{y}</option>)}
               </select>
             </div>
-            
+
             <div className="form-group">
-              <label style={{ display: 'block', marginBottom: '5px' }}>Term</label>
-              <select value={filters.term} onChange={e => handleFilterChange('term', e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--surface-color)', color: 'var(--text-primary)' }}>
+              <label>Term</label>
+              <select value={filters.term} onChange={e => handleFilterChange('term', e.target.value)}>
                 <option value="">All Terms</option>
                 {dynamicOptions.terms.map(t => <option key={t} value={t}>{t}</option>)}
               </select>
             </div>
 
             <div className="form-group">
-              <label style={{ display: 'block', marginBottom: '5px' }}>Charge/Credit Type</label>
-              <select value={filters.chargeType} onChange={e => handleFilterChange('chargeType', e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--surface-color)', color: 'var(--text-primary)' }}>
+              <label>Charge/Credit Type</label>
+              <select value={filters.chargeType} onChange={e => handleFilterChange('chargeType', e.target.value)}>
                 <option value="">All Types</option>
                 {dynamicOptions.chargeTypes.map(c => <option key={c} value={c}>{c === 'C' ? 'Charge (C)' : c === 'R' ? 'Receipt (R)' : c === 'D' ? 'Discount (D)' : c}</option>)}
               </select>
             </div>
 
             <div className="form-group">
-              <label style={{ display: 'block', marginBottom: '5px' }}>Summary Type</label>
-              <select value={filters.summaryType} onChange={e => handleFilterChange('summaryType', e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--surface-color)', color: 'var(--text-primary)' }}>
+              <label>Summary Type</label>
+              <select value={filters.summaryType} onChange={e => handleFilterChange('summaryType', e.target.value)}>
                 <option value="">All Summary Types</option>
                 {dynamicOptions.summaryTypes.map(s => <option key={s} value={s}>{s}</option>)}
               </select>
             </div>
 
             <div className="form-group">
-              <label style={{ display: 'block', marginBottom: '5px' }}>Charge Code</label>
-              <select value={filters.chargeCode} onChange={e => handleFilterChange('chargeCode', e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--surface-color)', color: 'var(--text-primary)' }}>
+              <label>Charge Code</label>
+              <select value={filters.chargeCode} onChange={e => handleFilterChange('chargeCode', e.target.value)}>
                 <option value="">All Codes</option>
                 {dynamicOptions.chargeCodes.map(c => <option key={c} value={c}>{c}</option>)}
               </select>
             </div>
 
             <div className="form-group">
-              <label style={{ display: 'block', marginBottom: '5px' }}>Start Date</label>
-              <input type="date" value={filters.startDate} onChange={e => handleFilterChange('startDate', e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--surface-color)', color: 'var(--text-primary)' }} />
+              <label>Start Date</label>
+              <input type="date" value={filters.startDate} onChange={e => handleFilterChange('startDate', e.target.value)} />
             </div>
 
             <div className="form-group">
-              <label style={{ display: 'block', marginBottom: '5px' }}>End Date</label>
-              <input type="date" value={filters.endDate} onChange={e => handleFilterChange('endDate', e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--surface-color)', color: 'var(--text-primary)' }} />
+              <label>End Date</label>
+              <input type="date" value={filters.endDate} onChange={e => handleFilterChange('endDate', e.target.value)} />
             </div>
           </div>
         )}
 
-        <button 
-          onClick={generatePreview} 
-          disabled={!file || loading} 
-          className="btn-secondary" 
-          style={{ marginTop: '20px', width: '100%', padding: '12px' }}
+        <button
+          type="button"
+          onClick={generatePreview}
+          disabled={!file || loading}
+          className="btn-secondary btn-block"
         >
-          {loading && !previewData && !commitStatus ? <div className="spinner-small" style={{display: 'inline-block', marginRight: '10px'}}></div> : null}
+          {loading && !previewData && !commitStatus && <span className="spinner-small" />}
           {loading && !previewData && !commitStatus ? 'Parsing & Validating...' : 'Generate Audit Preview'}
         </button>
 
         {errorMsg && (
-          <div className="error-alert" style={{ marginTop: '15px' }}>
-            <AlertTriangle size={20} style={{marginRight: '10px', verticalAlign: 'middle'}}/>
-            <span>{errorMsg}</span>
+          <div className="alert alert-danger" style={{ marginBottom: 0 }}>
+            <div className="alert-body">
+              <AlertTriangle size={17} />
+              <span>{errorMsg}</span>
+            </div>
           </div>
         )}
       </div>
 
       {previewData && (
-        <div className="glass-panel animate-fade-in" style={{ padding: '20px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
-            <h3>2. Preview & Audit</h3>
-            <button onClick={exportAuditExcel} className="btn-secondary" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <Download size={16} /> Export Audit Excel
+        <div className="card stack-md animate-fade-in">
+          <div className="card-header" style={{ marginBottom: 0 }}>
+            <h3 className="card-title">2. Preview &amp; Audit</h3>
+            <button type="button" onClick={exportAuditExcel} className="btn-secondary btn-sm">
+              <Download size={14} /> Export Audit Excel
             </button>
           </div>
 
-          <div style={{ display: 'flex', gap: '20px', marginBottom: '20px', flexWrap: 'wrap' }}>
-            <div style={{ flex: '1 1 200px', padding: '15px', background: 'rgba(16, 185, 129, 0.1)', borderRadius: '8px', border: '1px solid rgba(16, 185, 129, 0.2)' }}>
-              <h4 style={{ color: '#059669', margin: 0 }}>Valid Rows</h4>
-              <p style={{ fontSize: '24px', fontWeight: 'bold', margin: '5px 0 0 0', color: '#059669' }}>{previewData.valid_rows.length}</p>
+          <div className="kpi-grid kpi-grid-3" style={{ marginBottom: 0 }}>
+            <div className="kpi-card">
+              <span className="kpi-label">Valid Rows</span>
+              <div className="kpi-value text-success">{previewData.valid_rows.length}</div>
             </div>
-            <div style={{ flex: '1 1 200px', padding: '15px', background: 'rgba(239, 68, 68, 0.1)', borderRadius: '8px', border: '1px solid rgba(239, 68, 68, 0.2)' }}>
-              <h4 style={{ color: '#dc2626', margin: 0 }}>Skipped / Errors</h4>
-              <p style={{ fontSize: '24px', fontWeight: 'bold', margin: '5px 0 0 0', color: '#dc2626' }}>{previewData.skipped_rows.length}</p>
+            <div className="kpi-card">
+              <span className="kpi-label">Skipped / Errors</span>
+              <div className={`kpi-value ${previewData.skipped_rows.length > 0 ? 'text-danger' : ''}`}>{previewData.skipped_rows.length}</div>
             </div>
-            <div style={{ flex: '1 1 200px', padding: '15px', background: 'var(--surface-color)', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
-              <h4 style={{ margin: 0 }}>Total Evaluated</h4>
-              <p style={{ fontSize: '24px', fontWeight: 'bold', margin: '5px 0 0 0' }}>{previewData.valid_rows.length + previewData.skipped_rows.length}</p>
+            <div className="kpi-card">
+              <span className="kpi-label">Total Evaluated</span>
+              <div className="kpi-value">{previewData.valid_rows.length + previewData.skipped_rows.length}</div>
             </div>
           </div>
 
-          <div style={{ marginBottom: '20px', padding: '15px', background: 'var(--surface-color)', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
-            <h4 style={{margin: '0 0 10px 0'}}>Summary Type Counts</h4>
-            <div style={{ display: 'flex', gap: '15px', flexWrap: 'wrap' }}>
+          <div className="stack-sm">
+            <h4 className="card-title">Summary Type Counts</h4>
+            <div className="row-gap">
               {Object.entries(previewData.summary_counts).map(([type, data]) => (
-                <span key={type} style={{ padding: '6px 12px', background: 'var(--primary-transparent)', color: 'var(--primary-color)', borderRadius: '15px', fontSize: '0.85rem', fontWeight: 600 }}>
+                <span key={type} className="badge badge-info">
                   {type}: {data.count} ({new Intl.NumberFormat('en-US', { style: 'currency', currency: 'EGP' }).format(data.amount)})
                 </span>
               ))}
@@ -330,19 +333,19 @@ export default function PowerCampusSync() {
           </div>
 
           {previewData.skipped_rows.length > 0 && (
-            <div style={{ marginBottom: '20px' }}>
-              <h4 style={{ color: 'var(--danger)', marginBottom: '10px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <AlertTriangle size={18} /> Skipped Rows Example
+            <div className="stack-sm">
+              <h4 className="card-title text-danger">
+                <AlertTriangle size={16} /> Skipped Rows Example
               </h4>
-              <div className="table-responsive" style={{ maxHeight: '250px', overflowY: 'auto' }}>
-                <table className="modern-table">
+              <div className="table-wrapper" style={{ maxHeight: '250px', overflowY: 'auto' }}>
+                <table className="data-table">
                   <thead>
                     <tr>
                       <th>Row</th>
                       <th>Student ID</th>
                       <th>Error Reason</th>
                       <th>Summary Type</th>
-                      <th>Amount</th>
+                      <th className="num-col">Amount</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -350,36 +353,42 @@ export default function PowerCampusSync() {
                       <tr key={idx}>
                         <td>{idx + 1}</td>
                         <td>{r.PEOPLE_ORG_ID}</td>
-                        <td style={{ color: '#dc2626', fontWeight: 600 }}>{r['Error Reason']}</td>
+                        <td className="text-danger" style={{ fontWeight: 600 }}>{r['Error Reason']}</td>
                         <td>{r.SUMMARY_TYPE}</td>
-                        <td>{r.AMOUNT}</td>
+                        <td className="num-col">{r.AMOUNT}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
-              {previewData.skipped_rows.length > 10 && <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '8px' }}>Showing 10 of {previewData.skipped_rows.length} errors. Export Audit Excel to view all.</p>}
+              {previewData.skipped_rows.length > 10 && (
+                <p className="text-muted" style={{ fontSize: '0.8rem', margin: 0 }}>
+                  Showing 10 of {previewData.skipped_rows.length} errors. Export Audit Excel to view all.
+                </p>
+              )}
             </div>
           )}
 
-          <button 
-            onClick={commitBatch} 
-            disabled={loading || previewData.valid_rows.length === 0} 
-            className="btn-primary" 
-            style={{ width: '100%', padding: '16px', fontSize: '1.1rem', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '10px' }}
+          <button
+            type="button"
+            onClick={commitBatch}
+            disabled={loading || previewData.valid_rows.length === 0}
+            className="btn-primary btn-lg btn-block"
           >
-            {loading ? <div className="spinner-small"></div> : <CheckCircle size={22} />} 
-            Confirm & Post {previewData.valid_rows.length} Transactions
+            {loading ? <span className="spinner-small" /> : <CheckCircle size={18} />}
+            Confirm &amp; Post {previewData.valid_rows.length} Transactions
           </button>
         </div>
       )}
 
       {commitStatus && (
-        <div className="glass-panel animate-fade-in" style={{ padding: '40px', textAlign: 'center', marginTop: '20px' }}>
-          <CheckCircle size={56} color="#10B981" style={{ margin: '0 auto 20px' }} />
-          <h2 style={{ color: '#10B981', marginBottom: '15px' }}>Batch Successfully Posted!</h2>
-          <p style={{ fontSize: '1.2rem', marginBottom: '10px' }}>Imported {commitStatus.imported_count} transactions.</p>
-          <p style={{ color: 'var(--text-secondary)', fontFamily: 'monospace', background: 'var(--surface-color)', display: 'inline-block', padding: '8px 12px', borderRadius: '6px' }}>Batch ID: {commitStatus.batch_id}</p>
+        <div className="empty-state animate-fade-in">
+          <div className="empty-state-icon text-success">
+            <CheckCircle size={22} />
+          </div>
+          <h3>Batch Successfully Posted</h3>
+          <p>Imported {commitStatus.imported_count} transactions.</p>
+          <span className="badge badge-neutral mono" style={{ marginTop: '12px' }}>Batch ID: {commitStatus.batch_id}</span>
         </div>
       )}
     </div>

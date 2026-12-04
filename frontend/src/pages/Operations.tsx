@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Send, UserCheck, AlertTriangle, ShieldCheck, Info, Receipt, CreditCard, RefreshCw } from 'lucide-react';
+import { Send, UserCheck, AlertTriangle, ShieldCheck, Info, Receipt, CreditCard, RefreshCw, X } from 'lucide-react';
 import './Operations.css';
 import { api } from '../utils/api';
 import { useLookups } from '../context/useLookups';
@@ -8,6 +8,7 @@ import { useToast } from '../context/useToast';
 import { isEditorOrAdmin } from '../utils/auth';
 import { getApiErrorMessage } from '../utils/apiError';
 import StudentAutocomplete from '../components/StudentAutocomplete';
+import PageHeader from '../components/PageHeader';
 
 interface PreviewScholarship {
   name: string;
@@ -151,40 +152,60 @@ export default function Operations() {
   };
 
   const renderSandbox = () => {
-    if (previewLoading) return <div className="preview-loading">Loading student data...</div>;
-    if (!preview && studentId) return <div className="preview-error">Student not found or invalid ID.</div>;
-    if (!preview) return <div className="preview-empty" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}><Info size={16} /> Enter a registered Student ID to trigger the interactive cost preview.</div>;
+    if (previewLoading) {
+      return (
+        <div className="ops-empty">
+          <div className="spinner-large" />
+          <span>Loading student data...</span>
+        </div>
+      );
+    }
+    if (!preview && studentId) {
+      return (
+        <div className="alert alert-danger" style={{ marginBottom: 0 }}>
+          <div className="alert-body"><AlertTriangle size={16} /> Student not found or invalid ID.</div>
+        </div>
+      );
+    }
+    if (!preview) {
+      return (
+        <div className="ops-empty">
+          <Info size={20} />
+          <span>Enter a registered Student ID to trigger the interactive cost preview.</span>
+        </div>
+      );
+    }
 
     const rate = preview.price_per_hr || 0;
     let actionPreview = null;
-    
+
     if (action === "Invoice" && Number(regHours) > 0) {
       const total_pct = preview.scholarships.reduce((acc: number, s) => acc + s.percentage, 0);
       const effective_pct = Math.min(100.0, total_pct);
-      
+
       const gross_tuition = Number(regHours) * rate;
       const discount_amt = gross_tuition * (effective_pct / 100.0);
       const net_tuition = gross_tuition - discount_amt;
-      
+
       actionPreview = (
-        <div className="sandbox-card invoice-sandbox">
-          <h4 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><Receipt size={17} /> Tuition Billing Summary</h4>
-          <div className="sandbox-row">
-            <span>Gross Tuition Cost:</span>
-            <strong>{gross_tuition.toLocaleString('en-EG', {minimumFractionDigits: 2})} EGP</strong>
+        <div className="ops-sandbox-card ops-invoice">
+          <h4><Receipt size={16} /> Tuition Billing Summary</h4>
+          <div className="ops-sandbox-row">
+            <span>Gross Tuition Cost</span>
+            <strong>{gross_tuition.toLocaleString('en-EG', { minimumFractionDigits: 2 })} EGP</strong>
           </div>
-          <div className="sandbox-row text-danger">
-            <span>Scholarship Deductions ({effective_pct.toFixed(1)}%):</span>
-            <strong>-{discount_amt.toLocaleString('en-EG', {minimumFractionDigits: 2})} EGP</strong>
+          <div className="ops-sandbox-row text-danger">
+            <span>Scholarship Deductions ({effective_pct.toFixed(1)}%)</span>
+            <strong>-{discount_amt.toLocaleString('en-EG', { minimumFractionDigits: 2 })} EGP</strong>
           </div>
           <hr />
-          <div className="sandbox-row text-primary text-large">
-            <span>Projected Net Billing:</span>
-            <strong>+{net_tuition.toLocaleString('en-EG', {minimumFractionDigits: 2})} EGP</strong>
+          <div className="ops-sandbox-row ops-sandbox-total text-primary">
+            <span>Projected Net Billing</span>
+            <strong>+{net_tuition.toLocaleString('en-EG', { minimumFractionDigits: 2 })} EGP</strong>
           </div>
           {preview.scholarships.length > 0 && (
-            <div className="active-policies">
-              <p>Active Policies Applied:</p>
+            <div className="ops-policies">
+              <p className="ops-policies-title">Active Policies Applied</p>
               <ul>
                 {preview.scholarships.map((s, idx) => (
                   <li key={idx}><strong>{s.name}</strong>: {s.percentage.toFixed(1)}% {s.internal_note ? `(${s.internal_note})` : ''}</li>
@@ -196,42 +217,42 @@ export default function Operations() {
       );
     } else if (action === "Payment Receipt" && Number(amountPaid) > 0) {
       actionPreview = (
-        <div className="sandbox-card payment-sandbox">
-          <h4 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><CreditCard size={17} /> Payment Receipt Summary</h4>
-          <div className="sandbox-row text-success text-large">
-            <span>Account Credit Receipt:</span>
-            <strong>-{Number(amountPaid).toLocaleString('en-EG', {minimumFractionDigits: 2})} EGP</strong>
+        <div className="ops-sandbox-card ops-payment">
+          <h4><CreditCard size={16} /> Payment Receipt Summary</h4>
+          <div className="ops-sandbox-row ops-sandbox-total text-success">
+            <span>Account Credit Receipt</span>
+            <strong>-{Number(amountPaid).toLocaleString('en-EG', { minimumFractionDigits: 2 })} EGP</strong>
           </div>
-          <small>Ledger balance will decrease by this amount.</small>
+          <small className="text-muted">Ledger balance will decrease by this amount.</small>
         </div>
       );
     } else if (action === "Credit Hours Adjustment" && Number(hoursDelta) !== 0) {
       const adj_val = Number(hoursDelta) * rate;
       const isPositive = adj_val > 0;
-      
+
       actionPreview = (
-        <div className="sandbox-card adj-sandbox">
-          <h4 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><RefreshCw size={17} /> Adjustment Summary</h4>
-          <div className="sandbox-row">
-            <span>Adjustment Hours:</span>
+        <div className="ops-sandbox-card ops-adj">
+          <h4><RefreshCw size={16} /> Adjustment Summary</h4>
+          <div className="ops-sandbox-row">
+            <span>Adjustment Hours</span>
             <strong>{Number(hoursDelta) > 0 ? '+' : ''}{hoursDelta} CH</strong>
           </div>
-          <div className={`sandbox-row text-large ${isPositive ? 'text-danger' : 'text-success'}`}>
-            <span>Projected Impact:</span>
-            <strong>{isPositive ? '+' : ''}{adj_val.toLocaleString('en-EG', {minimumFractionDigits: 2})} EGP</strong>
+          <div className={`ops-sandbox-row ops-sandbox-total ${isPositive ? 'text-danger' : 'text-success'}`}>
+            <span>Projected Impact</span>
+            <strong>{isPositive ? '+' : ''}{adj_val.toLocaleString('en-EG', { minimumFractionDigits: 2 })} EGP</strong>
           </div>
         </div>
       );
     }
 
     return (
-      <div className="sandbox-content animate-fade-in">
-        <div className="student-badge">
-          <UserCheck size={24} className="text-success" />
-          <div className="student-info">
+      <div className="stack-md animate-fade-in">
+        <div className="ops-student-badge">
+          <UserCheck size={20} className="text-success" />
+          <div>
             <h3>{preview.name}</h3>
-            <p>{preview.college || "—"} | {preview.program || "—"}</p>
-            <p className="tuition-rate">Tuition Rate: {rate.toLocaleString('en-EG', {minimumFractionDigits: 2})} EGP / hour</p>
+            <p>{preview.college || "—"} &middot; {preview.program || "—"}</p>
+            <span className="ops-rate-pill">Tuition Rate: {rate.toLocaleString('en-EG', { minimumFractionDigits: 2 })} EGP / hr</span>
           </div>
         </div>
         {actionPreview}
@@ -240,47 +261,56 @@ export default function Operations() {
   };
 
   return (
-    <div className="operations-container">
-      <header className="page-header">
-        <h1 className="page-title">Post Manual Transaction</h1>
-        <p className="page-subtitle">Execute secure accounting operations with live sandbox validation.</p>
-      </header>
+    <div className="page-container">
+      <PageHeader
+        title="Post Manual Transaction"
+        subtitle="Execute secure accounting operations with live sandbox validation."
+      />
 
       {flashMsg && (
-        <div className={`flash-message ${flashMsg.type} animate-fade-in`}>
-          {flashMsg.type === 'error' ? <AlertTriangle size={20} /> : <ShieldCheck size={20} />}
-          <span>{flashMsg.text}</span>
-          <button className="close-flash" onClick={() => setFlashMsg(null)}>×</button>
+        <div className={`alert ${flashMsg.type === 'error' ? 'alert-danger' : 'alert-success'} animate-fade-in`}>
+          <div className="alert-body">
+            {flashMsg.type === 'error' ? <AlertTriangle size={18} /> : <ShieldCheck size={18} />}
+            <span>{flashMsg.text}</span>
+          </div>
+          <button type="button" className="btn-icon" onClick={() => setFlashMsg(null)} aria-label="Dismiss notification">
+            <X size={16} />
+          </button>
         </div>
       )}
 
-      <div className="operations-layout">
-        <section className="operations-form-section glass-panel animate-fade-in">
-          <form onSubmit={handleSubmit} className="operations-form">
-            <div className="form-group mb-4">
+      <div className="ops-layout">
+        <section className="card">
+          <div className="card-header">
+            <h2 className="card-title"><Receipt size={16} /> Transaction Entry</h2>
+          </div>
+
+          <form onSubmit={handleSubmit} className="stack-md">
+            <div className="form-group">
               <label>Action Type</label>
-              <select value={action} onChange={e => {
-                setAction(e.target.value);
-                if (e.target.value === "Invoice") setDescription("Tuition Invoice");
-                else setDescription("");
-              }} className="action-select">
+              <select
+                value={action}
+                onChange={e => {
+                  setAction(e.target.value);
+                  if (e.target.value === "Invoice") setDescription("Tuition Invoice");
+                  else setDescription("");
+                }}
+              >
                 {TX_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
               </select>
             </div>
-            
-            <div className="form-group mb-4">
-              <label className="checkbox-label text-warning">
-                <input 
-                  type="checkbox" 
-                  checked={bypassDup} 
-                  onChange={e => setBypassDup(e.target.checked)} 
-                />
-                <AlertTriangle size={16} /> Bypass Duplicate Check (force posting)
-              </label>
-            </div>
 
-            <div className="form-row">
-              <div className="form-group flex-2">
+            <label className="checkbox-label text-warning">
+              <input
+                type="checkbox"
+                checked={bypassDup}
+                onChange={e => setBypassDup(e.target.checked)}
+              />
+              <AlertTriangle size={15} /> Bypass Duplicate Check (force posting)
+            </label>
+
+            <div className="form-grid cols-2">
+              <div className="form-group">
                 <label>Student (ID or Name)</label>
                 <StudentAutocomplete
                   value={studentId}
@@ -289,40 +319,37 @@ export default function Operations() {
                   required
                 />
               </div>
-              <div className="form-group flex-1">
+              <div className="form-group">
                 <label>Date</label>
                 <input type="date" value={date} onChange={e => setDate(e.target.value)} required />
               </div>
-            </div>
-
-            <div className="form-row mb-4">
-              <div className="form-group flex-1">
+              <div className="form-group">
                 <label>Term</label>
                 <select value={term} onChange={e => setTermSelection(e.target.value)} required>
                   <option value="" disabled>Select</option>
                   {availableTerms.map(t => <option key={t} value={t}>{t}</option>)}
                 </select>
               </div>
-              <div className="form-group flex-1">
+              <div className="form-group">
                 <label>Year</label>
-                <input 
-                  type="number" 
-                  value={year} 
-                  onChange={e => setYearSelection(parseInt(e.target.value) || new Date().getFullYear())} 
-                  required 
+                <input
+                  type="number"
+                  value={year}
+                  onChange={e => setYearSelection(parseInt(e.target.value) || new Date().getFullYear())}
+                  required
                 />
               </div>
             </div>
 
-            <div className="dynamic-fields">
+            <div className="ops-dynamic">
               {action === "Payment Receipt" && (
                 <>
-                  <div className="form-row">
-                    <div className="form-group flex-1">
+                  <div className="form-grid cols-2">
+                    <div className="form-group">
                       <label>Bank Name</label>
                       <input type="text" value={bankName} onChange={e => setBankName(e.target.value)} />
                     </div>
-                    <div className="form-group flex-1">
+                    <div className="form-group">
                       <label>Bank Ref No</label>
                       <input type="text" value={bankRef} onChange={e => setBankRef(e.target.value)} />
                     </div>
@@ -369,12 +396,12 @@ export default function Operations() {
 
               {action === "General Adjustment" && (
                 <>
-                  <div className="form-row">
-                    <div className="form-group flex-1">
+                  <div className="form-grid cols-2">
+                    <div className="form-group">
                       <label>Debit (EGP)</label>
                       <input type="number" min="0" step="0.01" value={debit} onChange={e => setDebit(e.target.value === '' ? '' : Number(e.target.value))} required />
                     </div>
-                    <div className="form-group flex-1">
+                    <div className="form-group">
                       <label>Credit (EGP)</label>
                       <input type="number" min="0" step="0.01" value={credit} onChange={e => setCredit(e.target.value === '' ? '' : Number(e.target.value))} required />
                     </div>
@@ -385,29 +412,25 @@ export default function Operations() {
                   </div>
                 </>
               )}
-              
-              <div className="form-group mt-3">
+
+              <div className="form-group">
                 <label>Internal Note (Optional)</label>
                 <input type="text" value={internalNote} onChange={e => setInternalNote(e.target.value)} placeholder="Will not be printed on student statements" />
               </div>
             </div>
 
-            <div className="form-actions mt-4">
-              <button type="submit" className="btn-primary w-100" disabled={submitting || !canEdit}>
-                {submitting ? <div className="spinner-small"></div> : <Send size={18} />}
-                {canEdit ? 'Process Transaction' : 'Read-Only Access'}
-              </button>
-            </div>
+            <button type="submit" className="btn-primary btn-block" disabled={submitting || !canEdit}>
+              {submitting ? <span className="spinner-small" /> : <Send size={16} />}
+              {canEdit ? 'Process Transaction' : 'Read-Only Access'}
+            </button>
           </form>
         </section>
 
-        <section className="operations-sandbox-section glass-panel animate-fade-in" style={{ animationDelay: '0.1s' }}>
-          <div className="sandbox-header">
-            <h3 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><Info size={18} /> Live Cost & Policy Sandbox</h3>
+        <section className="card">
+          <div className="card-header">
+            <h2 className="card-title"><Info size={16} /> Live Cost & Policy Sandbox</h2>
           </div>
-          <div className="sandbox-body">
-            {renderSandbox()}
-          </div>
+          {renderSandbox()}
         </section>
       </div>
     </div>

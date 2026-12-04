@@ -1,162 +1,55 @@
-.d365-container {
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-}
-
 .d365-grid {
   display: grid;
-  grid-template-columns: 1fr 320px;
-  gap: 24px;
+  grid-template-columns: 1.55fr 1fr;
+  gap: 20px;
+  align-items: start;
+}
+
+.d365-sidebar {
+  position: sticky;
+  top: 78px;
+}
+
+.d365-step {
+  display: flex;
+  gap: 14px;
   align-items: flex-start;
 }
 
-.d365-form {
-  padding: 32px;
-  display: flex;
-  flex-direction: column;
-  gap: 32px;
-}
-
-.error-banner {
-  padding: 14px 16px;
-  background: var(--danger-bg);
-  border: 1px solid var(--danger-border);
-  border-left: 3px solid var(--danger);
-  color: var(--danger);
-  border-radius: var(--glass-radius);
-  font-weight: 500;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.form-section {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
-.section-title {
-  margin: 0;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  color: var(--primary-color);
-  font-size: 1.15rem;
-  border-bottom: 1px solid var(--border-color);
-  padding-bottom: 12px;
-}
-
-.form-row {
-  display: flex;
-  gap: 20px;
-}
-
-.form-row.two-cols > .form-group {
-  flex: 1;
-}
-
-.form-row.three-cols > .form-group {
-  flex: 1;
-}
-
-.info-banner {
-  margin-top: 8px;
-  background: var(--info-bg);
-  border: 1px solid var(--info-border);
-  border-left: 3px solid var(--info);
-  padding: 14px 16px;
-  border-radius: var(--glass-radius);
-  color: var(--text-primary);
-  font-size: 0.9rem;
-  line-height: 1.5;
-}
-
-.generate-btn {
-  padding: 16px;
-  font-size: 1.1rem;
-  font-weight: 600;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: 8px;
-  margin-top: 16px;
-}
-
-.instructions-sidebar {
-  padding: 24px;
-  position: sticky;
-  top: 24px;
-}
-
-.instructions-sidebar h3 {
-  margin: 0 0 16px 0;
-  color: var(--text-primary);
-  font-size: 1.15rem;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.instructions-sidebar > p {
-  color: var(--text-secondary);
-  font-size: 0.95rem;
-  line-height: 1.6;
-  margin-bottom: 24px;
-}
-
-.instruction-step {
-  display: flex;
-  gap: 16px;
-  margin-bottom: 24px;
-}
-
-.instruction-step:last-child {
-  margin-bottom: 0;
-}
-
-.step-num {
-  width: 32px;
-  height: 32px;
+.d365-step-num {
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
-  background: var(--primary-transparent);
+  background: var(--primary-light);
   color: var(--primary-color);
   display: flex;
   align-items: center;
   justify-content: center;
   font-weight: 700;
-  font-size: 1rem;
+  font-size: 0.85rem;
   flex-shrink: 0;
 }
 
-.instruction-step strong {
+.d365-step strong {
   display: block;
   color: var(--text-primary);
-  font-size: 1rem;
-  margin-bottom: 6px;
+  font-size: 0.9rem;
+  margin-bottom: 3px;
 }
 
-.instruction-step p {
+.d365-step p {
   margin: 0;
   color: var(--text-secondary);
-  font-size: 0.9rem;
-  line-height: 1.5;
+  font-size: 0.84rem;
+  line-height: 1.45;
 }
 
 @media (max-width: 1024px) {
   .d365-grid {
     grid-template-columns: 1fr;
   }
-  
-  .instructions-sidebar {
+
+  .d365-sidebar {
     position: static;
   }
-  
-  .form-row.two-cols,
-  .form-row.three-cols {
-    flex-direction: column;
-  }
 }
-
-@media (max-width: 768px) { .export-layout { grid-template-columns: 1fr; } }

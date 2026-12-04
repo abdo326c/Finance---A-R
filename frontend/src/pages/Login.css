@@ -252,10 +252,17 @@
   background: var(--surface-hover);
 }
 
+.login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
 .login-btn {
   width: 100%;
-  margin-top: 8px;
-  padding: 10px 16px;
+  height: 42px;
+  margin-top: 4px;
+  padding: 0 16px;
   font-size: 0.92rem;
   font-weight: 600;
 }

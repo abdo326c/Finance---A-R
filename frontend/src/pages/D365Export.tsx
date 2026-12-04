@@ -5,6 +5,7 @@ import './D365Export.css';
 import { api } from '../utils/api';
 import { useLookups } from '../context/useLookups';
 import { useToast } from '../context/useToast';
+import PageHeader from '../components/PageHeader';
 
 export default function D365Export() {
   const { lookups } = useLookups();
@@ -91,19 +92,25 @@ export default function D365Export() {
   };
 
   return (
-    <div className="page-container d365-container">
-      <header className="page-header">
-        <h1 className="page-title">Dynamics 365 Integration - FTI Export</h1>
-        <p className="page-subtitle">Extract financial transactions in a format ready for direct upload as a Free Text Invoice.</p>
-      </header>
+    <div className="page-container">
+      <PageHeader
+        title="Dynamics 365 FTI Export"
+        subtitle="Extract financial transactions in a format ready for direct upload as a Free Text Invoice."
+      />
 
       <div className="d365-grid">
-        <form className="d365-form glass-panel animate-fade-in" onSubmit={handleExport}>
-          {errorMsg && <div className="error-banner"><AlertTriangle size={18} /> {errorMsg}</div>}
-          
-          <div className="form-section">
-            <h3 className="section-title"><Settings size={18} /> Basic Filters</h3>
-            <div className="form-row three-cols">
+        <form className="card stack-lg" onSubmit={handleExport}>
+          {errorMsg && (
+            <div className="alert alert-danger" style={{ marginBottom: 0 }}>
+              <div className="alert-body"><AlertTriangle size={16} /><span>{errorMsg}</span></div>
+            </div>
+          )}
+
+          <div className="stack-md">
+            <div className="card-header" style={{ marginBottom: 0 }}>
+              <h3 className="card-title"><Settings size={16} /> Basic Filters</h3>
+            </div>
+            <div className="form-grid cols-3">
               <div className="form-group">
                 <label>Term</label>
                 <select value={term} onChange={e => setTermSel(e.target.value)} required>
@@ -129,16 +136,18 @@ export default function D365Export() {
             </div>
           </div>
 
-          <div className="form-section">
-            <h3 className="section-title"><FileSpreadsheet size={18} /> Accounting Routing Settings</h3>
-            <div className="form-row two-cols">
+          <div className="stack-md">
+            <div className="card-header" style={{ marginBottom: 0 }}>
+              <h3 className="card-title"><FileSpreadsheet size={16} /> Accounting Routing Settings</h3>
+            </div>
+            <div className="form-grid cols-2">
               {(txTypeFilter === 'All (Tuition Invoices & Discounts)' || txTypeFilter === 'Tuition Invoices Only') && (
                 <div className="form-group">
                   <label>Tuition Revenue Ledger Account</label>
-                  <input 
-                    type="text" 
-                    value={revenueAccount} 
-                    onChange={e => setRevenueAccount(e.target.value)} 
+                  <input
+                    type="text"
+                    value={revenueAccount}
+                    onChange={e => setRevenueAccount(e.target.value)}
                     required
                   />
                 </div>
@@ -146,26 +155,14 @@ export default function D365Export() {
               {(txTypeFilter === 'All (Tuition Invoices & Discounts)' || txTypeFilter === 'Discounts Only (Scholarships)') && (
                 <div className="form-group">
                   <label>Discount Ledger Account</label>
-                  <input 
-                    type="text" 
-                    value={discountAccount} 
-                    onChange={e => setDiscountAccount(e.target.value)} 
+                  <input
+                    type="text"
+                    value={discountAccount}
+                    onChange={e => setDiscountAccount(e.target.value)}
                     required
                   />
                 </div>
               )}
-            </div>
-            
-            {(txTypeFilter === 'Other Fees Only' || txTypeFilter === 'Adjustments Only') && (
-              <div className="info-banner" style={{ display: 'flex', alignItems: 'flex-start', gap: '10px' }}>
-                <Info size={18} style={{ flexShrink: 0, marginTop: '2px', color: 'var(--info)' }} />
-                <div>
-                  <b>Important Note:</b> These vary in nature and require different ledger accounts. The Ledger Account column will be left blank in the generated file, allowing you to fill it manually based on the Description of each transaction.
-                </div>
-              </div>
-            )}
-            
-            <div className="form-row two-cols" style={{ marginTop: '16px' }}>
               <div className="form-group">
                 <label>Posting Profile</label>
                 <input type="text" value={postingProfile} onChange={e => setPostingProfile(e.target.value)} required />
@@ -175,11 +172,24 @@ export default function D365Export() {
                 <input type="text" value={currencyCode} onChange={e => setCurrencyCode(e.target.value)} required />
               </div>
             </div>
+
+            {(txTypeFilter === 'Other Fees Only' || txTypeFilter === 'Adjustments Only') && (
+              <div className="alert alert-info" style={{ marginBottom: 0 }}>
+                <div className="alert-body">
+                  <Info size={16} />
+                  <div>
+                    <b>Important Note:</b> These vary in nature and require different ledger accounts. The Ledger Account column will be left blank in the generated file, allowing you to fill it manually based on the Description of each transaction.
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
-          <div className="form-section">
-            <h3 className="section-title"><Calendar size={18} /> Invoice & Due Dates</h3>
-            <div className="form-row two-cols">
+          <div className="stack-md">
+            <div className="card-header" style={{ marginBottom: 0 }}>
+              <h3 className="card-title"><Calendar size={16} /> Invoice &amp; Due Dates</h3>
+            </div>
+            <div className="form-grid cols-2">
               <div className="form-group">
                 <label>Invoice Date</label>
                 <input type="date" value={invoiceDate} onChange={e => setInvoiceDate(e.target.value)} required />
@@ -191,9 +201,11 @@ export default function D365Export() {
             </div>
           </div>
 
-          <div className="form-section">
-            <h3 className="section-title"><Hash size={18} /> Invoice Numbering & References</h3>
-            <div className="form-row two-cols">
+          <div className="stack-md">
+            <div className="card-header" style={{ marginBottom: 0 }}>
+              <h3 className="card-title"><Hash size={16} /> Invoice Numbering &amp; References</h3>
+            </div>
+            <div className="form-grid cols-2">
               <div className="form-group">
                 <label>Last D365 FTI Number *</label>
                 <input type="text" value={lastFti} onChange={e => setLastFti(e.target.value)} required placeholder="e.g. FTI-0012133" />
@@ -204,46 +216,46 @@ export default function D365Export() {
               </div>
             </div>
           </div>
-          
-          <div className="form-actions">
-            <button type="submit" disabled={loading} className="btn-primary full-width generate-btn">
-              {loading ? <div className="spinner-small"></div> : <DownloadCloud size={20} />}
-              Generate D365 Template
-            </button>
-          </div>
+
+          <button type="submit" disabled={loading} className="btn-primary btn-lg btn-block">
+            {loading ? <span className="spinner-small" /> : <DownloadCloud size={18} />}
+            Generate D365 Template
+          </button>
         </form>
 
-        <div className="instructions-sidebar glass-panel">
-          <h3 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><BookOpen size={18} /> How FTI Export Works</h3>
-          <p>
+        <div className="card stack-md d365-sidebar">
+          <div className="card-header" style={{ marginBottom: 0 }}>
+            <h3 className="card-title"><BookOpen size={16} /> How FTI Export Works</h3>
+          </div>
+          <p className="text-muted" style={{ margin: 0, fontSize: '0.85rem', lineHeight: 1.5 }}>
             The <b>Free Text Invoice (FTI)</b> export creates an Excel document specifically formatted for the Microsoft Dynamics 365 Data Management workspace.
           </p>
-          <div className="instruction-step">
-            <div className="step-num">1</div>
+          <div className="d365-step">
+            <div className="d365-step-num">1</div>
             <div>
               <strong>Filter Transactions</strong>
               <p>Select the Academic Term and Year. Ensure you have run all bulk tuitions and discounts first.</p>
             </div>
           </div>
-          <div className="instruction-step">
-            <div className="step-num">2</div>
+          <div className="d365-step">
+            <div className="d365-step-num">2</div>
             <div>
               <strong>Verify Ledger Rules</strong>
               <p>Confirm the standard revenue and discount chart of account numbers. Dimensions are derived dynamically from student records.</p>
             </div>
           </div>
-          <div className="instruction-step">
-            <div className="step-num">3</div>
+          <div className="d365-step">
+            <div className="d365-step-num">3</div>
             <div>
               <strong>Set the Sequence</strong>
               <p>Check Dynamics 365 for your latest FTI ID. Enter it, and the system will automatically sequence upwards from there.</p>
             </div>
           </div>
-          <div className="instruction-step">
-            <div className="step-num">4</div>
+          <div className="d365-step">
+            <div className="d365-step-num">4</div>
             <div>
-              <strong>Generate & Upload</strong>
-              <p>Download the .xlsx file and upload it into D365 via the Data Management import project "Customer free text invoice".</p>
+              <strong>Generate &amp; Upload</strong>
+              <p>Download the .xlsx file and upload it into D365 via the Data Management import project &ldquo;Customer free text invoice&rdquo;.</p>
             </div>
           </div>
         </div>
