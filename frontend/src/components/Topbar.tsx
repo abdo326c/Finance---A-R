@@ -78,7 +78,7 @@ export default function Topbar({
   const pwRef = useRef<HTMLDivElement>(null);
 
   const currentMeta = useMemo(
-    () => ROUTES.find((r) => pathname.startsWith(r.path)) || { path: pathname, title: 'Finance A/R', section: 'Studio' },
+    () => ROUTES.find((r) => pathname.startsWith(r.path)) || { path: pathname, title: 'NU Finance', section: 'Accounts Receivable' },
     [pathname]
   );
 
