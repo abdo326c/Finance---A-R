@@ -4,7 +4,7 @@ import './Policies.css';
 import { api } from '../utils/api';
 import { useToast } from '../context/useToast';
 import { useLookups } from '../context/useLookups';
-import { isAdmin as checkIsAdmin, isEditorOrAdmin } from '../utils/auth';
+import { isAdmin as checkIsAdmin } from '../utils/auth';
 import { getApiErrorMessage } from '../utils/apiError';
 import PageHeader from '../components/PageHeader';
 
@@ -22,7 +22,10 @@ interface PricingRow {
   academic_year: string;
   college: string;
   level: string;
-  price_per_hr: number;
+  price_per_hr: number | null;
+  price_per_hr_usd: number | null;
+  remedial_price_per_hr: number | null;
+  remedial_price_per_hr_usd: number | null;
   notes: string | null;
   updated_by: string | null;
   updated_at: string | null;
@@ -48,16 +51,36 @@ interface RecalcResult {
 }
 
 interface DraftCollegeRate {
-  ug: string;
-  pg: string;
+  ugEgp: string;
+  pgEgp: string;
+  pgRemEgp: string;
+  ugUsd: string;
+  pgUsd: string;
+  pgRemUsd: string;
   notes: string;
   updatedAt: string | null;
   updatedBy: string | null;
 }
 
+type DraftRateField = 'ugEgp' | 'pgEgp' | 'pgRemEgp' | 'ugUsd' | 'pgUsd' | 'pgRemUsd' | 'notes';
+
+function emptyDraft(): DraftCollegeRate {
+  return {
+    ugEgp: '',
+    pgEgp: '',
+    pgRemEgp: '',
+    ugUsd: '',
+    pgUsd: '',
+    pgRemUsd: '',
+    notes: '',
+    updatedAt: null,
+    updatedBy: null,
+  };
+}
+
 export default function Policies() {
   const { toast, confirm } = useToast();
-  const { lookups } = useLookups();
+  const { lookups, refreshLookups } = useLookups();
   const [activeTab, setActiveTab] = useState<'pricing' | 'documents'>('pricing');
   const [docs, setDocs] = useState<PolicyDoc[]>([]);
   const [years, setYears] = useState<string[]>([]);
@@ -65,7 +88,6 @@ export default function Policies() {
   const [loading, setLoading] = useState(true);
   const [reloadCount, setReloadCount] = useState(0);
   const [isAdmin] = useState(() => checkIsAdmin());
-  const [canEdit] = useState(() => isEditorOrAdmin());
 
   const [viewingDoc, setViewingDoc] = useState<PolicyDoc | null>(null);
 
@@ -218,8 +240,9 @@ export default function Policies() {
           activeAcademicYear={lookups.active_academic_year}
           activeTerm={lookups.active_term}
           activeTxYear={lookups.active_tx_year}
+          usdToEgp={lookups.usd_to_egp}
+          onUsdRateSaved={refreshLookups}
           isAdmin={isAdmin}
-          canEdit={canEdit}
         />
       ) : (
       <div className="pol-layout">
@@ -345,18 +368,24 @@ function TuitionPricePolicyTab({
   activeAcademicYear,
   activeTerm,
   activeTxYear,
+  usdToEgp,
+  onUsdRateSaved,
   isAdmin,
-  canEdit,
 }: {
   activeAcademicYear: string;
   activeTerm: string;
   activeTxYear: number;
+  usdToEgp: number;
+  onUsdRateSaved: () => Promise<void>;
   isAdmin: boolean;
-  canEdit: boolean;
 }) {
   const { toast, confirm } = useToast();
   const [pricingYears, setPricingYears] = useState<string[]>([]);
   const [selectedAy, setSelectedAy] = useState<string>(activeAcademicYear || '2025/2026');
+  const [currencyTab, setCurrencyTab] = useState<'EGP' | 'USD'>('EGP');
+  const [usdRateDraft, setUsdRateDraft] = useState<string | null>(null);
+  const [savingUsdRate, setSavingUsdRate] = useState(false);
+  const usdRateInput = usdRateDraft ?? String(usdToEgp || 50);
   const [newYearInput, setNewYearInput] = useState('');
   const [colleges, setColleges] = useState<string[]>([]);
   const [drafts, setDrafts] = useState<Record<string, DraftCollegeRate>>({});
@@ -376,15 +405,23 @@ function TuitionPricePolicyTab({
     setColleges(data.colleges);
     const nextDrafts: Record<string, DraftCollegeRate> = {};
     for (const col of data.colleges) {
-      nextDrafts[col] = { ug: '', pg: '', notes: '', updatedAt: null, updatedBy: null };
+      nextDrafts[col] = emptyDraft();
     }
     for (const p of data.policies) {
       if (!nextDrafts[p.college]) {
-        nextDrafts[p.college] = { ug: '', pg: '', notes: '', updatedAt: null, updatedBy: null };
+        nextDrafts[p.college] = emptyDraft();
       }
       const entry = nextDrafts[p.college];
-      if (p.level === 'UG') entry.ug = String(p.price_per_hr);
-      if (p.level === 'PG') entry.pg = String(p.price_per_hr);
+      if (p.level === 'UG') {
+        entry.ugEgp = p.price_per_hr != null && p.price_per_hr > 0 ? String(p.price_per_hr) : '';
+        entry.ugUsd = p.price_per_hr_usd != null && p.price_per_hr_usd > 0 ? String(p.price_per_hr_usd) : '';
+      }
+      if (p.level === 'PG') {
+        entry.pgEgp = p.price_per_hr != null && p.price_per_hr > 0 ? String(p.price_per_hr) : '';
+        entry.pgRemEgp = p.remedial_price_per_hr != null && p.remedial_price_per_hr > 0 ? String(p.remedial_price_per_hr) : '';
+        entry.pgUsd = p.price_per_hr_usd != null && p.price_per_hr_usd > 0 ? String(p.price_per_hr_usd) : '';
+        entry.pgRemUsd = p.remedial_price_per_hr_usd != null && p.remedial_price_per_hr_usd > 0 ? String(p.remedial_price_per_hr_usd) : '';
+      }
       if (p.notes) entry.notes = p.notes;
       if (p.updated_at && (!entry.updatedAt || p.updated_at > entry.updatedAt)) {
         entry.updatedAt = p.updated_at;
@@ -442,41 +479,86 @@ function TuitionPricePolicyTab({
     setNewYearInput('');
   };
 
-  const updateDraft = (college: string, field: 'ug' | 'pg' | 'notes', value: string) => {
+  const updateDraft = (college: string, field: DraftRateField, value: string) => {
     setDrafts((prev) => ({
       ...prev,
       [college]: {
-        ...(prev[college] || { ug: '', pg: '', notes: '', updatedAt: null, updatedBy: null }),
+        ...(prev[college] || emptyDraft()),
         [field]: value,
       },
     }));
   };
 
+  const parseRateField = (raw: string, label: string): number | null | 'invalid' => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const val = Number(trimmed);
+    if (isNaN(val) || val < 0) {
+      toast.warning(`Invalid ${label}.`);
+      return 'invalid';
+    }
+    return val;
+  };
+
   const handleSavePolicy = async () => {
-    const items: Array<{ college: string; level: string; price_per_hr: number; notes: string | null }> = [];
+    const items: Array<{
+      college: string;
+      level: string;
+      price_per_hr: number | null;
+      price_per_hr_usd: number | null;
+      remedial_price_per_hr: number | null;
+      remedial_price_per_hr_usd: number | null;
+      notes: string | null;
+    }> = [];
+
     for (const col of colleges) {
       const d = drafts[col];
       if (!d) continue;
-      if (d.ug.trim() !== '') {
-        const val = Number(d.ug);
-        if (isNaN(val) || val < 0) {
-          toast.warning(`Invalid UG rate for ${col}.`);
-          return;
-        }
-        items.push({ college: col, level: 'UG', price_per_hr: val, notes: d.notes.trim() || null });
+
+      const ugEgp = parseRateField(d.ugEgp, `UG EGP rate for ${col}`);
+      const ugUsd = parseRateField(d.ugUsd, `UG USD rate for ${col}`);
+      const pgEgp = parseRateField(d.pgEgp, `PG EGP rate for ${col}`);
+      const pgRemEgp = parseRateField(d.pgRemEgp, `PG Remedial EGP rate for ${col}`);
+      const pgUsd = parseRateField(d.pgUsd, `PG USD rate for ${col}`);
+      const pgRemUsd = parseRateField(d.pgRemUsd, `PG Remedial USD rate for ${col}`);
+
+      if (
+        ugEgp === 'invalid' ||
+        ugUsd === 'invalid' ||
+        pgEgp === 'invalid' ||
+        pgRemEgp === 'invalid' ||
+        pgUsd === 'invalid' ||
+        pgRemUsd === 'invalid'
+      ) {
+        return;
       }
-      if (d.pg.trim() !== '') {
-        const val = Number(d.pg);
-        if (isNaN(val) || val < 0) {
-          toast.warning(`Invalid PG rate for ${col}.`);
-          return;
-        }
-        items.push({ college: col, level: 'PG', price_per_hr: val, notes: d.notes.trim() || null });
+
+      if (ugEgp !== null || ugUsd !== null) {
+        items.push({
+          college: col,
+          level: 'UG',
+          price_per_hr: ugEgp,
+          price_per_hr_usd: ugUsd,
+          remedial_price_per_hr: null,
+          remedial_price_per_hr_usd: null,
+          notes: d.notes.trim() || null,
+        });
+      }
+      if (pgEgp !== null || pgUsd !== null || pgRemEgp !== null || pgRemUsd !== null) {
+        items.push({
+          college: col,
+          level: 'PG',
+          price_per_hr: pgEgp,
+          price_per_hr_usd: pgUsd,
+          remedial_price_per_hr: pgRemEgp,
+          remedial_price_per_hr_usd: pgRemUsd,
+          notes: d.notes.trim() || null,
+        });
       }
     }
 
     if (items.length === 0) {
-      toast.warning('Enter at least one UG or PG rate before saving.');
+      toast.warning('Enter at least one rate before saving.');
       return;
     }
 
@@ -516,6 +598,27 @@ function TuitionPricePolicyTab({
       toast.error(getApiErrorMessage(err, 'Failed to copy policy rates.'));
     } finally {
       setCopying(false);
+    }
+  };
+
+  const handleSaveUsdRate = async () => {
+    const val = Number(usdRateInput);
+    if (isNaN(val) || val <= 0) {
+      toast.warning('Enter a valid USD to EGP exchange rate greater than 0.');
+      return;
+    }
+    setSavingUsdRate(true);
+    try {
+      const res = await api.put<{ message: string; usd_to_egp: number }>('/api/lookups/usd-rate', {
+        usd_to_egp: val,
+      });
+      toast.success(res.data.message);
+      setUsdRateDraft(null);
+      await onUsdRateSaved();
+    } catch (err: unknown) {
+      toast.error(getApiErrorMessage(err, 'Failed to save USD exchange rate.'));
+    } finally {
+      setSavingUsdRate(false);
     }
   };
 
@@ -586,12 +689,71 @@ function TuitionPricePolicyTab({
             )}
           </div>
 
-          {isAdmin && (
+          {isAdmin ? (
             <button type="button" className="btn-primary" onClick={handleSavePolicy} disabled={saving || loading}>
               {saving ? <span className="spinner-small" /> : <Save size={15} />} Save Price Policy
             </button>
+          ) : (
+            <span className="badge badge-info">Read-Only &middot; System Admin only</span>
           )}
         </div>
+
+        <div className="pol-currency-bar">
+          <div className="pol-currency-tabs" role="tablist" aria-label="Student nationality currency">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={currencyTab === 'EGP'}
+              className={`pol-currency-btn ${currencyTab === 'EGP' ? 'active' : ''}`}
+              onClick={() => setCurrencyTab('EGP')}
+            >
+              Egyptian Students (EGP)
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={currencyTab === 'USD'}
+              className={`pol-currency-btn ${currencyTab === 'USD' ? 'active' : ''}`}
+              onClick={() => setCurrencyTab('USD')}
+            >
+              Non-Egyptian Students (USD)
+            </button>
+          </div>
+            <span className="text-muted" style={{ fontSize: '0.78rem' }}>
+              {currencyTab === 'EGP'
+                ? 'Applied automatically to Egyptian students (EGP). Save writes both EGP and USD tabs together.'
+                : 'Applied automatically to Non-Egyptian / International students (USD). Save writes both EGP and USD tabs together.'}
+            </span>
+          </div>
+
+          <div className="pol-copy-panel" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+            <div>
+              <strong>Reporting FX Rate (USD &rarr; EGP)</strong>
+              <p className="text-muted" style={{ margin: '2px 0 0', fontSize: '0.8rem' }}>
+                Used across Management Reports and Executive Dashboard to convert Non-Egyptian USD tuition and payments to EGP.
+              </p>
+            </div>
+            {isAdmin ? (
+              <div className="row-gap" style={{ flexWrap: 'nowrap' }}>
+                <span className="text-muted" style={{ fontSize: '0.84rem', whiteSpace: 'nowrap' }}>1 USD =</span>
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.1"
+                  value={usdRateInput}
+                  onChange={(e) => setUsdRateDraft(e.target.value)}
+                  style={{ width: '100px' }}
+                  aria-label="USD to EGP exchange rate"
+                />
+                <span className="text-muted" style={{ fontSize: '0.84rem' }}>EGP</span>
+                <button type="button" className="btn-secondary" onClick={handleSaveUsdRate} disabled={savingUsdRate}>
+                  {savingUsdRate ? <span className="spinner-small" /> : <Save size={14} />} Save FX Rate
+                </button>
+              </div>
+            ) : (
+              <span className="badge badge-info">1 USD = {usdToEgp} EGP</span>
+            )}
+          </div>
 
         {isAdmin && copyChoices.length > 0 && (
           <div className="pol-copy-panel">
@@ -635,15 +797,23 @@ function TuitionPricePolicyTab({
               <thead>
                 <tr>
                   <th>College</th>
-                  <th>UG Rate / CH (EGP)</th>
-                  <th>PG Rate / CH (EGP)</th>
+                  <th>UG Rate / CH ({currencyTab})</th>
+                  <th>PG Rate / CH ({currencyTab})</th>
+                  <th>PG Remedial / CH ({currencyTab})</th>
                   <th>Notes</th>
                   <th>Last Updated</th>
                 </tr>
               </thead>
               <tbody>
                 {colleges.map((col) => {
-                  const row = drafts[col] || { ug: '', pg: '', notes: '', updatedAt: null, updatedBy: null };
+                  const row = drafts[col] || emptyDraft();
+                  const ugField: DraftRateField = currencyTab === 'EGP' ? 'ugEgp' : 'ugUsd';
+                  const pgField: DraftRateField = currencyTab === 'EGP' ? 'pgEgp' : 'pgUsd';
+                  const remField: DraftRateField = currencyTab === 'EGP' ? 'pgRemEgp' : 'pgRemUsd';
+                  const ugVal = row[ugField];
+                  const pgVal = row[pgField];
+                  const remVal = row[remField];
+                  const step = currencyTab === 'EGP' ? '50' : '5';
                   return (
                     <tr key={col}>
                       <td><strong>{col}</strong></td>
@@ -652,14 +822,14 @@ function TuitionPricePolicyTab({
                           <input
                             type="number"
                             min="0"
-                            step="50"
+                            step={step}
                             className="pol-rate-input"
                             placeholder="Not set"
-                            value={row.ug}
-                            onChange={(e) => updateDraft(col, 'ug', e.target.value)}
+                            value={ugVal}
+                            onChange={(e) => updateDraft(col, ugField, e.target.value)}
                           />
                         ) : (
-                          <span className="numeric">{row.ug ? `${Number(row.ug).toLocaleString()} EGP` : '—'}</span>
+                          <span className="numeric">{ugVal ? `${Number(ugVal).toLocaleString()} ${currencyTab}` : '—'}</span>
                         )}
                       </td>
                       <td>
@@ -667,14 +837,29 @@ function TuitionPricePolicyTab({
                           <input
                             type="number"
                             min="0"
-                            step="50"
+                            step={step}
                             className="pol-rate-input"
                             placeholder="Not set"
-                            value={row.pg}
-                            onChange={(e) => updateDraft(col, 'pg', e.target.value)}
+                            value={pgVal}
+                            onChange={(e) => updateDraft(col, pgField, e.target.value)}
                           />
                         ) : (
-                          <span className="numeric">{row.pg ? `${Number(row.pg).toLocaleString()} EGP` : '—'}</span>
+                          <span className="numeric">{pgVal ? `${Number(pgVal).toLocaleString()} ${currencyTab}` : '—'}</span>
+                        )}
+                      </td>
+                      <td>
+                        {isAdmin ? (
+                          <input
+                            type="number"
+                            min="0"
+                            step={step}
+                            className="pol-rate-input"
+                            placeholder="Optional"
+                            value={remVal}
+                            onChange={(e) => updateDraft(col, remField, e.target.value)}
+                          />
+                        ) : (
+                          <span className="numeric">{remVal ? `${Number(remVal).toLocaleString()} ${currencyTab}` : '—'}</span>
                         )}
                       </td>
                       <td>
@@ -703,7 +888,7 @@ function TuitionPricePolicyTab({
         )}
       </div>
 
-      {canEdit && selectedAy === activeAcademicYear && (
+      {isAdmin && selectedAy === activeAcademicYear && (
         <div className="card stack-md">
           <div className="row-between" style={{ flexWrap: 'wrap', gap: '12px' }}>
             <div>

@@ -20,6 +20,7 @@ from helpers import (
     get_semester_rank,
     load_policy_map_for_year,
     resolve_student_tuition_rate,
+    resolve_student_tuition_rates,
     tx_year_to_academic_year_label,
 )
 from export_utils import dataframe_to_compressed_excel
@@ -45,7 +46,7 @@ BULK_TYPES = [
 
 TEMPLATES = {
     "Bulk Payments":            {"ID":0,"Bank Name":"Bank","Bank Ref":"REF","Amount":0.0,"Date":"2026-04-17","Term":"Spring","Year":DEFAULT_YEAR},
-    "Bulk Invoices (Tuition)":  {"ID":0,"Hours":15.0,"Date":"2026-04-17","Term":"Spring","Year":DEFAULT_YEAR},
+    "Bulk Invoices (Tuition)":  {"ID":0,"Hours":15.0,"Remedial_Hours":0.0,"Date":"2026-04-17","Term":"Spring","Year":DEFAULT_YEAR},
     "Bulk Other Fees":          {"ID":0,"Fee Amount":1500.0,"Description":"Bus","Date":"2026-04-17","Term":"Spring","Year":DEFAULT_YEAR},
     "Credit Hours Adjustments": {"ID":0,"Hours_Delta":3.0,"Date":"2026-04-17","Term":"Spring","Year":DEFAULT_YEAR},
     "Update Student Rates":     {"ID":0,"New_Price_Per_Hr":5500.0},
@@ -114,7 +115,7 @@ def process_bulk_upload(
         
     df_raw.columns = [str(c).strip() for c in df_raw.columns]
     
-    for col in ["Amount","Hours","Billing Hours","Credit Hours","CH","Total Hours","Hours_Delta","Fee Amount","Debit","Credit","New_Price_Per_Hr"]:
+    for col in ["Amount","Hours","Billing Hours","Credit Hours","CH","Total Hours","Remedial_Hours","Remedial Hours","Remedial CH","Remedial","Hours_Delta","Fee Amount","Debit","Credit","New_Price_Per_Hr"]:
         if col in df_raw.columns:
             df_raw[col] = pd.to_numeric(
                 df_raw[col].astype(str).str.replace(",","").str.strip(), errors="coerce"
@@ -526,6 +527,10 @@ def process_bulk_upload(
             (c for c in ["Hours", "Billing Hours", "Credit Hours", "CH", "Total Hours"] if c in df_raw.columns),
             "Hours",
         )
+        remedial_col = next(
+            (c for c in ["Remedial_Hours", "Remedial Hours", "Remedial CH", "Remedial"] if c in df_raw.columns),
+            None,
+        )
         policy_maps_cache = {}
         latest_holds = {}
         existing_tuition_map = {}
@@ -556,6 +561,7 @@ def process_bulk_upload(
                         Transaction.term,
                         Transaction.academic_year,
                         func.coalesce(func.sum(Transaction.hours_change), 0.0),
+                        func.coalesce(func.sum(Transaction.remedial_hours_change), 0.0),
                         func.coalesce(func.sum(Transaction.debit - Transaction.credit), 0.0),
                         func.count(Transaction.id),
                     )
@@ -566,9 +572,10 @@ def process_bulk_upload(
                     .group_by(Transaction.student_id, Transaction.term, Transaction.academic_year)
                     .all()
                 )
-                for sid_r, t_r, y_r, hrs_r, billed_r, cnt_r in tuition_rows:
+                for sid_r, t_r, y_r, hrs_r, rem_hrs_r, billed_r, cnt_r in tuition_rows:
                     existing_tuition_map[(int(sid_r), str(t_r), int(y_r))] = (
                         float(hrs_r or 0.0),
+                        float(rem_hrs_r or 0.0),
                         float(billed_r or 0.0),
                         int(cnt_r or 0),
                     )
@@ -634,11 +641,13 @@ def process_bulk_upload(
                 continue
 
             student = student_objs[sid]
-            uploaded_hours = _safe_float(row.get(hours_col), default=0.0)
-            if uploaded_hours < 0:
-                orig["Error Reason"] = "Billing hours cannot be negative"
+            regular_hours = _safe_float(row.get(hours_col), default=0.0)
+            remedial_hours = _safe_float(row.get(remedial_col), default=0.0) if remedial_col else 0.0
+            if regular_hours < 0 or remedial_hours < 0:
+                orig["Error Reason"] = "Billing hours and remedial hours cannot be negative"
                 failed.append(orig)
                 continue
+            total_uploaded_hours = round(regular_hours + remedial_hours, 4)
 
             if use_active_period:
                 term_v = active_period["term"]
@@ -668,7 +677,9 @@ def process_bulk_upload(
                 continue
             seen_student_terms.add(st_term_key)
 
-            existing_hours, existing_tuition, tx_count = existing_tuition_map.get(st_term_key, (0.0, 0.0, 0))
+            existing_total_hours, existing_remedial_hours, existing_tuition, tx_count = existing_tuition_map.get(
+                st_term_key, (0.0, 0.0, 0.0, 0)
+            )
 
             if tx_count == 0:
                 latest_status = latest_holds.get(sid)
@@ -684,19 +695,32 @@ def process_bulk_upload(
                 policy_maps_cache[ay_label] = load_policy_map_for_year(db, ay_label)
 
             eff_college = student.college or (fawry_dir[sid].college if sid in fawry_dir else None)
+            eff_nationality = student.nationality or (getattr(fawry_dir[sid], "nationality", None) if sid in fawry_dir else None)
             rate_target = student
-            if eff_college != student.college:
+            if eff_college != student.college or eff_nationality != student.nationality:
                 from types import SimpleNamespace
                 rate_target = SimpleNamespace(
                     college=eff_college,
                     level=student.level,
+                    nationality=eff_nationality,
                     price_per_hr=student.price_per_hr,
                     use_custom_rate=bool(getattr(student, "use_custom_rate", False)),
                 )
-            rate, _rate_source = resolve_student_tuition_rate(rate_target, ay_label, policy_maps_cache[ay_label])
-            if rate is None:
+            rates = resolve_student_tuition_rates(rate_target, ay_label, policy_maps_cache[ay_label])
+            regular_rate = rates["regular_rate"]
+            remedial_rate = rates["remedial_rate"]
+            currency = rates["currency"]
+
+            if regular_hours > 0 and regular_rate is None:
                 orig["Error Reason"] = (
-                    f"Missing tuition rate for college '{eff_college}' "
+                    f"Missing {currency} tuition rate for college '{eff_college}' "
+                    f"level '{student.level or 'UNSET'}' in {ay_label}"
+                )
+                failed.append(orig)
+                continue
+            if remedial_hours > 0 and remedial_rate is None:
+                orig["Error Reason"] = (
+                    f"Missing {currency} remedial tuition rate for college '{eff_college}' "
                     f"level '{student.level or 'UNSET'}' in {ay_label}"
                 )
                 failed.append(orig)
@@ -705,12 +729,25 @@ def process_bulk_upload(
             entry_date = pd.to_datetime(row.get("Date", datetime.datetime.now()), errors="coerce")
             entry_date = entry_date.date() if pd.notna(entry_date) else datetime.date.today()
 
-            target_tuition = round(uploaded_hours * rate, 2)
-            hours_delta = round(uploaded_hours - existing_hours, 4)
+            target_tuition = round(
+                regular_hours * float(regular_rate or 0.0)
+                + remedial_hours * float(remedial_rate or 0.0),
+                2,
+            )
+            hours_delta = round(total_uploaded_hours - existing_total_hours, 4)
+            remedial_delta = round(remedial_hours - existing_remedial_hours, 4)
             tuition_delta = round(target_tuition - existing_tuition, 2)
 
+            if remedial_hours > 0:
+                rate_summary = (
+                    f"{regular_hours:g} CH @ {float(regular_rate or 0.0):,.2f} {currency} + "
+                    f"{remedial_hours:g} Remedial CH @ {float(remedial_rate or 0.0):,.2f} {currency}"
+                )
+            else:
+                rate_summary = f"{regular_hours:g} CH @ {float(regular_rate or 0.0):,.2f} {currency}"
+
             if tx_count == 0:
-                if uploaded_hours > 0:
+                if total_uploaded_hours > 0:
                     pending_txs.append((
                         "INV",
                         Transaction(
@@ -719,10 +756,11 @@ def process_bulk_upload(
                             student_id=sid,
                             scholarship_type_id=None,
                             transaction_type="Bulk Invoices (Tuition)",
-                            description=f"Tuition Invoice ({uploaded_hours:g} CH @ {rate:,.2f} EGP | {ay_label})",
+                            description=f"Tuition Invoice ({rate_summary} | {ay_label})",
                             debit=target_tuition,
                             credit=0.0,
-                            hours_change=uploaded_hours,
+                            hours_change=total_uploaded_hours,
+                            remedial_hours_change=remedial_hours,
                             entry_date=entry_date,
                             term=term_v,
                             academic_year=year_v,
@@ -732,11 +770,14 @@ def process_bulk_upload(
                 else:
                     unchanged_count += 1
             else:
-                if abs(tuition_delta) > 0.01 or abs(hours_delta) > 0.001:
-                    if abs(hours_delta) > 0.001:
-                        adj_desc = f"Billing Hours Recalc ({existing_hours:g} -> {uploaded_hours:g} CH @ {rate:,.2f} EGP | {ay_label})"
+                if abs(tuition_delta) > 0.01 or abs(hours_delta) > 0.001 or abs(remedial_delta) > 0.001:
+                    if abs(hours_delta) > 0.001 or abs(remedial_delta) > 0.001:
+                        adj_desc = (
+                            f"Billing Hours Recalc ({existing_total_hours:g} -> {total_uploaded_hours:g} CH: "
+                            f"{rate_summary} | {ay_label})"
+                        )
                     else:
-                        adj_desc = f"Tuition Policy Rate Recalc ({uploaded_hours:g} CH @ {rate:,.2f} EGP | {ay_label})"
+                        adj_desc = f"Tuition Policy Rate Recalc ({rate_summary} | {ay_label})"
                     pending_txs.append((
                         "ADJ",
                         Transaction(
@@ -749,6 +790,7 @@ def process_bulk_upload(
                             debit=tuition_delta if tuition_delta > 0 else 0.0,
                             credit=abs(tuition_delta) if tuition_delta < 0 else 0.0,
                             hours_change=hours_delta,
+                            remedial_hours_change=remedial_delta,
                             entry_date=entry_date,
                             term=term_v,
                             academic_year=year_v,

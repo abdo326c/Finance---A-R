@@ -10,6 +10,7 @@ export interface SystemLookups {
   active_academic_year: string;
   active_term: string;
   active_tx_year: number;
+  usd_to_egp: number;
 }
 
 export interface LookupsContextValue {
@@ -28,6 +29,7 @@ export const EMPTY_LOOKUPS: SystemLookups = {
   active_academic_year: '2025/2026',
   active_term: 'Spring',
   active_tx_year: 2026,
+  usd_to_egp: 50,
 };
 
 export const LookupsContext = createContext<LookupsContextValue | undefined>(undefined);

@@ -38,6 +38,7 @@ interface RouteMeta {
   title: string;
   section: string;
   writeOnly?: boolean;
+  accountantOnly?: boolean;
   adminOnly?: boolean;
 }
 
@@ -53,7 +54,7 @@ const ROUTES: RouteMeta[] = [
   { path: '/bulk', title: 'Bulk Operations', section: 'Operations', writeOnly: true },
   { path: '/d365', title: 'D365 Export', section: 'Integrations' },
   { path: '/reconciliation', title: 'Reconciliation', section: 'Integrations' },
-  { path: '/batches', title: 'Batch Management', section: 'System' },
+  { path: '/batches', title: 'Batch Management', section: 'System', accountantOnly: true },
   { path: '/admin', title: 'System Admin', section: 'System', adminOnly: true },
 ];
 
@@ -93,6 +94,7 @@ export default function Topbar({
     () =>
       ROUTES.filter((r) => {
         if (r.adminOnly && role !== 'admin') return false;
+        if (r.accountantOnly && role !== 'admin' && role !== 'accountant') return false;
         if (r.writeOnly && !canWrite) return false;
         return true;
       }),

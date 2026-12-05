@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy import func
 from sqlalchemy.orm import Session, defer
 
-from api.auth import get_current_user, require_admin, require_editor
+from api.auth import get_current_user, require_admin
 from api.lookups import get_db_config_list
 import fawry_bridge
 from config import VALID_COLLEGES, VALID_LEVELS, VALID_TERMS
@@ -19,7 +19,7 @@ from helpers import (
     load_policy_map_for_year,
     normalize_academic_year_label,
     normalize_student_level,
-    resolve_student_tuition_rate,
+    resolve_student_tuition_rates,
 )
 from models import (
     PolicyDocument,
@@ -44,7 +44,10 @@ ALLOWED_POLICY_EXTS = (".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".png",
 class PricePolicyItem(BaseModel):
     college: str
     level: str
-    price_per_hr: float
+    price_per_hr: Optional[float] = None
+    price_per_hr_usd: Optional[float] = None
+    remedial_price_per_hr: Optional[float] = None
+    remedial_price_per_hr_usd: Optional[float] = None
     notes: Optional[str] = None
 
 
@@ -109,7 +112,10 @@ def get_pricing_policies(
                 "academic_year": p.academic_year,
                 "college": p.college,
                 "level": p.level,
-                "price_per_hr": float(p.price_per_hr),
+                "price_per_hr": float(p.price_per_hr) if (p.price_per_hr is not None and float(p.price_per_hr) > 0) else None,
+                "price_per_hr_usd": float(p.price_per_hr_usd) if (getattr(p, "price_per_hr_usd", None) is not None and float(p.price_per_hr_usd) > 0) else None,
+                "remedial_price_per_hr": float(p.remedial_price_per_hr) if (getattr(p, "remedial_price_per_hr", None) is not None and float(p.remedial_price_per_hr) > 0) else None,
+                "remedial_price_per_hr_usd": float(p.remedial_price_per_hr_usd) if (getattr(p, "remedial_price_per_hr_usd", None) is not None and float(p.remedial_price_per_hr_usd) > 0) else None,
                 "notes": p.notes,
                 "updated_by": p.updated_by,
                 "updated_at": p.updated_at.isoformat() if p.updated_at else None,
@@ -153,17 +159,38 @@ def upsert_pricing_policies(
         lvl_norm = normalize_student_level(item.level) or (item.level or "").strip().upper()
         if lvl_norm not in valid_levels:
             raise HTTPException(status_code=400, detail=f"Invalid level '{item.level}'.")
-        if item.price_per_hr < 0:
-            raise HTTPException(status_code=400, detail="Price per hour cannot be negative.")
+
+        for rate_val in (
+            item.price_per_hr,
+            item.price_per_hr_usd,
+            item.remedial_price_per_hr,
+            item.remedial_price_per_hr_usd,
+        ):
+            if rate_val is not None and rate_val < 0:
+                raise HTTPException(status_code=400, detail="Price per hour cannot be negative.")
 
         canonical_college = valid_colleges[col_key]
-        price_val = round(float(item.price_per_hr), 2)
+        fields_set = item.model_fields_set
         notes_val = item.notes.strip() if item.notes and item.notes.strip() else None
+
+        def _norm_opt(v: Optional[float]) -> Optional[float]:
+            if v is None:
+                return None
+            r = round(float(v), 2)
+            return r if r > 0 else None
 
         existing = existing_map.get((col_key, lvl_norm))
         if existing:
-            existing.price_per_hr = price_val
-            existing.notes = notes_val
+            if "price_per_hr" in fields_set:
+                existing.price_per_hr = round(float(item.price_per_hr), 2) if item.price_per_hr and item.price_per_hr > 0 else 0.0
+            if "price_per_hr_usd" in fields_set:
+                existing.price_per_hr_usd = _norm_opt(item.price_per_hr_usd)
+            if "remedial_price_per_hr" in fields_set:
+                existing.remedial_price_per_hr = _norm_opt(item.remedial_price_per_hr)
+            if "remedial_price_per_hr_usd" in fields_set:
+                existing.remedial_price_per_hr_usd = _norm_opt(item.remedial_price_per_hr_usd)
+            if "notes" in fields_set:
+                existing.notes = notes_val
             existing.updated_by = current_user.username
             existing.updated_at = now_utc
         else:
@@ -171,7 +198,10 @@ def upsert_pricing_policies(
                 academic_year=ay_label,
                 college=canonical_college,
                 level=lvl_norm,
-                price_per_hr=price_val,
+                price_per_hr=round(float(item.price_per_hr), 2) if item.price_per_hr and item.price_per_hr > 0 else 0.0,
+                price_per_hr_usd=_norm_opt(item.price_per_hr_usd),
+                remedial_price_per_hr=_norm_opt(item.remedial_price_per_hr),
+                remedial_price_per_hr_usd=_norm_opt(item.remedial_price_per_hr_usd),
                 notes=notes_val,
                 updated_by=current_user.username,
                 updated_at=now_utc,
@@ -235,12 +265,18 @@ def copy_pricing_policies(
 
     for src in src_rows:
         key = (src.college.strip().upper(), src.level.strip().upper())
-        new_price = round(float(src.price_per_hr) * factor, 2)
+        new_price = round(float(src.price_per_hr) * factor, 2) if (src.price_per_hr is not None and float(src.price_per_hr) > 0) else 0.0
+        new_usd = round(float(src.price_per_hr_usd) * factor, 2) if (getattr(src, "price_per_hr_usd", None) is not None and float(src.price_per_hr_usd) > 0) else None
+        new_rem = round(float(src.remedial_price_per_hr) * factor, 2) if (getattr(src, "remedial_price_per_hr", None) is not None and float(src.remedial_price_per_hr) > 0) else None
+        new_rem_usd = round(float(src.remedial_price_per_hr_usd) * factor, 2) if (getattr(src, "remedial_price_per_hr_usd", None) is not None and float(src.remedial_price_per_hr_usd) > 0) else None
         existing = tgt_map.get(key)
         if existing:
             if not req.overwrite:
                 continue
             existing.price_per_hr = new_price
+            existing.price_per_hr_usd = new_usd
+            existing.remedial_price_per_hr = new_rem
+            existing.remedial_price_per_hr_usd = new_rem_usd
             existing.notes = src.notes
             existing.updated_by = current_user.username
             existing.updated_at = now_utc
@@ -251,6 +287,9 @@ def copy_pricing_policies(
                     college=src.college,
                     level=src.level,
                     price_per_hr=new_price,
+                    price_per_hr_usd=new_usd,
+                    remedial_price_per_hr=new_rem,
+                    remedial_price_per_hr_usd=new_rem_usd,
                     notes=src.notes,
                     updated_by=current_user.username,
                     updated_at=now_utc,
@@ -294,7 +333,7 @@ def delete_pricing_policy(
 @router.post("/pricing/recalculate-term")
 def recalculate_term_from_policy(
     req: Optional[RecalcTermRequest] = None,
-    current_user=Depends(require_editor),
+    current_user=Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     active_period = get_active_academic_period(db)
@@ -316,6 +355,7 @@ def recalculate_term_from_policy(
         db.query(
             Transaction.student_id,
             func.coalesce(func.sum(Transaction.hours_change), 0.0),
+            func.coalesce(func.sum(Transaction.remedial_hours_change), 0.0),
             func.coalesce(func.sum(Transaction.debit - Transaction.credit), 0.0),
         )
         .filter(
@@ -395,24 +435,47 @@ def recalculate_term_from_policy(
     scholarship_adjustments_count = 0
     skipped_missing_rate = 0
 
-    for sid_r, hrs_r, billed_r in tuition_rows:
+    for sid_r, hrs_r, rem_hrs_r, billed_r in tuition_rows:
         sid = int(sid_r)
         student = students_map.get(sid)
         if not student:
             skipped_missing_rate += 1
             continue
 
-        rate, _source = resolve_student_tuition_rate(student, ay_label, policy_map)
-        if rate is None:
+        rates = resolve_student_tuition_rates(student, ay_label, policy_map)
+        regular_rate = rates["regular_rate"]
+        remedial_rate = rates["remedial_rate"]
+        currency = rates["currency"]
+
+        existing_total_hours = max(0.0, float(hrs_r or 0.0))
+        existing_remedial_hours = max(0.0, min(existing_total_hours, float(rem_hrs_r or 0.0)))
+        existing_regular_hours = max(0.0, round(existing_total_hours - existing_remedial_hours, 4))
+
+        if existing_regular_hours > 0 and regular_rate is None:
+            skipped_missing_rate += 1
+            continue
+        if existing_remedial_hours > 0 and remedial_rate is None:
             skipped_missing_rate += 1
             continue
 
-        existing_hours = max(0.0, float(hrs_r or 0.0))
         existing_tuition = float(billed_r or 0.0)
-        target_tuition = round(existing_hours * rate, 2)
+        target_tuition = round(
+            existing_regular_hours * float(regular_rate or 0.0)
+            + existing_remedial_hours * float(remedial_rate or 0.0),
+            2,
+        )
         tuition_delta = round(target_tuition - existing_tuition, 2)
 
         if abs(tuition_delta) > 0.01:
+            if existing_remedial_hours > 0:
+                recalc_desc = (
+                    f"Tuition Policy Rate Recalc ({existing_regular_hours:g} CH @ {float(regular_rate or 0.0):,.2f} {currency} + "
+                    f"{existing_remedial_hours:g} Remedial CH @ {float(remedial_rate or 0.0):,.2f} {currency} | {ay_label})"
+                )
+            else:
+                recalc_desc = (
+                    f"Tuition Policy Rate Recalc ({existing_regular_hours:g} CH @ {float(regular_rate or 0.0):,.2f} {currency} | {ay_label})"
+                )
             pending_txs.append((
                 "ADJ",
                 Transaction(
@@ -421,8 +484,9 @@ def recalculate_term_from_policy(
                     student_id=sid,
                     scholarship_type_id=None,
                     transaction_type="Credit Hours Adjustments",
-                    description=f"Tuition Policy Rate Recalc ({existing_hours:g} CH @ {rate:,.2f} EGP | {ay_label})",
+                    description=recalc_desc,
                     hours_change=0.0,
+                    remedial_hours_change=0.0,
                     debit=tuition_delta if tuition_delta > 0 else 0.0,
                     credit=abs(tuition_delta) if tuition_delta < 0 else 0.0,
                     entry_date=today,

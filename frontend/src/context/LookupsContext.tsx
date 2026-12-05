@@ -24,6 +24,7 @@ export function LookupsProvider({ children }: { children: React.ReactNode }) {
         active_academic_year: data.active_academic_year || EMPTY_LOOKUPS.active_academic_year,
         active_term: data.active_term || EMPTY_LOOKUPS.active_term,
         active_tx_year: data.active_tx_year || EMPTY_LOOKUPS.active_tx_year,
+        usd_to_egp: data.usd_to_egp && data.usd_to_egp > 0 ? data.usd_to_egp : EMPTY_LOOKUPS.usd_to_egp,
       });
     } catch (err) {
       console.error('Failed to fetch lookups', err);
@@ -50,6 +51,7 @@ export function LookupsProvider({ children }: { children: React.ReactNode }) {
           active_academic_year: data.active_academic_year || EMPTY_LOOKUPS.active_academic_year,
           active_term: data.active_term || EMPTY_LOOKUPS.active_term,
           active_tx_year: data.active_tx_year || EMPTY_LOOKUPS.active_tx_year,
+          usd_to_egp: data.usd_to_egp && data.usd_to_egp > 0 ? data.usd_to_egp : EMPTY_LOOKUPS.usd_to_egp,
         });
       } catch (err) {
         console.error('Failed to fetch initial lookups', err);

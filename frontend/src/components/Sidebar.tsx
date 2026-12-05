@@ -16,7 +16,7 @@ import {
   BookOpen,
 } from 'lucide-react';
 import './Sidebar.css';
-import { isAdmin, isEditorOrAdmin } from '../utils/auth';
+import { isAccountantOrAdmin, isAdmin, isEditorOrAdmin } from '../utils/auth';
 
 export default function Sidebar({
   mobileOpen,
@@ -26,6 +26,7 @@ export default function Sidebar({
   setMobileOpen: (val: boolean) => void;
 }) {
   const canWrite = isEditorOrAdmin();
+  const canViewBatches = isAccountantOrAdmin();
   const adminUser = isAdmin();
 
   const closeOnMobile = () => {
@@ -179,26 +180,32 @@ export default function Sidebar({
             <span className="nav-label-text">Reconciliation</span>
           </NavLink>
 
-          <div className="nav-section-label">System</div>
+          {(canViewBatches || adminUser) && (
+            <>
+              <div className="nav-section-label">System</div>
 
-          <NavLink
-            to="/batches"
-            title="Batch Management"
-            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
-          >
-            <Archive size={16} />
-            <span className="nav-label-text">Batch Management</span>
-          </NavLink>
+              {canViewBatches && (
+                <NavLink
+                  to="/batches"
+                  title="Batch Management"
+                  className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
+                >
+                  <Archive size={16} />
+                  <span className="nav-label-text">Batch Management</span>
+                </NavLink>
+              )}
 
-          {adminUser && (
-            <NavLink
-              to="/admin"
-              title="System Admin"
-              className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
-            >
-              <ShieldCheck size={16} />
-              <span className="nav-label-text">System Admin</span>
-            </NavLink>
+              {adminUser && (
+                <NavLink
+                  to="/admin"
+                  title="System Admin"
+                  className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
+                >
+                  <ShieldCheck size={16} />
+                  <span className="nav-label-text">System Admin</span>
+                </NavLink>
+              )}
+            </>
           )}
         </nav>
 

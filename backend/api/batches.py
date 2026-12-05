@@ -7,7 +7,7 @@ from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from models import get_db, Transaction, DeletedBatchLog, write_audit, Student, StudentScholarship
-from api.auth import get_current_user, require_admin
+from api.auth import require_accountant, require_admin
 import fawry_bridge
 from export_utils import dataframe_to_compressed_excel
 from security import safe_filename, sanitize_dataframe_for_excel
@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 @router.get("/active")
-def get_active_batches(current_user = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_active_batches(current_user = Depends(require_accountant), db: Session = Depends(get_db)):
     summaries = (
         db.query(
             Transaction.batch_id,
@@ -45,7 +45,7 @@ def get_active_batches(current_user = Depends(get_current_user), db: Session = D
     ]
 
 @router.get("/export/{batch_id}")
-def export_batch(batch_id: str, current_user = Depends(get_current_user), db: Session = Depends(get_db)):
+def export_batch(batch_id: str, current_user = Depends(require_accountant), db: Session = Depends(get_db)):
     sql = text("""
         SELECT t.reference_no AS "Ref No", t.student_id AS "Student ID",
             s.name AS "Student Name", t.transaction_type AS "Type",
@@ -136,7 +136,7 @@ def delete_batch(
     return {"message": f"Batch {batch_id} successfully deleted.", "deleted_records": total_records}
 
 @router.get("/deleted")
-def get_deleted_batches(current_user = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_deleted_batches(current_user = Depends(require_accountant), db: Session = Depends(get_db)):
     logs = db.query(DeletedBatchLog).order_by(DeletedBatchLog.deleted_at.desc()).all()
     
     return [

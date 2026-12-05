@@ -453,8 +453,43 @@ def get_active_academic_period(db) -> dict:
     }
 
 
-def load_policy_map_for_year(db, ay_label: str) -> dict[tuple[str, str], float]:
-    """Load {(COLLEGE, LEVEL): price_per_hr} for a given academic year label."""
+DEFAULT_USD_TO_EGP = 50.0
+
+
+def get_usd_to_egp_rate(db) -> float:
+    """Return configured positive USD -> EGP conversion rate from system_configs."""
+    row = db.query(SystemConfig).filter(SystemConfig.key == "USD_TO_EGP").first()
+    if row and row.value is not None:
+        try:
+            val = float(str(row.value).strip())
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    return DEFAULT_USD_TO_EGP
+
+
+def is_egyptian_nationality(nationality: str | None) -> bool:
+    """Return True when the student uses Egyptian (EGP) tuition pricing; False for Non-Egyptian (USD)."""
+    raw = str(nationality or "").strip().lower()
+    if not raw or raw in ("nan", "none", "null"):
+        return True
+    if raw in ("egyptian", "egypt", "eg", "egy", "مصري", "مصرى", "مصرية", "مصر"):
+        return True
+    if raw.startswith("egypt"):
+        return True
+    return False
+
+
+def _pos_float_or_none(val) -> float | None:
+    if val is None:
+        return None
+    f = float(val)
+    return f if f > 0 else None
+
+
+def load_policy_map_for_year(db, ay_label: str) -> dict[tuple[str, str], dict[str, float | None]]:
+    """Load {(COLLEGE, LEVEL): {egp, usd, remedial_egp, remedial_usd}} for an academic year label."""
     norm_ay = normalize_academic_year_label(ay_label)
     rows = (
         db.query(TuitionPricePolicy)
@@ -462,41 +497,86 @@ def load_policy_map_for_year(db, ay_label: str) -> dict[tuple[str, str], float]:
         .all()
     )
     return {
-        ((p.college or "").strip().upper(), (p.level or "").strip().upper()): float(p.price_per_hr)
+        ((p.college or "").strip().upper(), (p.level or "").strip().upper()): {
+            "egp": _pos_float_or_none(p.price_per_hr),
+            "usd": _pos_float_or_none(getattr(p, "price_per_hr_usd", None)),
+            "remedial_egp": _pos_float_or_none(getattr(p, "remedial_price_per_hr", None)),
+            "remedial_usd": _pos_float_or_none(getattr(p, "remedial_price_per_hr_usd", None)),
+        }
         for p in rows
+    }
+
+
+def resolve_student_tuition_rates(
+    student: Student,
+    ay_label: str,
+    policy_map: dict[tuple[str, str], dict[str, float | None]],
+) -> dict:
+    """
+    Resolve effective regular and remedial hourly tuition rates + currency (EGP or USD):
+      - Egyptian students use EGP rates; non-Egyptian students use USD rates.
+      - Explicit custom override on student (`use_custom_rate=True` and `price_per_hr > 0`) overrides regular rate.
+      - Otherwise College + Level (defaulting unset level to UG) policy applies.
+      - Legacy fallback to `student.price_per_hr > 0` applies for Egyptian students when policy is unset.
+    """
+    egyptian = is_egyptian_nationality(getattr(student, "nationality", None))
+    currency = "EGP" if egyptian else "USD"
+    stored_rate = float(getattr(student, "price_per_hr", 0.0) or 0.0)
+
+    college_key = (getattr(student, "college", None) or "").strip().upper()
+    raw_lvl = getattr(student, "level", None)
+    lvl = normalize_student_level(raw_lvl) if raw_lvl else None
+    lookup_lvl = lvl or "UG"
+
+    entry = policy_map.get((college_key, lookup_lvl))
+    if not isinstance(entry, dict):
+        # Backwards compatibility if a caller passes a legacy float map
+        legacy_val = float(entry) if entry is not None else None
+        entry = {"egp": legacy_val, "usd": None, "remedial_egp": None, "remedial_usd": None}
+
+    policy_regular = entry["egp"] if egyptian else entry["usd"]
+    policy_remedial = entry["remedial_egp"] if egyptian else entry["remedial_usd"]
+
+    if bool(getattr(student, "use_custom_rate", False)) and stored_rate > 0:
+        return {
+            "regular_rate": stored_rate,
+            "remedial_rate": policy_remedial,
+            "currency": currency,
+            "source": "student_override",
+        }
+
+    if policy_regular is not None:
+        return {
+            "regular_rate": float(policy_regular),
+            "remedial_rate": policy_remedial,
+            "currency": currency,
+            "source": "policy" if lvl else "policy_default_ug",
+        }
+
+    if egyptian and stored_rate > 0:
+        return {
+            "regular_rate": stored_rate,
+            "remedial_rate": policy_remedial,
+            "currency": currency,
+            "source": "student_fallback",
+        }
+
+    return {
+        "regular_rate": None,
+        "remedial_rate": policy_remedial,
+        "currency": currency,
+        "source": "missing" if egyptian else "missing_usd",
     }
 
 
 def resolve_student_tuition_rate(
     student: Student,
     ay_label: str,
-    policy_map: dict[tuple[str, str], float],
+    policy_map: dict,
 ) -> tuple[float | None, str]:
-    """
-    Resolve effective hourly tuition rate for a student in the given academic year:
-      1. Explicit custom override on student (`use_custom_rate=True` and `price_per_hr > 0`)
-      2. Active College + Level price policy
-      3. Legacy student without level -> `(college, 'UG')` policy if present
-      4. Legacy fallback to `student.price_per_hr` if `> 0`
-      5. `(None, 'missing')`
-    """
-    stored_rate = float(student.price_per_hr or 0.0)
-    if bool(getattr(student, "use_custom_rate", False)) and stored_rate > 0:
-        return stored_rate, "student_override"
-
-    college_key = (student.college or "").strip().upper()
-    if student.level:
-        lvl = normalize_student_level(student.level)
-        if lvl and (college_key, lvl) in policy_map:
-            return float(policy_map[(college_key, lvl)]), "policy"
-    else:
-        if (college_key, "UG") in policy_map:
-            return float(policy_map[(college_key, "UG")]), "policy_default_ug"
-
-    if stored_rate > 0:
-        return stored_rate, "student_fallback"
-
-    return None, "missing"
+    """Resolve effective regular hourly tuition rate for a student in the given academic year."""
+    resolved = resolve_student_tuition_rates(student, ay_label, policy_map)
+    return resolved["regular_rate"], resolved["source"]
 
 
 def get_student_effective_rate(db, student: Student, ay_label: str) -> tuple[float | None, str]:

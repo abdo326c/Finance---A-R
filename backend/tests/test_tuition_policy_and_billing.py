@@ -504,7 +504,28 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
         self.assertEqual(r4.json()["recalculated_count"], 1)
         self.assertEqual(self._ledger_totals(920001, "Spring", 2026), (12.0, 60000.0, 18000.0))
 
-        # 5) Policy rate change for ENG UG from 5000 -> 5500 + Recalculate Term
+        # 5) Policy rate change for ENG UG from 5000 -> 5500 + Recalculate Term (Admin only)
+        r_upd_forbid = self.client.put(
+            "/api/policies/pricing",
+            headers=editor_hdr,
+            json={"academic_year": "2025/2026", "items": [{"college": "ENG", "level": "UG", "price_per_hr": 5500.0}]},
+        )
+        self.assertEqual(r_upd_forbid.status_code, 403)
+
+        r_copy_forbid = self.client.post(
+            "/api/policies/pricing/copy",
+            headers=editor_hdr,
+            json={"source_year": "2025/2026", "target_year": "2027/2028", "percent_change": 0.0, "overwrite": True},
+        )
+        self.assertEqual(r_copy_forbid.status_code, 403)
+
+        r_recalc_forbid = self.client.post(
+            "/api/policies/pricing/recalculate-term",
+            headers=editor_hdr,
+            json={"academic_year": "2025/2026", "term": "Spring"},
+        )
+        self.assertEqual(r_recalc_forbid.status_code, 403)
+
         r_upd_pol = self.client.put(
             "/api/policies/pricing",
             headers=admin_hdr,
@@ -517,7 +538,7 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
 
         r_recalc = self.client.post(
             "/api/policies/pricing/recalculate-term",
-            headers=editor_hdr,
+            headers=admin_hdr,
             json={"academic_year": "2025/2026", "term": "Spring"},
         )
         self.assertEqual(r_recalc.status_code, 200, r_recalc.content)
@@ -530,3 +551,224 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
         r5 = upload_hours([{"ID": 920001, "Hours": 0, "Date": "2026-03-25"}])
         self.assertEqual(r5.status_code, 200)
         self.assertEqual(self._ledger_totals(920001, "Spring", 2026), (0.0, 0.0, 0.0))
+
+    def test_04_egyptian_usd_and_pg_remedial_billing(self):
+        admin_hdr = self._auth_header("policy_admin@nu.edu.eg", "AdminPass123!")
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+
+        self.client.put(
+            "/api/lookups/active-period",
+            headers=admin_hdr,
+            json={"academic_year": "2025/2026", "term": "Spring"},
+        )
+
+        # EMBA PG rates: 3500 EGP regular, 3000 EGP remedial; 250 USD regular, 200 USD remedial
+        r_save = self.client.put(
+            "/api/policies/pricing",
+            headers=admin_hdr,
+            json={
+                "academic_year": "2025/2026",
+                "items": [{
+                    "college": "BBA",
+                    "level": "PG",
+                    "price_per_hr": 3500.0,
+                    "remedial_price_per_hr": 3000.0,
+                    "price_per_hr_usd": 250.0,
+                    "remedial_price_per_hr_usd": 200.0,
+                    "notes": "EMBA regular + remedial EGP/USD",
+                }],
+            },
+        )
+        self.assertEqual(r_save.status_code, 200, r_save.content)
+
+        # Verify template contains Remedial_Hours
+        r_tpl = self.client.get("/api/bulk/template/Bulk Invoices (Tuition)", headers=editor_hdr)
+        self.assertEqual(r_tpl.status_code, 200)
+        tpl_df = pd.read_excel(io.BytesIO(r_tpl.content))
+        self.assertIn("Hours", tpl_df.columns)
+        self.assertIn("Remedial_Hours", tpl_df.columns)
+
+        with SessionLocal() as db:
+            db.add_all([
+                Student(id=930001, name="EMBA Egyptian", college="BBA", level="PG", nationality="Egyptian", price_per_hr=0.0),
+                Student(id=930002, name="EMBA International", college="BBA", level="PG", nationality="Saudi", price_per_hr=0.0),
+            ])
+            db.commit()
+
+        def upload_hours(rows: list[dict]):
+            return self.client.post(
+                "/api/bulk/upload",
+                headers=editor_hdr,
+                data={"b_type": "Bulk Invoices (Tuition)", "use_active_period": "true"},
+                files={
+                    "file": (
+                        "emba_hours.xlsx",
+                        _excel_bytes(rows),
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    )
+                },
+            )
+
+        # 1) Upload 9 regular + 6 remedial CH for both students
+        r1 = upload_hours([
+            {"ID": 930001, "Hours": 9, "Remedial_Hours": 6, "Date": "2026-03-10"},
+            {"ID": 930002, "Hours": 9, "Remedial_Hours": 6, "Date": "2026-03-10"},
+        ])
+        self.assertEqual(r1.status_code, 200, r1.content)
+        self.assertEqual(r1.json()["invoiced_count"], 2)
+        # Egyptian: 9*3500 + 6*3000 = 31500 + 18000 = 49500 EGP
+        self.assertEqual(self._ledger_totals(930001, "Spring", 2026), (15.0, 49500.0, 0.0))
+        # Non-Egyptian: 9*250 + 6*200 = 2250 + 1200 = 3450 USD
+        self.assertEqual(self._ledger_totals(930002, "Spring", 2026), (15.0, 3450.0, 0.0))
+
+        # 2) Drop 1 remedial course (6 -> 3 remedial CH): -9000 EGP / -600 USD
+        r2 = upload_hours([
+            {"ID": 930001, "Hours": 9, "Remedial_Hours": 3, "Date": "2026-03-15"},
+            {"ID": 930002, "Hours": 9, "Remedial_Hours": 3, "Date": "2026-03-15"},
+        ])
+        self.assertEqual(r2.status_code, 200, r2.content)
+        self.assertEqual(r2.json()["recalculated_count"], 2)
+        self.assertEqual(self._ledger_totals(930001, "Spring", 2026), (12.0, 40500.0, 0.0))
+        self.assertEqual(self._ledger_totals(930002, "Spring", 2026), (12.0, 2850.0, 0.0))
+
+        # 3) Admin updates remedial EGP 3000 -> 3100 and remedial USD 200 -> 210, then Recalculates Term
+        r_upd = self.client.put(
+            "/api/policies/pricing",
+            headers=admin_hdr,
+            json={
+                "academic_year": "2025/2026",
+                "items": [{
+                    "college": "BBA",
+                    "level": "PG",
+                    "remedial_price_per_hr": 3100.0,
+                    "remedial_price_per_hr_usd": 210.0,
+                }],
+            },
+        )
+        self.assertEqual(r_upd.status_code, 200)
+        r_rec = self.client.post(
+            "/api/policies/pricing/recalculate-term",
+            headers=admin_hdr,
+            json={"academic_year": "2025/2026", "term": "Spring"},
+        )
+        self.assertEqual(r_rec.status_code, 200, r_rec.content)
+        # Egyptian: 9*3500 + 3*3100 = 31500 + 9300 = 40800 EGP
+        self.assertEqual(self._ledger_totals(930001, "Spring", 2026), (12.0, 40800.0, 0.0))
+        # Non-Egyptian: 9*250 + 3*210 = 2250 + 630 = 2880 USD
+        self.assertEqual(self._ledger_totals(930002, "Spring", 2026), (12.0, 2880.0, 0.0))
+
+    def test_05_usd_exchange_rate_reporting_and_dashboard_conversion(self):
+        admin_hdr = self._auth_header("policy_admin@nu.edu.eg", "AdminPass123!")
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+
+        # Non-admin cannot change USD rate; invalid <= 0 rejected
+        self.assertEqual(
+            self.client.put("/api/lookups/usd-rate", headers=editor_hdr, json={"usd_to_egp": 52.0}).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.put("/api/lookups/usd-rate", headers=admin_hdr, json={"usd_to_egp": 0}).status_code,
+            400,
+        )
+
+        r_set_fx = self.client.put("/api/lookups/usd-rate", headers=admin_hdr, json={"usd_to_egp": 50.0})
+        self.assertEqual(r_set_fx.status_code, 200, r_set_fx.content)
+        self.assertEqual(r_set_fx.json()["usd_to_egp"], 50.0)
+        self.assertEqual(self.client.get("/api/lookups/", headers=editor_hdr).json()["usd_to_egp"], 50.0)
+
+        self.client.put(
+            "/api/lookups/active-period",
+            headers=admin_hdr,
+            json={"academic_year": "2025/2026", "term": "Spring"},
+        )
+        self.client.put(
+            "/api/policies/pricing",
+            headers=admin_hdr,
+            json={
+                "academic_year": "2025/2026",
+                "items": [{
+                    "college": "MOT",
+                    "level": "PG",
+                    "price_per_hr": 4000.0,
+                    "price_per_hr_usd": 240.0,
+                }],
+            },
+        )
+
+        with SessionLocal() as db:
+            db.add_all([
+                Student(id=940001, name="FX Egyptian", college="MOT", level="PG", nationality="Egyptian", price_per_hr=0.0),
+                Student(id=940002, name="FX International", college="MOT", level="PG", nationality="Jordanian", price_per_hr=0.0),
+            ])
+            db.commit()
+
+        # Invoice 10 CH each -> 40,000 EGP and 2,400 USD
+        r_inv = self.client.post(
+            "/api/bulk/upload",
+            headers=editor_hdr,
+            data={"b_type": "Bulk Invoices (Tuition)", "use_active_period": "true"},
+            files={"file": ("fx_inv.xlsx", _excel_bytes([
+                {"ID": 940001, "Hours": 10, "Remedial_Hours": 0, "Date": "2026-03-10"},
+                {"ID": 940002, "Hours": 10, "Remedial_Hours": 0, "Date": "2026-03-10"},
+            ]), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        )
+        self.assertEqual(r_inv.status_code, 200, r_inv.content)
+
+        # Payments: 10,000 EGP for Egyptian, 1,000 USD for Non-Egyptian
+        for sid, amt, ref in ((940001, 10000.0, "FX-PAY-EG"), (940002, 1000.0, "FX-PAY-USD")):
+            r_pay = self.client.post(
+                "/api/operations/transaction",
+                headers=editor_hdr,
+                json={
+                    "action_type": "Payment Receipt",
+                    "student_id": sid,
+                    "date": "2026-03-12",
+                    "term": "Spring",
+                    "year": 2026,
+                    "bank_name": "CIB",
+                    "bank_ref": ref,
+                    "amount_paid": amt,
+                },
+            )
+            self.assertEqual(r_pay.status_code, 200, r_pay.content)
+
+        # 1) Verify Accounting Summary report EGP conversions
+        r_rep = self.client.get(
+            "/api/reports/generate?format=Accounting Summary&colleges=MOT&terms=Spring&years=2026",
+            headers=editor_hdr,
+        )
+        self.assertEqual(r_rep.status_code, 200, r_rep.content)
+        rep = r_rep.json()
+        self.assertEqual(rep["usd_to_egp"], 50.0)
+        by_id = {row["ID"]: row for row in rep["data"] if row.get("ID") != ""}
+        eg = by_id[940001]
+        intl = by_id[940002]
+
+        self.assertEqual(eg["Currency"], "EGP")
+        self.assertEqual(eg["FX Rate"], 1.0)
+        self.assertEqual(eg["Tuition Billed (EGP)"], 40000.0)
+        self.assertEqual(eg["Payments (EGP)"], 10000.0)
+        self.assertEqual(eg["Balance (EGP)"], 30000.0)
+
+        self.assertEqual(intl["Currency"], "USD")
+        self.assertEqual(intl["FX Rate"], 50.0)
+        self.assertEqual(intl["Tuition Billed"], 2400.0)
+        self.assertEqual(intl["Tuition Billed (EGP)"], 120000.0)
+        self.assertEqual(intl["Payments"], 1000.0)
+        self.assertEqual(intl["Payments (EGP)"], 50000.0)
+        self.assertEqual(intl["Balance"], 1400.0)
+        self.assertEqual(intl["Balance (EGP)"], 70000.0)
+
+        total_row = next(r for r in rep["data"] if r.get("Student Name") == "TOTAL")
+        self.assertEqual(total_row["Tuition Billed (EGP)"], 160000.0)
+        self.assertEqual(total_row["Payments (EGP)"], 60000.0)
+        self.assertEqual(total_row["Balance (EGP)"], 100000.0)
+
+        # 2) Verify Executive Dashboard metrics apply USD -> EGP conversion
+        r_dash = self.client.get("/api/dashboard/metrics?term=Spring&year=2026&college=MOT", headers=editor_hdr)
+        self.assertEqual(r_dash.status_code, 200, r_dash.content)
+        dash = r_dash.json()
+        self.assertEqual(dash["usd_to_egp"], 50.0)
+        self.assertEqual(dash["metrics"]["gross_billed"], 160000.0)
+        self.assertEqual(dash["metrics"]["total_payments"], 60000.0)
+        self.assertEqual(dash["metrics"]["net_balance"], 100000.0)
