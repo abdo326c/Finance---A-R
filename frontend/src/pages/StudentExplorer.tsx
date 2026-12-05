@@ -12,21 +12,32 @@ import PageHeader from '../components/PageHeader';
 interface StudentSearchItem {
   id: number;
   name: string;
+  level?: string | null;
+  college?: string | null;
   email: string;
 }
 
 interface StudentMasterData {
   id: number;
   name: string;
+  level?: string | null;
+  arabic_name?: string | null;
   college: string;
   program: string | null;
   email: string | null;
+  personal_email?: string | null;
   mobile: string | null;
   national_id: string | null;
   nationality: string | null;
   admit_year: number | null;
   birth_date?: string | null;
+  guardian_name?: string | null;
+  guardian_mobile?: string | null;
   price_per_hr: number | null;
+  use_custom_rate?: boolean;
+  effective_rate?: number | null;
+  rate_source?: string;
+  active_academic_year?: string;
   is_sponsored: boolean;
   sponsor_name: string | null;
   sibling_id: number | string | null;
@@ -53,6 +64,12 @@ interface StudentProfileResponse {
     percentage: number;
     is_active: boolean;
   }>;
+}
+
+function getLevelBadgeClass(level?: string | null): string {
+  if (level === 'PG') return 'badge-warning';
+  if (level === 'UG') return 'badge-info';
+  return 'badge-neutral';
 }
 
 function getStatusBadgeClass(status: string): string {
@@ -85,8 +102,8 @@ export default function StudentExplorer() {
   const [editMode, setEditMode] = useState(false);
   
   const [editData, setEditData] = useState<Partial<StudentMasterData>>({});
-  const [newStatus, setNewStatus] = useState({ term: 'Spring', year: 2026, status: 'Active' });
-  const [newFinStatus, setNewFinStatus] = useState({ term: 'Spring', year: 2026, status: 'Good Standing', comment: '' });
+  const [newStatus, setNewStatus] = useState({ term: lookups.active_term || 'Spring', year: lookups.active_tx_year || 2026, status: 'Active' });
+  const [newFinStatus, setNewFinStatus] = useState({ term: lookups.active_term || 'Spring', year: lookups.active_tx_year || 2026, status: 'Good Standing', comment: '' });
 
   const validColleges = lookups.colleges;
   const validTerms = lookups.terms;
@@ -145,11 +162,17 @@ export default function StudentExplorer() {
     try {
       const payload = {
         name: editData.name || '',
+        level: editData.level || '',
+        arabic_name: editData.arabic_name || '',
         college: editData.college || '',
         program: editData.program || '',
         email: editData.email || '',
+        personal_email: editData.personal_email || '',
         mobile: editData.mobile || '',
+        guardian_name: editData.guardian_name || '',
+        guardian_mobile: editData.guardian_mobile || '',
         price_per_hr: Number(editData.price_per_hr) || 0,
+        use_custom_rate: Boolean(editData.use_custom_rate),
         is_sponsored: Boolean(editData.is_sponsored),
         sponsor_name: editData.sponsor_name || '',
         sibling_id: editData.sibling_id ? String(editData.sibling_id) : '',
@@ -240,7 +263,10 @@ export default function StudentExplorer() {
                 className="exp-dropdown-item"
                 onClick={() => loadProfile(s.id)}
               >
-                <strong>{s.id} — {s.name}</strong>
+                <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                  <span>{s.id} — {s.name}</span>
+                  {s.level && <span className={`badge ${getLevelBadgeClass(s.level)}`}>{s.level}</span>}
+                </strong>
                 <span className="text-muted">{s.email}</span>
               </button>
             ))}
@@ -257,6 +283,11 @@ export default function StudentExplorer() {
                 <div className="exp-identity">
                   <div className="exp-identity-top">
                     <h2>{profile.student.name}</h2>
+                    {profile.student.level && (
+                      <span className={`badge ${getLevelBadgeClass(profile.student.level)}`}>
+                        {profile.student.level}
+                      </span>
+                    )}
                     <span className={`badge ${getStatusBadgeClass(profile.status)}`}>{profile.status}</span>
                     {profile.financial_status === 'Financial Hold' && (
                       <span className="badge badge-danger">
@@ -274,6 +305,9 @@ export default function StudentExplorer() {
                       <span>ID {profile.student.id}</span>
                       {copiedSid ? <Check size={12} /> : <Copy size={12} />}
                     </button>
+                    {profile.student.arabic_name && (
+                      <span dir="rtl">{profile.student.arabic_name}</span>
+                    )}
                     <span>Admit Year: {profile.student.admit_year || '—'}</span>
                   </div>
                 </div>
@@ -289,9 +323,22 @@ export default function StudentExplorer() {
                   <div className="exp-kpi-box-value">{profile.student.program || '—'}</div>
                 </div>
                 <div className="exp-kpi-box">
-                  <span className="exp-kpi-box-label"><DollarSign size={12} /> Rate / Hr</span>
-                  <div className="exp-kpi-box-value numeric">
-                    {profile.student.price_per_hr ? `${profile.student.price_per_hr.toLocaleString()} EGP` : '—'}
+                  <span className="exp-kpi-box-label"><DollarSign size={12} /> Active Rate / Hr</span>
+                  <div className="exp-kpi-box-value numeric" style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    <span>
+                      {(profile.student.effective_rate ?? profile.student.price_per_hr)
+                        ? `${(profile.student.effective_rate ?? profile.student.price_per_hr)!.toLocaleString()} EGP`
+                        : '—'}
+                    </span>
+                    <span className={`badge ${profile.student.rate_source === 'missing' ? 'badge-danger' : 'badge-info'}`} style={{ fontSize: '0.68rem' }}>
+                      {profile.student.rate_source === 'policy' || profile.student.rate_source === 'policy_default_ug'
+                        ? `Policy ${profile.student.active_academic_year || ''}`
+                        : profile.student.rate_source === 'student_override'
+                        ? 'Custom Override'
+                        : profile.student.rate_source === 'student_fallback'
+                        ? 'Student Fallback'
+                        : 'Missing Rate'}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -321,14 +368,19 @@ export default function StudentExplorer() {
                     return `"${neutralized}"`;
                   };
                   const csv = [
-                    'Student ID,Name,College,Program,Email,Mobile',
+                    'Student ID,Level,Name,Arabic Name,College,Program,Email,Personal Email,Mobile,Guardian Name,Guardian Mobile',
                     [
                       profile.student.id,
+                      safeCsvCell(profile.student.level),
                       safeCsvCell(profile.student.name),
+                      safeCsvCell(profile.student.arabic_name),
                       safeCsvCell(profile.student.college),
                       safeCsvCell(profile.student.program),
                       safeCsvCell(profile.student.email),
+                      safeCsvCell(profile.student.personal_email),
                       safeCsvCell(profile.student.mobile),
+                      safeCsvCell(profile.student.guardian_name),
+                      safeCsvCell(profile.student.guardian_mobile),
                     ].join(','),
                   ].join('\n');
                   const url = window.URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
@@ -366,16 +418,29 @@ export default function StudentExplorer() {
                 <div className="exp-dossier-grid" style={{ borderTop: 'none' }}>
                   <div className="exp-dossier-tile">
                     <h3 className="exp-tile-title"><Mail size={13} /> Contact Details</h3>
-                    <div className="exp-detail-row"><strong>Email</strong> <span>{profile.student.email || '—'}</span></div>
+                    <div className="exp-detail-row"><strong>University Email</strong> <span>{profile.student.email || '—'}</span></div>
+                    <div className="exp-detail-row"><strong>Personal Email</strong> <span>{profile.student.personal_email || '—'}</span></div>
                     <div className="exp-detail-row"><strong>Mobile</strong> <span className="numeric">{profile.student.mobile || '—'}</span></div>
-                    <div className="exp-detail-row"><strong>Admit Year</strong> <span className="numeric">{profile.student.admit_year || '—'}</span></div>
+                    <div className="exp-detail-row"><strong>Guardian</strong> <span>{profile.student.guardian_name || '—'}</span></div>
+                    <div className="exp-detail-row"><strong>Guardian Mobile</strong> <span className="numeric">{profile.student.guardian_mobile || '—'}</span></div>
                   </div>
 
                   <div className="exp-dossier-tile">
                     <h3 className="exp-tile-title"><User size={13} /> Identification</h3>
+                    <div className="exp-detail-row">
+                      <strong>Academic Level</strong>
+                      <span>
+                        {profile.student.level === 'PG'
+                          ? 'PG — Postgraduate'
+                          : profile.student.level === 'UG'
+                          ? 'UG — Undergraduate'
+                          : '—'}
+                      </span>
+                    </div>
                     <div className="exp-detail-row"><strong>National ID</strong> <span className="numeric">{profile.student.national_id || '—'}</span></div>
                     <div className="exp-detail-row"><strong>Nationality</strong> <span>{profile.student.nationality || '—'}</span></div>
                     <div className="exp-detail-row"><strong>Birth Date</strong> <span className="numeric">{profile.student.birth_date || '—'}</span></div>
+                    <div className="exp-detail-row"><strong>Admit Year</strong> <span className="numeric">{profile.student.admit_year || '—'}</span></div>
                   </div>
 
                   <div className="exp-dossier-tile">
@@ -429,6 +494,18 @@ export default function StudentExplorer() {
                           <input type="text" value={editData.name || ''} onChange={e => setEditData({...editData, name: e.target.value})} />
                         </div>
                         <div className="form-group">
+                          <label>Academic Level</label>
+                          <select value={editData.level || ''} onChange={e => setEditData({...editData, level: e.target.value})}>
+                            <option value="">-- Unset --</option>
+                            <option value="UG">UG — Undergraduate</option>
+                            <option value="PG">PG — Postgraduate</option>
+                          </select>
+                        </div>
+                        <div className="form-group">
+                          <label>Arabic Name</label>
+                          <input type="text" dir="rtl" value={editData.arabic_name || ''} onChange={e => setEditData({...editData, arabic_name: e.target.value})} />
+                        </div>
+                        <div className="form-group">
                           <label>College</label>
                           <select value={editData.college || ''} onChange={e => setEditData({...editData, college: e.target.value})}>
                             <option value="">-- Select --</option>
@@ -436,12 +513,22 @@ export default function StudentExplorer() {
                           </select>
                         </div>
                         <div className="form-group">
-                          <label>Price/Hr (EGP)</label>
+                          <label>Custom / Fallback Price/Hr (EGP)</label>
                           <input type="number" value={editData.price_per_hr || ''} onChange={e => setEditData({...editData, price_per_hr: parseFloat(e.target.value)})} />
                         </div>
+                        <div className="form-group" style={{ justifyContent: 'flex-end' }}>
+                          <label className="checkbox-label">
+                            <input type="checkbox" checked={Boolean(editData.use_custom_rate)} onChange={e => setEditData({...editData, use_custom_rate: e.target.checked})} />
+                            Use Custom Override Rate
+                          </label>
+                        </div>
                         <div className="form-group">
-                          <label>Email</label>
+                          <label>University Email</label>
                           <input type="email" value={editData.email || ''} onChange={e => setEditData({...editData, email: e.target.value})} />
+                        </div>
+                        <div className="form-group">
+                          <label>Personal Email</label>
+                          <input type="email" value={editData.personal_email || ''} onChange={e => setEditData({...editData, personal_email: e.target.value})} />
                         </div>
                         <div className="form-group">
                           <label>Mobile</label>
@@ -450,6 +537,14 @@ export default function StudentExplorer() {
                         <div className="form-group">
                           <label>Program</label>
                           <input type="text" value={editData.program || ''} onChange={e => setEditData({...editData, program: e.target.value})} />
+                        </div>
+                        <div className="form-group">
+                          <label>Guardian Name</label>
+                          <input type="text" value={editData.guardian_name || ''} onChange={e => setEditData({...editData, guardian_name: e.target.value})} />
+                        </div>
+                        <div className="form-group">
+                          <label>Guardian Mobile</label>
+                          <input type="text" value={editData.guardian_mobile || ''} onChange={e => setEditData({...editData, guardian_mobile: e.target.value})} />
                         </div>
                         <div className="form-group" style={{ justifyContent: 'flex-end' }}>
                           <label className="checkbox-label">

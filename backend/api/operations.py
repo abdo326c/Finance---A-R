@@ -6,7 +6,14 @@ from typing import Optional, List
 from datetime import date
 
 from models import get_db, Student, Transaction, RefCounter, StudentScholarship, ScholarshipType, FinancialStatusHistory, next_ref_block, write_audit, get_static_lookups
-from helpers import build_auto_discount_transactions, get_semester_rank, get_student_scholarships
+from helpers import (
+    TUITION_TX_TYPES,
+    build_auto_discount_transactions,
+    get_semester_rank,
+    get_student_effective_rate,
+    get_student_scholarships,
+    tx_year_to_academic_year_label,
+)
 from api.auth import get_current_user, require_editor
 
 ALLOWED_ACTIONS = {
@@ -69,13 +76,33 @@ def preview_student(
             "percentage": ss.percentage,
             "internal_note": ss.internal_note
         })
-        
+
+    ay_label = tx_year_to_academic_year_label(term, year)
+    eff_rate, rate_source = get_student_effective_rate(db, student, ay_label)
+    existing_hours = float(
+        db.query(func.coalesce(func.sum(Transaction.hours_change), 0.0))
+        .filter(
+            Transaction.student_id == student.id,
+            Transaction.term == term,
+            Transaction.academic_year == year,
+            Transaction.transaction_type.in_(TUITION_TX_TYPES),
+        )
+        .scalar()
+        or 0.0
+    )
+
     return {
         "id": student.id,
         "name": student.name,
+        "level": student.level,
         "college": student.college,
         "program": student.program,
-        "price_per_hr": student.price_per_hr or 0.0,
+        "price_per_hr": eff_rate or 0.0,
+        "rate_source": rate_source,
+        "academic_year_label": ay_label,
+        "student_stored_rate": student.price_per_hr or 0.0,
+        "use_custom_rate": bool(getattr(student, "use_custom_rate", False)),
+        "existing_hours": existing_hours,
         "scholarships": scholarships
     }
 
@@ -92,8 +119,20 @@ def process_transaction(
     student = db.get(Student, req.student_id)
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
-        
-    rate = student.price_per_hr or 0.0
+
+    ay_label = tx_year_to_academic_year_label(req.term, req.year)
+    rate = float(student.price_per_hr or 0.0)
+    if action in ("Invoice", "Credit Hours Adjustment"):
+        resolved_rate, _rate_source = get_student_effective_rate(db, student, ay_label)
+        if resolved_rate is None or resolved_rate <= 0:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"No tuition price policy found for college '{student.college}' "
+                    f"(level '{student.level or 'UNSET'}') in {ay_label}, and student has no fallback rate."
+                ),
+            )
+        rate = resolved_rate
     extra_txs = []
     
     dr, cr, dsc, h_change = 0.0, 0.0, req.description or "", 0.0
@@ -118,7 +157,7 @@ def process_transaction(
         h_change = req.reg_hours
         val = req.reg_hours * rate
         dr, cr = val, 0.0
-        dsc = f"Tuition: {h_change} CH @ {rate:,.2f} | {req.description or ''}"
+        dsc = f"Tuition: {h_change} CH @ {rate:,.2f} ({ay_label}) | {req.description or ''}"
         
         active_schs = get_student_scholarships(db, req.student_id, req.term, req.year)
         start = next_ref_block(db, 1 + len(active_schs))
@@ -144,7 +183,7 @@ def process_transaction(
         h_change = req.hours_delta
         val = abs(h_change * rate)
         dr, cr = (val, 0.0) if h_change > 0 else (0.0, val)
-        dsc = f"Adj: {h_change} CH @ {rate:,.2f}"
+        dsc = f"Adj: {h_change} CH @ {rate:,.2f} ({ay_label})"
         active_schs = get_student_scholarships(db, req.student_id, req.term, req.year)
         start = next_ref_block(db, 1 + len(active_schs))
         extra_txs = build_auto_discount_transactions(

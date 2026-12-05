@@ -19,9 +19,13 @@ interface PreviewScholarship {
 interface StudentPreview {
   id: number;
   name: string;
+  level?: string | null;
   college?: string;
   program?: string;
   price_per_hr: number;
+  rate_source?: string;
+  academic_year_label?: string;
+  existing_hours?: number;
   scholarships: PreviewScholarship[];
 }
 
@@ -43,8 +47,8 @@ export default function Operations() {
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
   const [termSelection, setTermSelection] = useState('');
   const [yearSelection, setYearSelection] = useState<number | null>(null);
-  const term = termSelection || availableTerms[0] || 'Spring';
-  const year = yearSelection ?? lookups.years[0] ?? new Date().getFullYear();
+  const term = termSelection || lookups.active_term || availableTerms[0] || 'Spring';
+  const year = yearSelection ?? lookups.active_tx_year ?? lookups.years[0] ?? new Date().getFullYear();
   
   // Action specific
   const [bankName, setBankName] = useState('');
@@ -250,9 +254,25 @@ export default function Operations() {
         <div className="ops-student-badge">
           <UserCheck size={20} className="text-success" />
           <div>
-            <h3>{preview.name}</h3>
+            <h3 style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <span>{preview.name}</span>
+              {preview.level && (
+                <span className={`badge ${preview.level === 'PG' ? 'badge-warning' : 'badge-info'}`}>{preview.level}</span>
+              )}
+            </h3>
             <p>{preview.college || "—"} &middot; {preview.program || "—"}</p>
-            <span className="ops-rate-pill">Tuition Rate: {rate.toLocaleString('en-EG', { minimumFractionDigits: 2 })} EGP / hr</span>
+            <div className="row-gap" style={{ flexWrap: 'wrap', marginTop: '4px' }}>
+              <span className="ops-rate-pill">Tuition Rate: {rate.toLocaleString('en-EG', { minimumFractionDigits: 2 })} EGP / hr</span>
+              <span className={`badge ${preview.rate_source === 'missing' ? 'badge-danger' : 'badge-info'}`}>
+                {preview.rate_source === 'policy' || preview.rate_source === 'policy_default_ug'
+                  ? `Policy ${preview.academic_year_label || ''}`
+                  : preview.rate_source === 'student_override'
+                  ? 'Custom Override'
+                  : preview.rate_source === 'student_fallback'
+                  ? 'Student Fallback'
+                  : 'Rate Missing'}
+              </span>
+            </div>
           </div>
         </div>
         {actionPreview}

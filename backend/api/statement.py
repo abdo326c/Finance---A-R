@@ -13,7 +13,7 @@ from security import escape_pdf_text, safe_filename, sanitize_dataframe_for_exce
 
 router = APIRouter()
 
-def create_landscape_pdf(student_id, student_name, student_college, rows, current_balance, total_d, total_c):
+def create_landscape_pdf(student_id, student_name, student_college, rows, current_balance, total_d, total_c, student_level=None):
     from reportlab.lib.pagesizes import letter, landscape
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
@@ -44,7 +44,7 @@ def create_landscape_pdf(student_id, student_name, student_college, rows, curren
     
     info_text = f"""<b>Student Name:</b> {escape_pdf_text(student_name)}<br/>
 <b>Student ID:</b> {student_id}<br/>
-<b>College:</b> {escape_pdf_text(student_college)}<br/>
+<b>College:</b> {escape_pdf_text(student_college)}{f' ({escape_pdf_text(student_level)})' if student_level else ''}<br/>
 <b>Statement Date:</b> {datetime.date.today().strftime('%d %B %Y')}<br/>
 <b>Included Terms:</b> {escape_pdf_text(terms_display)}"""
     
@@ -198,7 +198,7 @@ def search_statement(
     is_staff = current_user.role in ['Admin', 'Editor']
     for t, s in rows:
         row = {
-            "Student ID": s.id, "Name": s.name, "College": s.college,
+            "Student ID": s.id, "Name": s.name, "Level": s.level, "College": s.college,
             "Is Sponsored": s.is_sponsored, "Sponsor Name": s.sponsor_name, 
             "Sibling ID": s.sibling_id, "General Notes": s.general_notes,
             "Ref No": t.reference_no, "Date": t.entry_date.isoformat() if hasattr(t.entry_date, 'isoformat') else str(t.entry_date),
@@ -248,8 +248,9 @@ def download_statement_pdf(
     net = total_d - total_c
     student_name = rows[0][1].name
     student_college = rows[0][1].college
+    student_level = rows[0][1].level
     
-    pdf_bytes = create_landscape_pdf(sid, student_name, student_college, rows, net, total_d, total_c)
+    pdf_bytes = create_landscape_pdf(sid, student_name, student_college, rows, net, total_d, total_c, student_level=student_level)
     
     pdf_fname = safe_filename(f"SOA_{sid}.pdf", "SOA.pdf")
     return Response(
@@ -279,7 +280,7 @@ def download_statement_excel(
     data = []
     for t, s in rows:
         row = {
-            "Student ID": s.id, "Name": s.name, "College": s.college,
+            "Student ID": s.id, "Name": s.name, "Level": s.level, "College": s.college,
             "Is Sponsored": s.is_sponsored, "Sponsor Name": s.sponsor_name, 
             "Sibling ID": s.sibling_id, "General Notes": s.general_notes,
             "Ref No": t.reference_no, "Date": t.entry_date, "Term": t.term, "Year": t.academic_year,
@@ -296,7 +297,7 @@ def download_statement_excel(
     total_c = sum(t.credit for t, _ in rows)
     
     total_row = {
-        "Student ID":"","Name":"","College":"","Is Sponsored":"","Sponsor Name":"",
+        "Student ID":"","Name":"","Level":"","College":"","Is Sponsored":"","Sponsor Name":"",
         "Sibling ID":"","General Notes":"","Ref No":"","Date":"","Term":"","Year":"",
         "Type":"","Description":"TOTALS","Debit":total_d,"Credit":total_c,
     }

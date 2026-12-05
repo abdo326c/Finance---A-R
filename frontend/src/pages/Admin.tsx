@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Users, Wrench, Settings, FileText, Upload, UserPlus, Plus, Trash2, User, Sparkles, Percent, Download, PieChart as PieChartIcon, Activity } from 'lucide-react';
+import { Users, Wrench, Settings, FileText, Upload, UserPlus, Plus, Trash2, User, Sparkles, Percent, Download, PieChart as PieChartIcon, Activity, Calendar } from 'lucide-react';
 import DataTable from 'react-data-table-component';
 import { PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import './Admin.css';
@@ -42,7 +42,7 @@ interface ScholarshipMappingItem {
 const COLORS = ['#c2410c', '#ea580c', '#eab308', '#60a5fa', '#a78bfa'];
 
 export default function Admin() {
-  const { refreshLookups } = useLookups();
+  const { lookups, refreshLookups } = useLookups();
   const { toast, confirm } = useToast();
   const [activeTab, setActiveTab] = useState('users');
   const [users, setUsers] = useState<SystemUserItem[]>([]);
@@ -64,6 +64,32 @@ export default function Admin() {
   const [newScholarship, setNewScholarship] = useState('');
   const [newMappingCode, setNewMappingCode] = useState('');
   const [newMappingType, setNewMappingType] = useState('');
+
+  // Active academic period form overrides
+  const [activeAyInput, setActiveAyInput] = useState<string | null>(null);
+  const [activeTermInput, setActiveTermInput] = useState<string | null>(null);
+  const [savingPeriod, setSavingPeriod] = useState(false);
+
+  const currentAyValue = activeAyInput ?? lookups.active_academic_year;
+  const currentTermValue = activeTermInput ?? lookups.active_term;
+
+  const handleSaveActivePeriod = async () => {
+    setSavingPeriod(true);
+    try {
+      const res = await api.put<{ message?: string }>('/api/lookups/active-period', {
+        academic_year: currentAyValue.trim(),
+        term: currentTermValue,
+      });
+      await refreshLookups();
+      setActiveAyInput(null);
+      setActiveTermInput(null);
+      toast.success(res.data?.message || 'Active period updated.');
+    } catch (err: unknown) {
+      toast.error(getApiErrorMessage(err, 'Failed to update active period.'));
+    } finally {
+      setSavingPeriod(false);
+    }
+  };
 
   const fetchUsers = useCallback(async () => {
     try {
@@ -537,6 +563,40 @@ export default function Admin() {
 
       {activeTab === 'settings' && settings && (
         <div className="stack-lg animate-fade-in">
+          <section className="card stack-md">
+            <div className="card-header" style={{ marginBottom: 0 }}>
+              <h3 className="card-title"><Calendar size={17} className="text-primary" /> Active Academic Year &amp; Term</h3>
+              <span className="badge badge-success">
+                Current: {lookups.active_academic_year} &middot; {lookups.active_term} ({lookups.active_tx_year})
+              </span>
+            </div>
+            <p className="text-muted" style={{ margin: 0, fontSize: '0.86rem' }}>
+              Controls the default billing period and which yearly College + Level tuition price policy is applied during billing uploads.
+            </p>
+            <div className="filter-bar">
+              <div className="form-group" style={{ maxWidth: '200px' }}>
+                <label>Academic Year</label>
+                <input
+                  type="text"
+                  placeholder="e.g. 2025/2026"
+                  value={currentAyValue}
+                  onChange={e => setActiveAyInput(e.target.value)}
+                />
+              </div>
+              <div className="form-group" style={{ maxWidth: '180px' }}>
+                <label>Active Term</label>
+                <select value={currentTermValue} onChange={e => setActiveTermInput(e.target.value)}>
+                  {(settings.VALID_TERMS || lookups.terms).map((t: string) => (
+                    <option key={t} value={t}>{t}</option>
+                  ))}
+                </select>
+              </div>
+              <button type="button" className="btn-primary" onClick={handleSaveActivePeriod} disabled={savingPeriod}>
+                {savingPeriod ? <span className="spinner-small" /> : 'Save Active Period'}
+              </button>
+            </div>
+          </section>
+
           <div className="form-grid cols-2">
             <section className="card stack-md">
               <div className="card-header" style={{ marginBottom: 0 }}>

@@ -42,9 +42,12 @@ DEFAULT_SYSTEM_CONFIGS = {
     "VALID_STATUSES": json.dumps([
         "Active", "Inactive", "Graduated", "Program Withdraw", "Semester Withdraw"
     ]),
-    "VALID_COLLEGES": json.dumps(["ENG", "BBA", "IT_CS", "BIO_TECH"]),
+    "VALID_COLLEGES": json.dumps(["ENG", "BBA", "IT_CS", "BIO_TECH", "MOT", "EDU", "EXEC", "UNASSIGNED"]),
+    "VALID_LEVELS": json.dumps(["UG", "PG"]),
     "VALID_ROLES": json.dumps(["Admin", "Editor", "Viewer"]),
     "DEFAULT_YEAR": "2026",
+    "ACTIVE_ACADEMIC_YEAR": "2025/2026",
+    "ACTIVE_TERM": "Spring",
 }
 
 
@@ -140,6 +143,27 @@ def migrate_via_turso_http(turso_url: str, auth_token: str) -> None:
             auth_token,
             [{"sql": "ALTER TABLE system_users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0"}],
         )
+
+    student_cols_res = _execute_turso_http(
+        pipeline_url,
+        auth_token,
+        [{"sql": "PRAGMA table_info(students)"}],
+    )
+    student_col_names = {
+        row[1]["value"]
+        for row in student_cols_res[0]["response"]["result"].get("rows", [])
+        if len(row) > 1 and row[1].get("value")
+    }
+    if student_col_names:
+        alter_stmts = [
+            {"sql": f"ALTER TABLE students ADD COLUMN {col_name} TEXT"}
+            for col_name in ("level", "arabic_name", "personal_email", "guardian_name", "guardian_mobile")
+            if col_name not in student_col_names
+        ]
+        if "use_custom_rate" not in student_col_names:
+            alter_stmts.append({"sql": "ALTER TABLE students ADD COLUMN use_custom_rate BOOLEAN DEFAULT FALSE"})
+        alter_stmts.append({"sql": "CREATE INDEX IF NOT EXISTS ix_student_level ON students (level)"})
+        _execute_turso_http(pipeline_url, auth_token, alter_stmts)
 
     # Optionally seed initial users only if system_users is empty
     admin_pw = os.getenv("SEED_ADMIN_PW", "").strip()

@@ -83,15 +83,16 @@ class _AsgiClient:
             hdrs.setdefault("content-type", "application/x-www-form-urlencoded")
 
         raw_headers = [(k.encode("latin1"), str(v).encode("latin1")) for k, v in hdrs.items()]
+        path_only, _, query_part = path.partition("?")
         scope = {
             "type": "http",
             "asgi": {"version": "3.0"},
             "http_version": "1.1",
             "method": method.upper(),
             "scheme": "http",
-            "path": path,
-            "raw_path": path.encode("ascii"),
-            "query_string": b"",
+            "path": path_only,
+            "raw_path": path_only.encode("ascii"),
+            "query_string": query_part.encode("ascii"),
             "headers": raw_headers,
             "client": ("127.0.0.1", 50000),
             "server": ("testserver", 80),
@@ -405,6 +406,160 @@ class SecurityAndPerformanceTests(unittest.TestCase):
             "ix_audit_user_action",
         }
         self.assertTrue(expected_indexes.issubset(indexes), f"Missing indexes: {expected_indexes - indexes}")
+
+    def test_09_level_normalization_and_college_mapping(self):
+        from helpers import map_college_code, normalize_student_level
+
+        self.assertEqual(normalize_student_level("(PG)"), "PG")
+        self.assertEqual(normalize_student_level("(UG)"), "UG")
+        self.assertEqual(normalize_student_level("Graduate"), "PG")
+        self.assertEqual(normalize_student_level("Undergraduate"), "UG")
+        self.assertIsNone(normalize_student_level(""))
+        self.assertIsNone(normalize_student_level("UNKNOWN"))
+
+        self.assertEqual(map_college_code("Engineering and Applied Sciences"), "ENG")
+        self.assertEqual(map_college_code("Information Technology and Computer Scie"), "IT_CS")
+        self.assertEqual(map_college_code("Business Administration"), "BBA")
+        self.assertEqual(map_college_code("Biotechnology-Applied"), "BIO_TECH")
+        self.assertEqual(map_college_code("Management of Technology"), "MOT")
+        self.assertEqual(map_college_code("Graduate School of Education"), "EDU")
+        self.assertEqual(map_college_code("Executive Education"), "EXEC")
+        self.assertEqual(map_college_code(None), "UNASSIGNED")
+
+    def test_10_pg_ug_registration_bulk_explorer_dashboard_reports_and_search(self):
+        import openpyxl
+
+        admin_tok = self._login("admin_tester", "AdminPass123!").json()["access_token"]
+        admin_hdrs = {"Authorization": f"Bearer {admin_tok}"}
+
+        # 1. Manual registration with PG level & extra master fields
+        reg_res = self.client.post(
+            "/api/registration/",
+            headers=admin_hdrs,
+            json={
+                "id": 2026901,
+                "name": "Karim Postgraduate",
+                "level": "(PG)",
+                "arabic_name": "كريم دراسات عليا",
+                "college": "ENG",
+                "program": "(PG) Graduate / Master",
+                "price_per_hr": 5000.0,
+                "email": "karim.pg@nu.edu.eg",
+                "personal_email": "karim@gmail.com",
+                "mobile": "01012345678",
+                "guardian_name": "Ahmed",
+                "guardian_mobile": "01098765432",
+            },
+        )
+        self.assertEqual(reg_res.status_code, 200, reg_res.content)
+
+        # 2. Bulk registration Excel upload with PowerCampus Master columns
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append([
+            "Student ID", "Level", "Full Name", "Arabic Name",
+            "Email", "Personal Email", "Mobile", "National ID",
+            "College", "Program", "Guardian Name", "Guardian Mobile",
+        ])
+        ws.append([
+            "2026902", "(UG)", "Sara Undergraduate", "سارة",
+            "sara.ug@nu.edu.eg", "sara@gmail.com", "01122334455", "30101010101010",
+            "Information Technology and Computer Scie", "(UG) Undergraduate / Computer Science",
+            "Mohamed", "01234567890",
+        ])
+        ws.append([
+            "2026903", "(PG)", "Omar Master", "عمر",
+            None, "omar@gmail.com", "01555666777", None,
+            "Management of Technology", "(PG) Graduate / Master / MOT",
+            None, None,
+        ])
+        xlsx_buf = io.BytesIO()
+        wb.save(xlsx_buf)
+        xlsx_buf.seek(0)
+
+        bulk_res = self.client.post(
+            "/api/registration/bulk",
+            headers=admin_hdrs,
+            files={
+                "file": (
+                    "master.xlsx",
+                    xlsx_buf,
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            },
+        )
+        self.assertEqual(bulk_res.status_code, 200, bulk_res.content)
+        bulk_json = bulk_res.json()
+        self.assertEqual(bulk_json["failed_count"], 0)
+        self.assertEqual(bulk_json["success_count"], 2)
+
+        # 3. Search endpoint returns level
+        srch = self.client.get("/api/lookups/students/search?q=Karim", headers=admin_hdrs)
+        self.assertEqual(srch.status_code, 200)
+        items = srch.json()
+        self.assertTrue(any(it["id"] == 2026901 and it["level"] == "PG" for it in items))
+
+        # 4. Explorer profile GET, PUT & export
+        prof = self.client.get("/api/explorer/profile/2026902", headers=admin_hdrs)
+        self.assertEqual(prof.status_code, 200)
+        st_data = prof.json()["student"]
+        self.assertEqual(st_data["level"], "UG")
+        self.assertEqual(st_data["college"], "IT_CS")
+        self.assertEqual(st_data["guardian_name"], "Mohamed")
+
+        upd = self.client.put(
+            "/api/explorer/profile/2026902",
+            headers=admin_hdrs,
+            json={
+                "name": "Sara Updated",
+                "level": "PG",
+                "arabic_name": "سارة محدثة",
+                "college": "IT_CS",
+                "program": "AI",
+                "email": "sara.ug@nu.edu.eg",
+                "personal_email": "sara.new@gmail.com",
+                "mobile": "01122334455",
+                "guardian_name": "Mohamed",
+                "guardian_mobile": "01234567890",
+                "price_per_hr": 4500.0,
+            },
+        )
+        self.assertEqual(upd.status_code, 200)
+        prof2 = self.client.get("/api/explorer/profile/2026902", headers=admin_hdrs).json()["student"]
+        self.assertEqual(prof2["level"], "PG")
+        self.assertEqual(prof2["personal_email"], "sara.new@gmail.com")
+
+        # 5. Dashboard level filter & ug_count / pg_count
+        dash_all = self.client.get("/api/dashboard/metrics?level=All%20Levels", headers=admin_hdrs).json()
+        self.assertEqual(dash_all["metrics"]["pg_count"], 3)  # 2026901, 2026902 (updated to PG), 2026903
+        dash_pg = self.client.get("/api/dashboard/metrics?level=PG", headers=admin_hdrs).json()
+        self.assertEqual(dash_pg["metrics"]["total_students"], 3)
+
+        # 6. Reports level filter & Level column
+        with SessionLocal() as db:
+            db.add(
+                Transaction(
+                    reference_no="INV-PG1",
+                    student_id=2026901,
+                    transaction_type="Invoice",
+                    description="PG Tuition",
+                    debit=15000.0,
+                    credit=0.0,
+                    entry_date=datetime.date(2026, 3, 1),
+                    term="Spring",
+                    academic_year=2026,
+                )
+            )
+            db.commit()
+
+        rep = self.client.get(
+            "/api/reports/generate?format=Accounting%20Summary&levels=PG",
+            headers=admin_hdrs,
+        )
+        self.assertEqual(rep.status_code, 200, rep.content)
+        rep_json = rep.json()
+        self.assertIn("Level", rep_json["columns"])
+        self.assertTrue(any(r.get("ID") == 2026901 and r.get("Level") == "PG" for r in rep_json["data"]))
 
 
 if __name__ == "__main__":

@@ -28,6 +28,8 @@ interface LookupData {
   years: number[];
   terms: string[];
   scholarships: Record<string, number>;
+  active_term?: string;
+  active_tx_year?: number;
 }
 
 interface BulkUploadResult {
@@ -92,8 +94,10 @@ export default function Scholarships() {
 function ManageTab({ lookups, canEdit = false, initialSid = '', showFlash }: TabProps) {
   const { confirm } = useToast();
   const [studentId, setStudentId] = useState(initialSid);
-  const [term, setTerm] = useState(lookups?.terms[0] || 'Spring');
-  const [year, setYear] = useState<number>(lookups?.years[0] || new Date().getFullYear());
+  const [termSelection, setTermSelection] = useState<string | null>(null);
+  const [yearSelection, setYearSelection] = useState<number | null>(null);
+  const term = termSelection ?? (lookups?.active_term || lookups?.terms[0] || 'Spring');
+  const year = yearSelection ?? (lookups?.active_tx_year || lookups?.years[0] || new Date().getFullYear());
   const [scholarships, setScholarships] = useState<Scholarship[]>([]);
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
@@ -187,13 +191,13 @@ function ManageTab({ lookups, canEdit = false, initialSid = '', showFlash }: Tab
         </div>
         <div className="form-group">
           <label>Term</label>
-          <select value={term} onChange={e => setTerm(e.target.value)} required>
+          <select value={term} onChange={e => setTermSelection(e.target.value)} required>
             {lookups?.terms?.map((t: string) => <option key={t} value={t}>{t}</option>)}
           </select>
         </div>
         <div className="form-group" style={{ maxWidth: '140px' }}>
           <label>Year</label>
-          <input type="number" placeholder="Year" value={year} onChange={e => setYear(Number(e.target.value))} required />
+          <input type="number" placeholder="Year" value={year} onChange={e => setYearSelection(Number(e.target.value))} required />
         </div>
         <button id="search-btn" type="submit" className="btn-primary">
           <Search size={16} /> Load
@@ -299,8 +303,10 @@ function ManageTab({ lookups, canEdit = false, initialSid = '', showFlash }: Tab
 // -----------------------------------------------------------------------------
 function AssignTab({ lookups, initialSid = '', showFlash }: TabProps) {
   const [studentId, setStudentId] = useState(initialSid);
-  const [term, setTerm] = useState(lookups?.terms[0] || 'Spring');
-  const [year, setYear] = useState<number>(lookups?.years[0] || new Date().getFullYear());
+  const [termSelection, setTermSelection] = useState<string | null>(null);
+  const [yearSelection, setYearSelection] = useState<number | null>(null);
+  const term = termSelection ?? (lookups?.active_term || lookups?.terms[0] || 'Spring');
+  const year = yearSelection ?? (lookups?.active_tx_year || lookups?.years[0] || new Date().getFullYear());
   const [schType, setSchType] = useState('');
   const [percentage, setPercentage] = useState<number>(0);
   const [note, setNote] = useState('');
@@ -346,13 +352,13 @@ function AssignTab({ lookups, initialSid = '', showFlash }: TabProps) {
           </div>
           <div className="form-group">
             <label>Term</label>
-            <select value={term} onChange={e => setTerm(e.target.value)}>
+            <select value={term} onChange={e => setTermSelection(e.target.value)}>
               {lookups?.terms?.map((t: string) => <option key={t} value={t}>{t}</option>)}
             </select>
           </div>
           <div className="form-group">
             <label>Year</label>
-            <input type="number" required value={year} onChange={e => setYear(Number(e.target.value))} />
+            <input type="number" required value={year} onChange={e => setYearSelection(Number(e.target.value))} />
           </div>
         </div>
 
@@ -396,8 +402,10 @@ function AssignTab({ lookups, initialSid = '', showFlash }: TabProps) {
 // TOOLS TAB
 // -----------------------------------------------------------------------------
 function ToolsTab({ lookups, canEdit = false, showFlash }: TabProps) {
-  const [term, setTerm] = useState(lookups?.terms[0] || 'Spring');
-  const [year, setYear] = useState<number>(lookups?.years[0] || new Date().getFullYear());
+  const [termSelection, setTermSelection] = useState<string | null>(null);
+  const [yearSelection, setYearSelection] = useState<number | null>(null);
+  const term = termSelection ?? (lookups?.active_term || lookups?.terms[0] || 'Spring');
+  const year = yearSelection ?? (lookups?.active_tx_year || lookups?.years[0] || new Date().getFullYear());
   const [syncing, setSyncing] = useState(false);
   const [downloading, setDownloading] = useState(false);
 
@@ -457,13 +465,13 @@ function ToolsTab({ lookups, canEdit = false, showFlash }: TabProps) {
         <div className="form-grid cols-2">
           <div className="form-group">
             <label>Term</label>
-            <select value={term} onChange={e => setTerm(e.target.value)}>
+            <select value={term} onChange={e => setTermSelection(e.target.value)}>
               {lookups?.terms?.map((t: string) => <option key={t} value={t}>{t}</option>)}
             </select>
           </div>
           <div className="form-group">
             <label>Year</label>
-            <input type="number" value={year} onChange={e => setYear(Number(e.target.value))} />
+            <input type="number" value={year} onChange={e => setYearSelection(Number(e.target.value))} />
           </div>
         </div>
         <button type="button" className="btn-primary btn-block" onClick={handleSync} disabled={syncing || !canEdit}>

@@ -6,6 +6,8 @@ import './StudentAutocomplete.css';
 export interface StudentOption {
   id: number;
   name: string;
+  level?: string | null;
+  college?: string | null;
   email: string;
 }
 
@@ -120,8 +122,11 @@ export default function StudentAutocomplete({
               className="student-ac-item"
               onClick={() => handleSelect(s)}
             >
-              <span className="student-ac-main">
-                {s.id} — {s.name}
+              <span className="student-ac-main" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                <span>{s.id} — {s.name}</span>
+                {s.level && (
+                  <span className={`badge ${s.level === 'PG' ? 'badge-warning' : 'badge-info'}`}>{s.level}</span>
+                )}
               </span>
               <span className="student-ac-sub">{s.email}</span>
             </button>

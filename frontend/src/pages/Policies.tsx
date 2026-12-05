@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from 'react';
-import { FileText, Download, Trash2, Eye, Upload } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { FileText, Download, Trash2, Eye, Upload, DollarSign, Copy, RefreshCw, Plus, Save, CheckCircle } from 'lucide-react';
 import './Policies.css';
 import { api } from '../utils/api';
 import { useToast } from '../context/useToast';
-import { isAdmin as checkIsAdmin } from '../utils/auth';
+import { useLookups } from '../context/useLookups';
+import { isAdmin as checkIsAdmin, isEditorOrAdmin } from '../utils/auth';
 import { getApiErrorMessage } from '../utils/apiError';
 import PageHeader from '../components/PageHeader';
 
@@ -16,15 +17,56 @@ interface PolicyDoc {
   uploaded_at: string;
 }
 
+interface PricingRow {
+  id: number;
+  academic_year: string;
+  college: string;
+  level: string;
+  price_per_hr: number;
+  notes: string | null;
+  updated_by: string | null;
+  updated_at: string | null;
+}
+
+interface PricingResponse {
+  academic_year: string;
+  active_academic_year: string;
+  active_term: string;
+  active_tx_year: number;
+  colleges: string[];
+  levels: string[];
+  policies: PricingRow[];
+}
+
+interface RecalcResult {
+  message: string;
+  batch_id: string | null;
+  students_scanned: number;
+  recalculated_count: number;
+  scholarship_adjustments_count: number;
+  skipped_missing_rate: number;
+}
+
+interface DraftCollegeRate {
+  ug: string;
+  pg: string;
+  notes: string;
+  updatedAt: string | null;
+  updatedBy: string | null;
+}
+
 export default function Policies() {
   const { toast, confirm } = useToast();
+  const { lookups } = useLookups();
+  const [activeTab, setActiveTab] = useState<'pricing' | 'documents'>('pricing');
   const [docs, setDocs] = useState<PolicyDoc[]>([]);
   const [years, setYears] = useState<string[]>([]);
   const [selectedYear, setSelectedYear] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [reloadCount, setReloadCount] = useState(0);
   const [isAdmin] = useState(() => checkIsAdmin());
-  
+  const [canEdit] = useState(() => isEditorOrAdmin());
+
   const [viewingDoc, setViewingDoc] = useState<PolicyDoc | null>(null);
 
   // Upload state
@@ -151,9 +193,35 @@ export default function Policies() {
     <div className="page-container">
       <PageHeader
         title="University Financial Policies"
-        subtitle="View and manage official scholarship policies, tuition guidelines, and procedural documents."
+        subtitle="Manage yearly college tuition price policies and view official scholarship & procedural documents."
       />
 
+      <div className="tabs">
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === 'pricing' ? 'active' : ''}`}
+          onClick={() => setActiveTab('pricing')}
+        >
+          <DollarSign size={15} /> Tuition Price Policy
+        </button>
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === 'documents' ? 'active' : ''}`}
+          onClick={() => setActiveTab('documents')}
+        >
+          <FileText size={15} /> Policy Documents
+        </button>
+      </div>
+
+      {activeTab === 'pricing' ? (
+        <TuitionPricePolicyTab
+          activeAcademicYear={lookups.active_academic_year}
+          activeTerm={lookups.active_term}
+          activeTxYear={lookups.active_tx_year}
+          isAdmin={isAdmin}
+          canEdit={canEdit}
+        />
+      ) : (
       <div className="pol-layout">
         <div className="pol-sidebar">
           <div className="card stack-md">
@@ -268,6 +336,403 @@ export default function Policies() {
           )}
         </div>
       </div>
+      )}
+    </div>
+  );
+}
+
+function TuitionPricePolicyTab({
+  activeAcademicYear,
+  activeTerm,
+  activeTxYear,
+  isAdmin,
+  canEdit,
+}: {
+  activeAcademicYear: string;
+  activeTerm: string;
+  activeTxYear: number;
+  isAdmin: boolean;
+  canEdit: boolean;
+}) {
+  const { toast, confirm } = useToast();
+  const [pricingYears, setPricingYears] = useState<string[]>([]);
+  const [selectedAy, setSelectedAy] = useState<string>(activeAcademicYear || '2025/2026');
+  const [newYearInput, setNewYearInput] = useState('');
+  const [colleges, setColleges] = useState<string[]>([]);
+  const [drafts, setDrafts] = useState<Record<string, DraftCollegeRate>>({});
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  const [copySourceYear, setCopySourceYear] = useState('');
+  const [copyPct, setCopyPct] = useState('0');
+  const [copyOverwrite, setCopyOverwrite] = useState(false);
+  const [copying, setCopying] = useState(false);
+
+  const [recalculating, setRecalculating] = useState(false);
+  const [recalcResult, setRecalcResult] = useState<RecalcResult | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
+
+  const applyPricingData = useCallback((data: PricingResponse) => {
+    setColleges(data.colleges);
+    const nextDrafts: Record<string, DraftCollegeRate> = {};
+    for (const col of data.colleges) {
+      nextDrafts[col] = { ug: '', pg: '', notes: '', updatedAt: null, updatedBy: null };
+    }
+    for (const p of data.policies) {
+      if (!nextDrafts[p.college]) {
+        nextDrafts[p.college] = { ug: '', pg: '', notes: '', updatedAt: null, updatedBy: null };
+      }
+      const entry = nextDrafts[p.college];
+      if (p.level === 'UG') entry.ug = String(p.price_per_hr);
+      if (p.level === 'PG') entry.pg = String(p.price_per_hr);
+      if (p.notes) entry.notes = p.notes;
+      if (p.updated_at && (!entry.updatedAt || p.updated_at > entry.updatedAt)) {
+        entry.updatedAt = p.updated_at;
+        entry.updatedBy = p.updated_by;
+      }
+    }
+    setDrafts(nextDrafts);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const fetchYears = async () => {
+      try {
+        const res = await api.get<string[]>('/api/policies/pricing/years');
+        if (active) setPricingYears(res.data);
+      } catch (err) {
+        console.error(err);
+      }
+    };
+    void fetchYears();
+    return () => { active = false; };
+  }, [reloadTick]);
+
+  useEffect(() => {
+    if (!selectedAy) return;
+    let active = true;
+    const fetchPricing = async () => {
+      try {
+        const res = await api.get<PricingResponse>('/api/policies/pricing', {
+          params: { academic_year: selectedAy },
+        });
+        if (active) applyPricingData(res.data);
+      } catch (err: unknown) {
+        if (active) toast.error(getApiErrorMessage(err, 'Failed to load tuition price policy.'));
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    void fetchPricing();
+    return () => { active = false; };
+  }, [selectedAy, reloadTick, applyPricingData, toast]);
+
+  const handleAddYear = () => {
+    const cleaned = newYearInput.trim().replace('-', '/');
+    const match = cleaned.match(/^(\d{4})\/(\d{4})$/);
+    if (!match || Number(match[2]) !== Number(match[1]) + 1) {
+      toast.warning('Enter Academic Year as YYYY/YYYY+1 (e.g. 2026/2027).');
+      return;
+    }
+    if (!pricingYears.includes(cleaned)) {
+      setPricingYears((prev) => [cleaned, ...prev].sort().reverse());
+    }
+    setLoading(true);
+    setSelectedAy(cleaned);
+    setNewYearInput('');
+  };
+
+  const updateDraft = (college: string, field: 'ug' | 'pg' | 'notes', value: string) => {
+    setDrafts((prev) => ({
+      ...prev,
+      [college]: {
+        ...(prev[college] || { ug: '', pg: '', notes: '', updatedAt: null, updatedBy: null }),
+        [field]: value,
+      },
+    }));
+  };
+
+  const handleSavePolicy = async () => {
+    const items: Array<{ college: string; level: string; price_per_hr: number; notes: string | null }> = [];
+    for (const col of colleges) {
+      const d = drafts[col];
+      if (!d) continue;
+      if (d.ug.trim() !== '') {
+        const val = Number(d.ug);
+        if (isNaN(val) || val < 0) {
+          toast.warning(`Invalid UG rate for ${col}.`);
+          return;
+        }
+        items.push({ college: col, level: 'UG', price_per_hr: val, notes: d.notes.trim() || null });
+      }
+      if (d.pg.trim() !== '') {
+        const val = Number(d.pg);
+        if (isNaN(val) || val < 0) {
+          toast.warning(`Invalid PG rate for ${col}.`);
+          return;
+        }
+        items.push({ college: col, level: 'PG', price_per_hr: val, notes: d.notes.trim() || null });
+      }
+    }
+
+    if (items.length === 0) {
+      toast.warning('Enter at least one UG or PG rate before saving.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const res = await api.put<{ message: string }>('/api/policies/pricing', {
+        academic_year: selectedAy,
+        items,
+      });
+      toast.success(res.data.message);
+      setLoading(true);
+      setReloadTick((t) => t + 1);
+    } catch (err: unknown) {
+      toast.error(getApiErrorMessage(err, 'Failed to save price policy.'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCopyFromYear = async () => {
+    if (!copySourceYear) {
+      toast.warning('Select a source year to copy from.');
+      return;
+    }
+    setCopying(true);
+    try {
+      const res = await api.post<{ message: string }>('/api/policies/pricing/copy', {
+        source_year: copySourceYear,
+        target_year: selectedAy,
+        percent_change: Number(copyPct) || 0,
+        overwrite: copyOverwrite,
+      });
+      toast.success(res.data.message);
+      setLoading(true);
+      setReloadTick((t) => t + 1);
+    } catch (err: unknown) {
+      toast.error(getApiErrorMessage(err, 'Failed to copy policy rates.'));
+    } finally {
+      setCopying(false);
+    }
+  };
+
+  const handleRecalculateTerm = async () => {
+    const ok = await confirm({
+      title: `Recalculate ${activeTerm} ${activeTxYear}?`,
+      message: `This will compare every billed student in ${activeTerm} ${activeTxYear} (${activeAcademicYear}) against the saved College + Level price policy, post tuition adjustments where rates changed, and automatically recalculate active scholarships.`,
+      confirmLabel: 'Recalculate Term',
+      variant: 'primary',
+    });
+    if (!ok) return;
+
+    setRecalculating(true);
+    setRecalcResult(null);
+    try {
+      const res = await api.post<RecalcResult>('/api/policies/pricing/recalculate-term', {
+        academic_year: activeAcademicYear,
+        term: activeTerm,
+      });
+      setRecalcResult(res.data);
+      toast.success(res.data.message);
+    } catch (err: unknown) {
+      toast.error(getApiErrorMessage(err, 'Failed to recalculate active term.'));
+    } finally {
+      setRecalculating(false);
+    }
+  };
+
+  const yearChoices = Array.from(new Set([...pricingYears, selectedAy, activeAcademicYear].filter(Boolean))).sort().reverse();
+  const copyChoices = yearChoices.filter((y) => y !== selectedAy);
+
+  return (
+    <div className="stack-lg animate-fade-in">
+      <div className="card stack-md">
+        <div className="pol-pricing-toolbar">
+          <div className="pol-pricing-controls">
+            <div className="form-group">
+              <label>Academic Year</label>
+              <div className="row-gap">
+                <select value={selectedAy} onChange={(e) => { setLoading(true); setSelectedAy(e.target.value); }} style={{ minWidth: '150px' }}>
+                  {yearChoices.map((y) => (
+                    <option key={y} value={y}>{y}</option>
+                  ))}
+                </select>
+                {selectedAy === activeAcademicYear && (
+                  <span className="badge badge-success">Active Year</span>
+                )}
+              </div>
+            </div>
+
+            {isAdmin && (
+              <div className="form-group">
+                <label>Add Academic Year</label>
+                <div className="row-gap" style={{ flexWrap: 'nowrap' }}>
+                  <input
+                    type="text"
+                    placeholder="e.g. 2026/2027"
+                    value={newYearInput}
+                    onChange={(e) => setNewYearInput(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && handleAddYear()}
+                    style={{ width: '140px' }}
+                  />
+                  <button type="button" className="btn-secondary" onClick={handleAddYear}>
+                    <Plus size={14} /> Add Year
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {isAdmin && (
+            <button type="button" className="btn-primary" onClick={handleSavePolicy} disabled={saving || loading}>
+              {saving ? <span className="spinner-small" /> : <Save size={15} />} Save Price Policy
+            </button>
+          )}
+        </div>
+
+        {isAdmin && copyChoices.length > 0 && (
+          <div className="pol-copy-panel">
+            <div className="form-group">
+              <label>Copy From Year</label>
+              <select value={copySourceYear} onChange={(e) => setCopySourceYear(e.target.value)}>
+                <option value="">-- Select Source Year --</option>
+                {copyChoices.map((y) => <option key={y} value={y}>{y}</option>)}
+              </select>
+            </div>
+            <div className="form-group" style={{ width: '130px' }}>
+              <label>% Adjustment</label>
+              <input
+                type="number"
+                step="0.5"
+                value={copyPct}
+                onChange={(e) => setCopyPct(e.target.value)}
+              />
+            </div>
+            <label className="checkbox-label" style={{ paddingBottom: '6px' }}>
+              <input
+                type="checkbox"
+                checked={copyOverwrite}
+                onChange={(e) => setCopyOverwrite(e.target.checked)}
+              />
+              Overwrite existing
+            </label>
+            <button type="button" className="btn-secondary" onClick={handleCopyFromYear} disabled={copying || !copySourceYear}>
+              {copying ? <span className="spinner-small" /> : <Copy size={14} />} Copy to {selectedAy}
+            </button>
+          </div>
+        )}
+
+        {loading ? (
+          <div style={{ display: 'flex', justifyContent: 'center', padding: '28px' }}>
+            <span className="spinner-large" />
+          </div>
+        ) : (
+          <div className="table-wrapper">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>College</th>
+                  <th>UG Rate / CH (EGP)</th>
+                  <th>PG Rate / CH (EGP)</th>
+                  <th>Notes</th>
+                  <th>Last Updated</th>
+                </tr>
+              </thead>
+              <tbody>
+                {colleges.map((col) => {
+                  const row = drafts[col] || { ug: '', pg: '', notes: '', updatedAt: null, updatedBy: null };
+                  return (
+                    <tr key={col}>
+                      <td><strong>{col}</strong></td>
+                      <td>
+                        {isAdmin ? (
+                          <input
+                            type="number"
+                            min="0"
+                            step="50"
+                            className="pol-rate-input"
+                            placeholder="Not set"
+                            value={row.ug}
+                            onChange={(e) => updateDraft(col, 'ug', e.target.value)}
+                          />
+                        ) : (
+                          <span className="numeric">{row.ug ? `${Number(row.ug).toLocaleString()} EGP` : '—'}</span>
+                        )}
+                      </td>
+                      <td>
+                        {isAdmin ? (
+                          <input
+                            type="number"
+                            min="0"
+                            step="50"
+                            className="pol-rate-input"
+                            placeholder="Not set"
+                            value={row.pg}
+                            onChange={(e) => updateDraft(col, 'pg', e.target.value)}
+                          />
+                        ) : (
+                          <span className="numeric">{row.pg ? `${Number(row.pg).toLocaleString()} EGP` : '—'}</span>
+                        )}
+                      </td>
+                      <td>
+                        {isAdmin ? (
+                          <input
+                            type="text"
+                            placeholder="Optional note..."
+                            value={row.notes}
+                            onChange={(e) => updateDraft(col, 'notes', e.target.value)}
+                          />
+                        ) : (
+                          <span>{row.notes || '—'}</span>
+                        )}
+                      </td>
+                      <td className="text-muted" style={{ fontSize: '0.78rem', whiteSpace: 'nowrap' }}>
+                        {row.updatedAt
+                          ? `${new Date(row.updatedAt).toLocaleDateString()}${row.updatedBy ? ` (${row.updatedBy})` : ''}`
+                          : '—'}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {canEdit && selectedAy === activeAcademicYear && (
+        <div className="card stack-md">
+          <div className="row-between" style={{ flexWrap: 'wrap', gap: '12px' }}>
+            <div>
+              <h3 className="card-title"><RefreshCw size={17} /> Recalculate Active Term Tuition &amp; Scholarships</h3>
+              <p className="text-muted" style={{ margin: '4px 0 0', fontSize: '0.86rem' }}>
+                If you updated rates after billing hours were already uploaded for <strong>{activeTerm} {activeTxYear} ({activeAcademicYear})</strong>,
+                run recalculation to post tuition deltas and automatically update active scholarships.
+              </p>
+            </div>
+            <button type="button" className="btn-primary" onClick={handleRecalculateTerm} disabled={recalculating}>
+              {recalculating ? <span className="spinner-small" /> : <RefreshCw size={15} />} Recalculate {activeTerm} {activeTxYear}
+            </button>
+          </div>
+
+          {recalcResult && (
+            <div className="alert alert-success animate-fade-in" style={{ marginBottom: 0 }}>
+              <div className="alert-body">
+                <CheckCircle size={18} />
+                <span>
+                  {recalcResult.message} (Scanned: {recalcResult.students_scanned}, Tuition adjustments: {recalcResult.recalculated_count},
+                  Scholarship adjustments: {recalcResult.scholarship_adjustments_count}
+                  {recalcResult.skipped_missing_rate > 0 ? `, Skipped missing rate: ${recalcResult.skipped_missing_rate}` : ''}
+                  {recalcResult.batch_id ? `, Batch: ${recalcResult.batch_id}` : ''})
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

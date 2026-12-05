@@ -11,6 +11,12 @@ from pydantic import BaseModel
 
 from models import get_db, Student, StudentStatus, StudentScholarship, ScholarshipType, Transaction, FinancialStatusHistory, write_audit
 from api.auth import get_current_user, require_editor
+from helpers import (
+    clean_excel_str,
+    get_active_academic_period,
+    get_student_effective_rate,
+    normalize_student_level,
+)
 from security import escape_pdf_text, safe_filename, sanitize_dataframe_for_excel
 
 logger = logging.getLogger(__name__)
@@ -19,11 +25,17 @@ router = APIRouter()
 
 class MasterDataUpdate(BaseModel):
     name: str
+    level: Optional[str] = None
+    arabic_name: Optional[str] = None
     college: str
     program: Optional[str] = None
     email: Optional[str] = None
+    personal_email: Optional[str] = None
     mobile: Optional[str] = None
+    guardian_name: Optional[str] = None
+    guardian_mobile: Optional[str] = None
     price_per_hr: Optional[float] = 0.0
+    use_custom_rate: Optional[bool] = False
     is_sponsored: Optional[bool] = False
     sponsor_name: Optional[str] = None
     sibling_id: Optional[Union[int, str]] = None
@@ -56,19 +68,32 @@ def get_student_profile(student_id: int, current_user = Depends(get_current_user
     
     # Scholarships
     sch_rows = db.query(StudentScholarship, ScholarshipType).join(ScholarshipType).filter(StudentScholarship.student_id == student.id).order_by(StudentScholarship.academic_year.desc()).all()
+
+    active_period = get_active_academic_period(db)
+    eff_rate, rate_source = get_student_effective_rate(db, student, active_period["academic_year"])
     
     return {
         "student": {
             "id": student.id,
             "name": student.name,
+            "level": student.level,
+            "arabic_name": student.arabic_name,
             "college": student.college,
             "program": student.program,
             "email": student.email,
+            "personal_email": student.personal_email,
             "mobile": student.mobile,
             "national_id": student.national_id,
             "nationality": student.nationality,
             "admit_year": student.admit_year,
+            "birth_date": student.birth_date.isoformat() if student.birth_date else None,
+            "guardian_name": student.guardian_name,
+            "guardian_mobile": student.guardian_mobile,
             "price_per_hr": student.price_per_hr,
+            "use_custom_rate": bool(getattr(student, "use_custom_rate", False)),
+            "effective_rate": eff_rate,
+            "rate_source": rate_source,
+            "active_academic_year": active_period["academic_year"],
             "is_sponsored": student.is_sponsored,
             "sponsor_name": student.sponsor_name,
             "sibling_id": student.sibling_id,
@@ -86,13 +111,27 @@ def update_student_profile(student_id: int, data: MasterDataUpdate, current_user
     student = db.get(Student, student_id)
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
-        
+
+    if data.level is not None and str(data.level).strip() != "":
+        norm_level = normalize_student_level(data.level)
+        if not norm_level:
+            raise HTTPException(status_code=400, detail="Invalid academic level. Must be UG or PG.")
+        student.level = norm_level
+    elif data.level == "":
+        student.level = None
+
     student.name = data.name
+    student.arabic_name = clean_excel_str(data.arabic_name)
     student.college = data.college
     student.program = data.program
-    student.email = data.email
-    student.mobile = data.mobile
+    student.email = clean_excel_str(data.email)
+    student.personal_email = clean_excel_str(data.personal_email)
+    student.mobile = clean_excel_str(data.mobile)
+    student.guardian_name = clean_excel_str(data.guardian_name)
+    student.guardian_mobile = clean_excel_str(data.guardian_mobile)
     student.price_per_hr = data.price_per_hr or 0.0
+    if data.use_custom_rate is not None:
+        student.use_custom_rate = bool(data.use_custom_rate)
     student.is_sponsored = bool(data.is_sponsored)
     student.sponsor_name = data.sponsor_name if data.is_sponsored else None
     student.general_notes = data.general_notes
@@ -164,7 +203,7 @@ def issue_clearance(student_id: int, current_user = Depends(get_current_user), d
             f"This is to officially certify that the student listed below has fully settled all financial accounts, tuition fees, and administrative charges with the Finance Department at Nile University."
             f"<br/><br/><b>Student Name:</b> {escape_pdf_text(student.name)}"
             f"<br/><b>Student ID:</b> {student.id}"
-            f"<br/><b>College / Department:</b> {escape_pdf_text(student.college)} - {escape_pdf_text(student.program or '---')}"
+            f"<br/><b>College / Department:</b> {escape_pdf_text(student.college)}{f' ({escape_pdf_text(student.level)})' if student.level else ''} - {escape_pdf_text(student.program or '---')}"
             f"<br/><b>Current Status:</b> Account Fully Settled and Cleared (Balance: {abs(net_bal):,.2f} EGP credit / balanced)."
             f"<br/><br/>Accordingly, the student is hereby granted full financial clearance, and is cleared of any outstanding liabilities towards the University Accounts Receivable as of this date."
         )
@@ -209,9 +248,11 @@ def export_all_students(current_user = Depends(get_current_user), db: Session = 
         raise HTTPException(status_code=404, detail="No students found")
         
     df = pd.DataFrame([{
-        "Student ID": s.id, "Name": s.name, "College": s.college, "Program": s.program,
-        "Email": s.email, "Mobile": s.mobile, "National ID": s.national_id,
-        "Nationality": s.nationality, "Admit Year": s.admit_year,
+        "Student ID": s.id, "Name": s.name, "Level": s.level, "Arabic Name": s.arabic_name,
+        "College": s.college, "Program": s.program,
+        "Email": s.email, "Personal Email": s.personal_email, "Mobile": s.mobile,
+        "National ID": s.national_id, "Nationality": s.nationality, "Admit Year": s.admit_year,
+        "Guardian Name": s.guardian_name, "Guardian Mobile": s.guardian_mobile,
         "Price / Hr (EGP)": s.price_per_hr, "Is Sponsored": s.is_sponsored,
         "Sponsor Name": s.sponsor_name, "Sibling ID": s.sibling_id,
         "General Notes": s.general_notes

@@ -10,7 +10,12 @@ from sqlalchemy import String, cast, or_
 from sqlalchemy.orm import Session
 
 from api.auth import get_current_user, require_admin
-from config import VALID_COLLEGES, VALID_STATUSES, VALID_TERMS, get_dynamic_configs
+from config import VALID_COLLEGES, VALID_LEVELS, VALID_STATUSES, VALID_TERMS, get_dynamic_configs
+from helpers import (
+    academic_year_label_to_tx_year,
+    get_active_academic_period,
+    normalize_academic_year_label,
+)
 from models import (
     ScholarshipMapping,
     ScholarshipType,
@@ -31,6 +36,19 @@ class ConfigUpdate(BaseModel):
     values: List[str]
 
 
+class ActivePeriodUpdate(BaseModel):
+    academic_year: str
+    term: str
+
+
+def _upsert_system_config(db: Session, key: str, value: str) -> None:
+    conf = db.query(SystemConfig).filter(SystemConfig.key == key).first()
+    if conf:
+        conf.value = value
+    else:
+        db.add(SystemConfig(key=key, value=value))
+
+
 def get_db_config_list(db: Session, key: str, default_list: List[str]) -> List[str]:
     conf = db.query(SystemConfig).filter(SystemConfig.key == key).first()
     if conf:
@@ -46,15 +64,74 @@ def get_lookups(current_user=Depends(get_current_user), db: Session = Depends(ge
     sch_map, db_colleges, db_years = with_db_retry(get_static_lookups)
 
     colleges = get_db_config_list(db, "VALID_COLLEGES", VALID_COLLEGES if VALID_COLLEGES else db_colleges)
+    levels = get_db_config_list(db, "VALID_LEVELS", VALID_LEVELS)
     terms = get_db_config_list(db, "VALID_TERMS", VALID_TERMS)
     statuses = get_db_config_list(db, "VALID_STATUSES", VALID_STATUSES)
+    active_period = with_db_retry(lambda: get_active_academic_period(db))
+
+    years_set = {int(y) for y in (db_years or []) if y is not None}
+    years_set.add(int(active_period["tx_year"]))
+    years = sorted(years_set, reverse=True)
 
     return {
-        "years": db_years,
+        "years": years,
         "colleges": colleges,
+        "levels": levels,
         "terms": terms,
         "statuses": statuses,
         "scholarships": sch_map,
+        "active_academic_year": active_period["academic_year"],
+        "active_term": active_period["term"],
+        "active_tx_year": active_period["tx_year"],
+    }
+
+
+@router.get("/active-period")
+def get_active_period_endpoint(current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+    return with_db_retry(lambda: get_active_academic_period(db))
+
+
+@router.put("/active-period")
+def update_active_period_endpoint(
+    data: ActivePeriodUpdate,
+    current_user=Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    try:
+        ay_label = normalize_academic_year_label(data.academic_year)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    valid_terms = get_db_config_list(db, "VALID_TERMS", VALID_TERMS)
+    term_val = (data.term or "").strip()
+    if term_val not in valid_terms:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid term '{term_val}'. Must be one of: {', '.join(valid_terms)}",
+        )
+
+    tx_year = academic_year_label_to_tx_year(ay_label, term_val)
+    _upsert_system_config(db, "ACTIVE_ACADEMIC_YEAR", ay_label)
+    _upsert_system_config(db, "ACTIVE_TERM", term_val)
+    _upsert_system_config(db, "DEFAULT_YEAR", str(tx_year))
+
+    write_audit(
+        db,
+        current_user.username,
+        "SET_ACTIVE_PERIOD",
+        f"{ay_label} | {term_val}",
+        f"tx_year={tx_year}",
+    )
+    db.commit()
+
+    get_dynamic_configs.cache_clear()
+    get_static_lookups.cache_clear()
+
+    return {
+        "message": f"Active period set to {ay_label} · {term_val} ({tx_year}).",
+        "academic_year": ay_label,
+        "term": term_val,
+        "tx_year": tx_year,
     }
 
 
@@ -127,11 +204,22 @@ def search_students(q: str, current_user=Depends(get_current_user), db: Session 
         or_(
             cast(Student.id, String).ilike(f"%{q}%"),
             Student.name.ilike(f"%{q}%"),
+            Student.arabic_name.ilike(f"%{q}%"),
             Student.email.ilike(f"%{q}%"),
+            Student.personal_email.ilike(f"%{q}%"),
         )
     )
     students = with_db_retry(lambda: query.limit(20).all())
-    return [{"id": s.id, "name": s.name, "email": s.email or f"student{s.id}@nu.edu.eg"} for s in students]
+    return [
+        {
+            "id": s.id,
+            "name": s.name,
+            "level": s.level,
+            "college": s.college,
+            "email": s.email or s.personal_email or f"student{s.id}@nu.edu.eg",
+        }
+        for s in students
+    ]
 
 
 @router.get("/scholarship_mappings")

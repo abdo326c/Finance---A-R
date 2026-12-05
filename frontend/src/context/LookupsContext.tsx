@@ -17,9 +17,13 @@ export function LookupsProvider({ children }: { children: React.ReactNode }) {
       setLookups({
         years: data.years || [],
         colleges: data.colleges || [],
+        levels: data.levels?.length ? data.levels : EMPTY_LOOKUPS.levels,
         terms: data.terms?.length ? data.terms : EMPTY_LOOKUPS.terms,
         statuses: data.statuses?.length ? data.statuses : EMPTY_LOOKUPS.statuses,
         scholarships: data.scholarships || {},
+        active_academic_year: data.active_academic_year || EMPTY_LOOKUPS.active_academic_year,
+        active_term: data.active_term || EMPTY_LOOKUPS.active_term,
+        active_tx_year: data.active_tx_year || EMPTY_LOOKUPS.active_tx_year,
       });
     } catch (err) {
       console.error('Failed to fetch lookups', err);
@@ -39,9 +43,13 @@ export function LookupsProvider({ children }: { children: React.ReactNode }) {
         setLookups({
           years: data.years || [],
           colleges: data.colleges || [],
+          levels: data.levels?.length ? data.levels : EMPTY_LOOKUPS.levels,
           terms: data.terms?.length ? data.terms : EMPTY_LOOKUPS.terms,
           statuses: data.statuses?.length ? data.statuses : EMPTY_LOOKUPS.statuses,
           scholarships: data.scholarships || {},
+          active_academic_year: data.active_academic_year || EMPTY_LOOKUPS.active_academic_year,
+          active_term: data.active_term || EMPTY_LOOKUPS.active_term,
+          active_tx_year: data.active_tx_year || EMPTY_LOOKUPS.active_tx_year,
         });
       } catch (err) {
         console.error('Failed to fetch initial lookups', err);

@@ -13,9 +13,11 @@ import {
   User,
   KeyRound,
   LogOut,
+  Calendar,
 } from 'lucide-react';
 import { useTheme } from '../context/useTheme';
 import { useToast } from '../context/useToast';
+import { useLookups } from '../context/useLookups';
 import { getUserRole, logoutSession } from '../utils/auth';
 import { api } from '../utils/api';
 import { getApiErrorMessage } from '../utils/apiError';
@@ -24,6 +26,8 @@ import './Topbar.css';
 interface StudentResult {
   id: number;
   name: string;
+  level?: string | null;
+  college?: string | null;
   email: string;
 }
 
@@ -60,9 +64,11 @@ export default function Topbar({
   const navigate = useNavigate();
   const { theme, toggleTheme } = useTheme();
   const { toast } = useToast();
+  const { lookups, refreshLookups } = useLookups();
   const [role] = useState(() => getUserRole());
   const username = localStorage.getItem('username') || 'User';
   const canWrite = role === 'Admin' || role === 'Editor';
+  const isAdmin = role === 'Admin';
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -76,6 +82,11 @@ export default function Topbar({
   const [confirmPw, setConfirmPw] = useState('');
   const [savingPw, setSavingPw] = useState(false);
   const pwRef = useRef<HTMLDivElement>(null);
+
+  const [periodOpen, setPeriodOpen] = useState(false);
+  const [periodYear, setPeriodYear] = useState('');
+  const [periodTerm, setPeriodTerm] = useState('');
+  const [savingPeriod, setSavingPeriod] = useState(false);
 
   const currentMeta = useMemo(
     () => ROUTES.find((r) => pathname.startsWith(r.path)) || { path: pathname, title: 'NU Finance', section: 'Accounts Receivable' },
@@ -120,6 +131,7 @@ export default function Topbar({
       } else if (e.key === 'Escape') {
         closePalette();
         setPwOpen(false);
+        setPeriodOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -127,15 +139,16 @@ export default function Topbar({
   }, []);
 
   useEffect(() => {
-    if (!pwOpen) return;
+    if (!pwOpen && !periodOpen) return;
     const onOutside = (e: MouseEvent) => {
       if (pwRef.current && !pwRef.current.contains(e.target as Node)) {
         setPwOpen(false);
+        setPeriodOpen(false);
       }
     };
     window.addEventListener('mousedown', onOutside);
     return () => window.removeEventListener('mousedown', onOutside);
-  }, [pwOpen]);
+  }, [pwOpen, periodOpen]);
 
   useEffect(() => {
     if (paletteOpen) {
@@ -220,6 +233,44 @@ export default function Topbar({
     }
   };
 
+  const togglePeriodPopover = () => {
+    if (!isAdmin) return;
+    if (!periodOpen) {
+      setPeriodYear(lookups.active_academic_year || '2025/2026');
+      setPeriodTerm(lookups.active_term || 'Spring');
+      setPwOpen(false);
+    }
+    setPeriodOpen((prev) => !prev);
+  };
+
+  const handleSaveActivePeriod = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingPeriod(true);
+    try {
+      const res = await api.put<{ message?: string }>('/api/lookups/active-period', {
+        academic_year: periodYear.trim(),
+        term: periodTerm,
+      });
+      await refreshLookups();
+      toast.success(res.data?.message || 'Active period updated.');
+      setPeriodOpen(false);
+    } catch (err: unknown) {
+      toast.error(getApiErrorMessage(err, 'Failed to update active academic period.'));
+    } finally {
+      setSavingPeriod(false);
+    }
+  };
+
+  const computeMappedYearPreview = (ay: string, trm: string): string => {
+    const m = ay.trim().replace('-', '/').match(/^(\d{4})\/(\d{4})$/);
+    if (!m) return 'Invalid format (use YYYY/YYYY+1)';
+    const s = Number(m[1]);
+    const e = Number(m[2]);
+    if (e !== s + 1) return 'End year must be start year + 1';
+    const mapped = trm.trim().toLowerCase() === 'fall' ? s : e;
+    return `Ledger year: ${trm} ${mapped}`;
+  };
+
   return (
     <>
       <header className="workspace-topbar">
@@ -251,6 +302,66 @@ export default function Topbar({
         </div>
 
         <div className="topbar-right" ref={pwRef}>
+          {isAdmin ? (
+            <button
+              type="button"
+              className="active-period-pill is-editable"
+              onClick={togglePeriodPopover}
+              title="Active Academic Year & Term (click to change)"
+            >
+              <Calendar size={13} />
+              <span>{lookups.active_academic_year} &middot; {lookups.active_term}</span>
+            </button>
+          ) : (
+            <span className="active-period-pill" title="Active Academic Year & Term">
+              <Calendar size={13} />
+              <span>{lookups.active_academic_year} &middot; {lookups.active_term}</span>
+            </span>
+          )}
+
+          {isAdmin && periodOpen && (
+            <div className="pw-popover active-period-popover animate-fade-in">
+              <h4>Active Academic Year &amp; Term</h4>
+              <form onSubmit={handleSaveActivePeriod} className="stack-sm">
+                <div className="form-group">
+                  <label htmlFor="tb-ay">Academic Year</label>
+                  <input
+                    id="tb-ay"
+                    type="text"
+                    placeholder="e.g. 2025/2026"
+                    value={periodYear}
+                    onChange={(e) => setPeriodYear(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="form-group">
+                  <label htmlFor="tb-term">Active Term</label>
+                  <select
+                    id="tb-term"
+                    value={periodTerm}
+                    onChange={(e) => setPeriodTerm(e.target.value)}
+                    required
+                  >
+                    {lookups.terms.map((t) => (
+                      <option key={t} value={t}>{t}</option>
+                    ))}
+                  </select>
+                </div>
+                <small className="text-muted" style={{ fontSize: '0.74rem' }}>
+                  {computeMappedYearPreview(periodYear, periodTerm)}
+                </small>
+                <div className="row-gap" style={{ justifyContent: 'flex-end', marginTop: '0.25rem' }}>
+                  <button type="button" className="btn-secondary btn-sm" onClick={() => setPeriodOpen(false)}>
+                    Cancel
+                  </button>
+                  <button type="submit" className="btn-primary btn-sm" disabled={savingPeriod}>
+                    {savingPeriod ? 'Saving...' : 'Set Active'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
           <div className="user-profile-topbar">
             <div className="user-avatar-mini" aria-hidden="true">
               <User size={13} />
@@ -396,7 +507,12 @@ export default function Topbar({
                         <div className="cmd-student-meta">
                           <span className="cmd-student-id">{s.id}</span>
                           <div>
-                            <div className="cmd-student-name">{s.name}</div>
+                            <div className="cmd-student-name" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                              <span>{s.name}</span>
+                              {s.level && (
+                                <span className={`badge ${s.level === 'PG' ? 'badge-warning' : 'badge-info'}`}>{s.level}</span>
+                              )}
+                            </div>
                             <div className="cmd-student-email">{s.email}</div>
                           </div>
                         </div>
