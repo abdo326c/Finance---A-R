@@ -20,6 +20,7 @@ from helpers import (
     clean_excel_str,
     get_active_academic_period,
     get_student_effective_rate,
+    tuition_currency_for_nationality,
     infer_student_level,
     map_college_code,
     normalize_student_level,
@@ -104,6 +105,9 @@ def get_student_profile(student_id: int, current_user = Depends(get_current_user
         merged["personal_email"] = local_student.personal_email
     merged["use_custom_rate"] = bool(getattr(local_student, "use_custom_rate", False)) if local_student else False
     merged["effective_rate"] = eff_rate
+    merged["rate_currency"] = tuition_currency_for_nationality(
+        (local_student.nationality if local_student else None) or merged.get("nationality")
+    )
     merged["rate_source"] = rate_source
     merged["active_academic_year"] = active_period["academic_year"]
 
@@ -224,15 +228,22 @@ def issue_clearance(student_id: int, current_user = Depends(get_current_user), d
         {student_id: fawry_student} if fawry_student else {},
     )
         
-    net_bal = float(
-        db.query(func.coalesce(func.sum(Transaction.debit - Transaction.credit), 0.0))
+    # Check each currency on its own: an EGP credit must not offset USD tuition owed.
+    owed = [
+        (cur or "EGP", float(bal or 0.0))
+        for cur, bal in db.query(
+            Transaction.currency,
+            func.coalesce(func.sum(Transaction.debit - Transaction.credit), 0.0),
+        )
         .filter(Transaction.student_id == student_id)
-        .scalar()
-        or 0.0
-    )
-    
-    if net_bal > 0:
-        raise HTTPException(status_code=400, detail="Cannot issue clearance for a student with an outstanding balance.")
+        .group_by(Transaction.currency)
+        .all()
+        if float(bal or 0.0) > 0.01
+    ]
+
+    if owed:
+        detail = ", ".join(f"{bal:,.2f} {cur}" for cur, bal in owed)
+        raise HTTPException(status_code=400, detail=f"Cannot issue clearance: outstanding balance of {detail}.")
         
     try:
         from reportlab.lib.pagesizes import letter
@@ -265,7 +276,7 @@ def issue_clearance(student_id: int, current_user = Depends(get_current_user), d
             f"<br/><br/><b>Student Name:</b> {escape_pdf_text(merged['name'])}"
             f"<br/><b>Student ID:</b> {student_id}"
             f"<br/><b>College / Department:</b> {escape_pdf_text(merged['college'] or '---')}{f' ({escape_pdf_text(student_level)})' if student_level else ''} - {escape_pdf_text(merged['program'] or '---')}"
-            f"<br/><b>Current Status:</b> Account Fully Settled and Cleared (Balance: {abs(net_bal):,.2f} EGP credit / balanced)."
+            f"<br/><b>Current Status:</b> Account Fully Settled and Cleared (no outstanding balance in any currency)."
             f"<br/><br/>Accordingly, the student is hereby granted full financial clearance, and is cleared of any outstanding liabilities towards the University Accounts Receivable as of this date."
         )
         

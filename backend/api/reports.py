@@ -84,35 +84,47 @@ def _attach_currency_and_egp_columns(
     usd_to_egp: float,
     convert_cols: list[tuple[str, str]],
 ) -> pd.DataFrame:
+    """Add Currency / FX Rate / '(EGP)' columns using each ROW's transaction currency.
+
+    Rows come from SQL grouped (or listed) per transaction currency via a "_currency"
+    helper column, so EGP fees and USD tuition of the same student are never mixed.
+    """
+    helper_cols = [c for c in ("_local_nationality", "_currency") if c in df.columns]
     if df.empty:
-        if "_local_nationality" in df.columns:
-            df = df.drop(columns=["_local_nationality"])
-        return df
+        return df.drop(columns=helper_cols) if helper_cols else df
 
-    fawry_dir = fawry_bridge.get_student_directory()
-    local_nats = df["_local_nationality"].tolist() if "_local_nationality" in df.columns else [None] * len(df)
-    if "_local_nationality" in df.columns:
-        df = df.drop(columns=["_local_nationality"])
+    if "_currency" in df.columns:
+        currencies = df["_currency"].fillna("EGP").astype(str).str.upper().replace({"": "EGP"}).tolist()
+    else:
+        currencies = ["EGP"] * len(df)
+    df = df.drop(columns=helper_cols)
 
-    sids = pd.to_numeric(df[id_col], errors="coerce") if id_col in df.columns else [None] * len(df)
-    currencies: list[str] = []
-    fx_rates: list[float] = []
-    for sid, loc_nat in zip(sids, local_nats):
-        fs = fawry_dir.get(int(sid)) if pd.notna(sid) else None
-        eff_nat = getattr(fs, "nationality", None) or loc_nat
-        if is_egyptian_nationality(eff_nat):
-            currencies.append("EGP")
-            fx_rates.append(1.0)
-        else:
-            currencies.append("USD")
-            fx_rates.append(float(usd_to_egp))
-
+    fx_rates = [float(usd_to_egp) if cur == "USD" else 1.0 for cur in currencies]
     df["Currency"] = currencies
     df["FX Rate"] = fx_rates
     fx_series = pd.Series(fx_rates, index=df.index, dtype="float64")
     for src_col, egp_col in convert_cols:
         if src_col in df.columns:
             df[egp_col] = (pd.to_numeric(df[src_col], errors="coerce").fillna(0.0) * fx_series).round(2)
+    return df
+
+
+def _append_totals_row(df: pd.DataFrame, num_cols: list[str], egp_cols: list[str]) -> pd.DataFrame:
+    """Append a TOTAL row. Native-currency columns are only totalled when every row
+    shares one currency; the '(EGP)' columns are always totalled."""
+    single_currency = "Currency" not in df.columns or df["Currency"].nunique() <= 1
+    totals = {}
+    for c in df.columns:
+        if c in egp_cols or (c in num_cols and single_currency):
+            totals[c] = df[c].sum()
+        elif c == "Student Name":
+            totals[c] = "TOTAL" if single_currency else "TOTAL (EGP columns only; mixed currencies)"
+        else:
+            totals[c] = ""
+    df = pd.concat([df, pd.DataFrame([totals])], ignore_index=True)
+    for col in num_cols + egp_cols:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
     return df
 
 
@@ -185,6 +197,7 @@ def generate_report_df(
                 s.admit_year AS "_admit_year",
                 s.use_custom_rate AS "_use_custom_rate",
                 s.program AS "_local_program",
+                COALESCE(t.currency, 'EGP') AS "_currency",
                 COALESCE(ls.status,'Not Set') AS "Current Status",
                 COALESCE(s.price_per_hr, 0) AS "Price/Hr",
                 COALESCE(SUM(t.hours_change),0) AS "Reg. Hours",
@@ -206,9 +219,9 @@ def generate_report_df(
                     (:s_cnt=0 AND COALESCE(ls.status,'Not Set') != 'Test')
                     OR (:s_cnt>0 AND COALESCE(ls.status,'Not Set') IN :stats)
                 )
-            GROUP BY a.student_id,s.name,s.level,s.college,s.email,s.nationality,s.admit_year,s.use_custom_rate,s.program,s.price_per_hr,ls.status
+            GROUP BY a.student_id,s.name,s.level,s.college,s.email,s.nationality,s.admit_year,s.use_custom_rate,s.program,s.price_per_hr,ls.status,t.currency
             HAVING COUNT(t.id) > 0 OR (:t_cnt=0 AND :y_cnt=0 AND COALESCE(SUM(t.debit)-SUM(t.credit),0) != 0)
-            ORDER BY a.student_id
+            ORDER BY a.student_id, COALESCE(t.currency, 'EGP')
         """).bindparams(
             bindparam('trms', expanding=True),
             bindparam('yrs', expanding=True),
@@ -257,6 +270,9 @@ def generate_report_df(
                 reg_rate = float(rates["regular_rate"]) if rates["regular_rate"] is not None else float(r.get("Price/Hr") or 0.0)
                 rem_hrs = max(0.0, float(r.get("_remedial_hours") or 0.0))
                 rem_rate = float(rates["remedial_rate"] or 0.0) if rem_hrs > 0 else 0.0
+                if str(r.get("_currency") or "EGP").upper() != rates["currency"]:
+                    # e.g. the EGP (fees/payments) row of a USD-tuition student
+                    reg_rate, rem_rate = 0.0, 0.0
                 total_hrs = max(0.0, float(r.get("Reg. Hours") or 0.0))
                 reg_hrs = round(max(0.0, total_hrs - rem_hrs), 4)
 
@@ -292,21 +308,10 @@ def generate_report_df(
         )
         if not df.empty:
             num_cols = ["Reg. Hours","Tuition Billed","Other Fees",
-                        "Discounts","Payments","Adjustments","Balance",
-                        "Tuition Billed (EGP)","Payments (EGP)","Balance (EGP)"]
+                        "Discounts","Payments","Adjustments","Balance"]
             if has_remedial:
                 num_cols.append("Remedial Credit Hours")
-            totals = {}
-            for c in df.columns:
-                if c in num_cols:
-                    totals[c] = df[c].sum()
-                elif c == "Student Name":
-                    totals[c] = "TOTAL"
-                else:
-                    totals[c] = ""
-            df = pd.concat([df, pd.DataFrame([totals])], ignore_index=True)
-            for col in num_cols:
-                df[col] = pd.to_numeric(df[col], errors="coerce")
+            df = _append_totals_row(df, num_cols, ["Tuition Billed (EGP)","Payments (EGP)","Balance (EGP)"])
         return df
 
     elif rep_format == "Period Closing (Activity Summary)":
@@ -322,6 +327,7 @@ def generate_report_df(
             )
             SELECT t.student_id AS "ID", s.name AS "Student Name", s.level AS "Level", s.college AS "College",
                 s.nationality AS "_local_nationality",
+                COALESCE(t.currency, 'EGP') AS "_currency",
                 COALESCE(ls.status,'Not Set') AS "Current Status",
                 COALESCE(SUM(t.hours_change),0) AS "CH Changed",
                 COALESCE(SUM(CASE WHEN t.transaction_type IN ('Invoice','Bulk Invoices (Tuition)') THEN t.debit ELSE 0 END),0) AS "Tuition Billed",
@@ -341,9 +347,9 @@ def generate_report_df(
                     OR (:s_cnt>0 AND COALESCE(ls.status,'Not Set') IN :stats)
                 )
                 AND t.entry_date BETWEEN :s_date AND :e_date
-            GROUP BY t.student_id,s.name,s.level,s.college,s.nationality,ls.status
+            GROUP BY t.student_id,s.name,s.level,s.college,s.nationality,ls.status,t.currency
             HAVING COALESCE(SUM(t.debit),0)>0 OR COALESCE(SUM(t.credit),0)>0
-            ORDER BY t.student_id
+            ORDER BY t.student_id, COALESCE(t.currency, 'EGP')
         """).bindparams(
             bindparam('trms', expanding=True),
             bindparam('yrs', expanding=True),
@@ -365,19 +371,10 @@ def generate_report_df(
         )
         if not df.empty:
             num_cols = ["CH Changed","Tuition Billed","Other Fees","New Discounts",
-                        "Payments Received","Adjustments","Net Period Change",
-                        "Tuition Billed (EGP)","Payments Received (EGP)","Net Period Change (EGP)"]
-            totals = {}
-            for c in df.columns:
-                if c in num_cols:
-                    totals[c] = df[c].sum()
-                elif c == "Student Name":
-                    totals[c] = "TOTAL"
-                else:
-                    totals[c] = ""
-            df = pd.concat([df, pd.DataFrame([totals])], ignore_index=True)
-            for col in num_cols:
-                df[col] = pd.to_numeric(df[col], errors="coerce")
+                        "Payments Received","Adjustments","Net Period Change"]
+            df = _append_totals_row(
+                df, num_cols, ["Tuition Billed (EGP)","Payments Received (EGP)","Net Period Change (EGP)"]
+            )
         return df
 
     elif rep_format == "Full Detailed Log":
@@ -395,7 +392,8 @@ def generate_report_df(
                 s.nationality AS "_local_nationality",
                 COALESCE(ls.status,'Not Set') AS "Current Status",
                 t.reference_no AS "Ref No", t.entry_date AS "Date", t.term AS "Term", t.academic_year AS "Year",
-                t.description AS "Description", t.hours_change AS "Hours", t.debit AS "Debit", t.credit AS "Credit"
+                t.description AS "Description", t.hours_change AS "Hours", t.debit AS "Debit", t.credit AS "Credit",
+                COALESCE(t.currency, 'EGP') AS "_currency"
             FROM transactions t 
             LEFT JOIN students s ON t.student_id=s.id
             LEFT JOIN latest_status ls ON ls.student_id=t.student_id AND ls.rn = 1

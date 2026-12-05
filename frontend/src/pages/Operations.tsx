@@ -23,6 +23,7 @@ interface StudentPreview {
   college?: string;
   program?: string;
   price_per_hr: number;
+  rate_currency?: string;
   rate_source?: string;
   academic_year_label?: string;
   existing_hours?: number;
@@ -30,6 +31,8 @@ interface StudentPreview {
 }
 
 const TX_TYPES = ["Payment Receipt", "Invoice", "Credit Hours Adjustment", "Other Fees", "General Adjustment"];
+// Entry types whose currency the user picks; tuition-derived entries follow the student's tuition currency.
+const CURRENCY_PICK_TYPES = ["Payment Receipt", "Other Fees", "General Adjustment"];
 
 export default function Operations() {
   const [searchParams] = useSearchParams();
@@ -65,6 +68,7 @@ export default function Operations() {
   const [credit, setCredit] = useState<number | ''>('');
   
   const [internalNote, setInternalNote] = useState('');
+  const [currency, setCurrency] = useState<'EGP' | 'USD'>('EGP');
   
   // Preview
   const [preview, setPreview] = useState<StudentPreview | null>(null);
@@ -132,7 +136,8 @@ export default function Operations() {
         fee_amount: Number(feeAmount) || 0,
         debit: Number(debit) || 0,
         credit: Number(credit) || 0,
-        internal_note: internalNote
+        internal_note: internalNote,
+        currency: CURRENCY_PICK_TYPES.includes(action) ? currency : undefined,
       };
       
       const res = await api.post('/api/operations/transaction', payload);
@@ -181,6 +186,7 @@ export default function Operations() {
     }
 
     const rate = preview.price_per_hr || 0;
+    const tuitionCur = preview.rate_currency || 'EGP';
     let actionPreview = null;
 
     if (action === "Invoice" && Number(regHours) > 0) {
@@ -196,16 +202,16 @@ export default function Operations() {
           <h4><Receipt size={16} /> Tuition Billing Summary</h4>
           <div className="ops-sandbox-row">
             <span>Gross Tuition Cost</span>
-            <strong>{gross_tuition.toLocaleString('en-EG', { minimumFractionDigits: 2 })} EGP</strong>
+            <strong>{gross_tuition.toLocaleString('en-EG', { minimumFractionDigits: 2 })} {tuitionCur}</strong>
           </div>
           <div className="ops-sandbox-row text-danger">
             <span>Scholarship Deductions ({effective_pct.toFixed(1)}%)</span>
-            <strong>-{discount_amt.toLocaleString('en-EG', { minimumFractionDigits: 2 })} EGP</strong>
+            <strong>-{discount_amt.toLocaleString('en-EG', { minimumFractionDigits: 2 })} {tuitionCur}</strong>
           </div>
           <hr />
           <div className="ops-sandbox-row ops-sandbox-total text-primary">
             <span>Projected Net Billing</span>
-            <strong>+{net_tuition.toLocaleString('en-EG', { minimumFractionDigits: 2 })} EGP</strong>
+            <strong>+{net_tuition.toLocaleString('en-EG', { minimumFractionDigits: 2 })} {tuitionCur}</strong>
           </div>
           {preview.scholarships.length > 0 && (
             <div className="ops-policies">
@@ -225,7 +231,7 @@ export default function Operations() {
           <h4><CreditCard size={16} /> Payment Receipt Summary</h4>
           <div className="ops-sandbox-row ops-sandbox-total text-success">
             <span>Account Credit Receipt</span>
-            <strong>-{Number(amountPaid).toLocaleString('en-EG', { minimumFractionDigits: 2 })} EGP</strong>
+            <strong>-{Number(amountPaid).toLocaleString('en-EG', { minimumFractionDigits: 2 })} {currency}</strong>
           </div>
           <small className="text-muted">Ledger balance will decrease by this amount.</small>
         </div>
@@ -243,7 +249,7 @@ export default function Operations() {
           </div>
           <div className={`ops-sandbox-row ops-sandbox-total ${isPositive ? 'text-danger' : 'text-success'}`}>
             <span>Projected Impact</span>
-            <strong>{isPositive ? '+' : ''}{adj_val.toLocaleString('en-EG', { minimumFractionDigits: 2 })} EGP</strong>
+            <strong>{isPositive ? '+' : ''}{adj_val.toLocaleString('en-EG', { minimumFractionDigits: 2 })} {tuitionCur}</strong>
           </div>
         </div>
       );
@@ -262,7 +268,7 @@ export default function Operations() {
             </h3>
             <p>{preview.college || "—"} &middot; {preview.program || "—"}</p>
             <div className="row-gap" style={{ flexWrap: 'wrap', marginTop: '4px' }}>
-              <span className="ops-rate-pill">Tuition Rate: {rate.toLocaleString('en-EG', { minimumFractionDigits: 2 })} EGP / hr</span>
+              <span className="ops-rate-pill">Tuition Rate: {rate.toLocaleString('en-EG', { minimumFractionDigits: 2 })} {tuitionCur} / hr</span>
               <span className={`badge ${preview.rate_source === 'missing' ? 'badge-danger' : 'badge-info'}`}>
                 {preview.rate_source === 'policy' || preview.rate_source === 'policy_default_ug'
                   ? `Policy ${preview.academic_year_label || ''}`
@@ -362,6 +368,15 @@ export default function Operations() {
             </div>
 
             <div className="ops-dynamic">
+              {CURRENCY_PICK_TYPES.includes(action) && (
+                <div className="form-group">
+                  <label>Currency</label>
+                  <select value={currency} onChange={e => setCurrency(e.target.value as 'EGP' | 'USD')}>
+                    <option value="EGP">EGP</option>
+                    <option value="USD">USD</option>
+                  </select>
+                </div>
+              )}
               {action === "Payment Receipt" && (
                 <>
                   <div className="form-grid cols-2">
@@ -375,7 +390,7 @@ export default function Operations() {
                     </div>
                   </div>
                   <div className="form-group">
-                    <label>Amount Paid (EGP)</label>
+                    <label>Amount Paid ({currency})</label>
                     <input type="number" min="0" step="0.01" value={amountPaid} onChange={e => setAmountPaid(e.target.value === '' ? '' : Number(e.target.value))} required />
                   </div>
                 </>
@@ -404,7 +419,7 @@ export default function Operations() {
               {action === "Other Fees" && (
                 <>
                   <div className="form-group">
-                    <label>Fee Amount (EGP)</label>
+                    <label>Fee Amount ({currency})</label>
                     <input type="number" min="0" step="0.01" value={feeAmount} onChange={e => setFeeAmount(e.target.value === '' ? '' : Number(e.target.value))} required />
                   </div>
                   <div className="form-group">
@@ -418,11 +433,11 @@ export default function Operations() {
                 <>
                   <div className="form-grid cols-2">
                     <div className="form-group">
-                      <label>Debit (EGP)</label>
+                      <label>Debit ({currency})</label>
                       <input type="number" min="0" step="0.01" value={debit} onChange={e => setDebit(e.target.value === '' ? '' : Number(e.target.value))} required />
                     </div>
                     <div className="form-group">
-                      <label>Credit (EGP)</label>
+                      <label>Credit ({currency})</label>
                       <input type="number" min="0" step="0.01" value={credit} onChange={e => setCredit(e.target.value === '' ? '' : Number(e.target.value))} required />
                     </div>
                   </div>

@@ -8,6 +8,8 @@ from datetime import date
 from models import get_db, Student, Transaction, RefCounter, StudentScholarship, ScholarshipType, FinancialStatusHistory, next_ref_block, write_audit, get_static_lookups
 from helpers import (
     TUITION_TX_TYPES,
+    normalize_currency,
+    tuition_currency_for_nationality,
     build_auto_discount_transactions,
     get_semester_rank,
     get_student_effective_rate,
@@ -35,6 +37,9 @@ class TransactionRequest(BaseModel):
     term: str
     year: int
     bypass_dup: bool = False
+    # EGP/USD for payments, other fees and general adjustments (blank = EGP).
+    # Tuition-derived entries always follow the student's tuition currency.
+    currency: Optional[str] = None
     
     # Action specific fields
     bank_name: Optional[str] = None
@@ -121,6 +126,9 @@ def preview_student(
         "college": merged["college"],
         "program": merged["program"],
         "price_per_hr": eff_rate or 0.0,
+        "rate_currency": tuition_currency_for_nationality(
+            (local_student.nationality if local_student else None) or merged.get("nationality")
+        ),
         "rate_source": rate_source,
         "academic_year_label": ay_label,
         "student_stored_rate": merged["price_per_hr"] or 0.0,
@@ -252,6 +260,13 @@ def process_transaction(
         
     if action not in ["Credit Hours Adjustment", "Invoice"]:
         start = next_ref_block(db, 1)
+
+    tx_currency = None
+    if action not in ("Credit Hours Adjustment", "Invoice"):
+        try:
+            tx_currency = normalize_currency(req.currency)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         
     check_val = dr if dr > 0 else cr
     if not req.bypass_dup and check_val > 0:
@@ -260,9 +275,10 @@ def process_transaction(
             Transaction.transaction_type == action,
             Transaction.entry_date == req.date,
             (Transaction.debit == check_val) | (Transaction.credit == check_val),
+            *( [Transaction.currency == tx_currency] if tx_currency else [] ),
         ).first()
         if dup:
-            raise HTTPException(status_code=409, detail=f"Duplicate: a {action} of {check_val:,.2f} EGP was already posted today for this student. Enable 'Bypass Duplicate Check' to force it.")
+            raise HTTPException(status_code=409, detail=f"Duplicate: a {action} of {check_val:,.2f} {tx_currency or dup.currency or 'EGP'} was already posted today for this student. Enable 'Bypass Duplicate Check' to force it.")
             
     new_tx = Transaction(
         reference_no = f"{pfx}-{start:06d}",
@@ -271,6 +287,7 @@ def process_transaction(
         description = dsc,
         internal_note = req.internal_note,
         debit = dr, credit = cr,
+        currency = tx_currency,
         hours_change = h_change,
         entry_date = req.date,
         term = req.term,

@@ -37,6 +37,7 @@ interface StudentMasterData {
   price_per_hr: number | null;
   use_custom_rate?: boolean;
   effective_rate?: number | null;
+  rate_currency?: string | null;
   rate_source?: string;
   active_academic_year?: string;
   is_sponsored: boolean;
@@ -344,7 +345,7 @@ export default function StudentExplorer() {
                   <div className="exp-kpi-box-value numeric" style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                     <span>
                       {(profile.student.effective_rate ?? profile.student.price_per_hr)
-                        ? `${(profile.student.effective_rate ?? profile.student.price_per_hr)!.toLocaleString()} EGP`
+                        ? `${(profile.student.effective_rate ?? profile.student.price_per_hr)!.toLocaleString()} ${profile.student.rate_currency || 'EGP'}`
                         : '—'}
                     </span>
                     <span className={`badge ${profile.student.rate_source === 'missing' ? 'badge-danger' : 'badge-info'}`} style={{ fontSize: '0.68rem' }}>

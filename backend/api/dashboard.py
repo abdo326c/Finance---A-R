@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from api.auth import get_current_user
 import fawry_bridge
-from helpers import get_usd_to_egp_rate, infer_student_level, is_egyptian_nationality, normalize_student_level
+from helpers import get_usd_to_egp_rate, infer_student_level, normalize_student_level
 from models import StudentStatus, get_db
 from security import with_db_retry
 
@@ -52,13 +52,13 @@ def get_dashboard_data(
             s.college AS "local_college",
             s.level AS "local_level",
             s.nationality AS "local_nationality",
-            COALESCE(SUM(CASE WHEN t.transaction_type IN ('Invoice','Bulk Invoices (Tuition)') THEN t.debit ELSE 0 END), 0.0) AS "Tuition_Billed",
-            COALESCE(SUM(CASE WHEN t.transaction_type IN ('Other Fees','Bulk Other Fees') THEN t.debit ELSE 0 END), 0.0) AS "Other_Fees",
-            COALESCE(SUM(CASE WHEN t.transaction_type IN ('Discount','Bulk Scholarships') THEN t.credit - t.debit ELSE 0 END), 0.0) AS "Discounts",
-            COALESCE(SUM(CASE WHEN t.transaction_type IN ('Payment Receipt','Bulk Payments') THEN t.credit - t.debit ELSE 0 END), 0.0) AS "Payments",
-            COALESCE(SUM(t.debit), 0.0) AS "Total_Debit",
-            COALESCE(SUM(t.credit), 0.0) AS "Total_Credit",
-            COALESCE(SUM(t.debit) - SUM(t.credit), 0.0) AS "Net_Balance"
+            COALESCE(SUM(CASE WHEN t.transaction_type IN ('Invoice','Bulk Invoices (Tuition)') THEN t.debit * __FX__ ELSE 0 END), 0.0) AS "Tuition_Billed",
+            COALESCE(SUM(CASE WHEN t.transaction_type IN ('Other Fees','Bulk Other Fees') THEN t.debit * __FX__ ELSE 0 END), 0.0) AS "Other_Fees",
+            COALESCE(SUM(CASE WHEN t.transaction_type IN ('Discount','Bulk Scholarships') THEN (t.credit - t.debit) * __FX__ ELSE 0 END), 0.0) AS "Discounts",
+            COALESCE(SUM(CASE WHEN t.transaction_type IN ('Payment Receipt','Bulk Payments') THEN (t.credit - t.debit) * __FX__ ELSE 0 END), 0.0) AS "Payments",
+            COALESCE(SUM(t.debit * __FX__), 0.0) AS "Total_Debit",
+            COALESCE(SUM(t.credit * __FX__), 0.0) AS "Total_Credit",
+            COALESCE(SUM(t.debit * __FX__) - SUM(t.credit * __FX__), 0.0) AS "Net_Balance"
         FROM ar_ids a
         LEFT JOIN students s ON s.id = a.student_id
         LEFT JOIN latest_status ls ON ls.student_id = a.student_id AND ls.rn = 1
@@ -67,12 +67,14 @@ def get_dashboard_data(
             AND (:yf = 'All Years' OR t.academic_year = :yv)
         WHERE COALESCE(ls.status, 'Not Set') != 'Test'
         GROUP BY a.student_id, s.college, s.level, s.nationality
-    """)
+    """.replace("__FX__", "(CASE WHEN UPPER(COALESCE(t.currency, 'EGP')) = 'USD' THEN :fx ELSE 1.0 END)"))
 
-    params = {"tf": term, "yf": year, "yv": year_val}
+    # Every amount is converted to EGP by its OWN transaction currency (USD tuition and
+    # scholarships at the configured rate; EGP fees/payments untouched).
+    usd_to_egp = with_db_retry(lambda: get_usd_to_egp_rate(db))
+    params = {"tf": term, "yf": year, "yv": year_val, "fx": usd_to_egp}
     rows = with_db_retry(lambda: db.execute(per_student_sql, params).mappings().all())
     fawry_dir = fawry_bridge.get_student_directory()
-    usd_to_egp = with_db_retry(lambda: get_usd_to_egp_rate(db))
 
     gross_billed = 0.0
     total_discounts = 0.0
@@ -98,8 +100,7 @@ def get_dashboard_data(
         if level != "All Levels" and eff_level != level:
             continue
 
-        eff_nationality = getattr(fs, "nationality", None) or r["local_nationality"]
-        fx = 1.0 if is_egyptian_nationality(eff_nationality) else usd_to_egp
+        fx = 1.0  # already converted per transaction in SQL
 
         tuition_billed = float(r["Tuition_Billed"] or 0.0) * fx
         other_fees = float(r["Other_Fees"] or 0.0) * fx

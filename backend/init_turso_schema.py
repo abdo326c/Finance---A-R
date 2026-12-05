@@ -167,7 +167,7 @@ def migrate_via_turso_http(turso_url: str, auth_token: str) -> None:
         _execute_turso_http(pipeline_url, auth_token, alter_stmts)
 
     for tbl_name, new_cols in (
-        ("transactions", [("remedial_hours_change", "FLOAT DEFAULT 0")]),
+        ("transactions", [("remedial_hours_change", "FLOAT DEFAULT 0"), ("currency", "VARCHAR(3) NOT NULL DEFAULT 'EGP'")]),
         ("tuition_price_policies", [
             ("price_per_hr_usd", "FLOAT"),
             ("remedial_price_per_hr", "FLOAT"),

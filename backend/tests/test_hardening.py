@@ -130,5 +130,35 @@ class TtlCacheTests(unittest.TestCase):
             self.assertEqual(loader(), 3)       # explicit clear still works
 
 
+class CurrencyHelperTests(unittest.TestCase):
+    def test_normalize_currency(self):
+        from helpers import normalize_currency
+        self.assertEqual(normalize_currency(" usd "), "USD")
+        self.assertEqual(normalize_currency("L.E"), "EGP")
+        self.assertEqual(normalize_currency(""), "EGP")
+        self.assertEqual(normalize_currency(None), "EGP")
+        self.assertIsNone(normalize_currency(float("nan"), default=None))
+        with self.assertRaises(ValueError):
+            normalize_currency("EUR")
+
+    def test_tuition_currency_for_nationality(self):
+        from helpers import tuition_currency_for_nationality
+        self.assertEqual(tuition_currency_for_nationality("Egyptian"), "EGP")
+        self.assertEqual(tuition_currency_for_nationality(None), "EGP")
+        self.assertEqual(tuition_currency_for_nationality("Saudi"), "USD")
+
+    def test_assign_rules(self):
+        import helpers
+        txs = [
+            SimpleNamespace(student_id=1, transaction_type="Bulk Invoices (Tuition)", currency=None),
+            SimpleNamespace(student_id=1, transaction_type="Discount", currency=None),
+            SimpleNamespace(student_id=1, transaction_type="Bulk Other Fees", currency=None),
+            SimpleNamespace(student_id=1, transaction_type="Bulk Payments", currency="USD"),
+        ]
+        with patch.object(helpers, "get_tuition_currency_map", return_value={1: "USD"}):
+            helpers.assign_transaction_currencies(None, txs)
+        self.assertEqual([t.currency for t in txs], ["USD", "USD", "EGP", "USD"])
+
+
 if __name__ == "__main__":
     unittest.main()

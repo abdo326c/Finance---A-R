@@ -13,7 +13,9 @@ from api.lookups import get_db_config_list
 import fawry_bridge
 from config import VALID_COLLEGES, MAX_BULK_ROWS, get_config_value
 from helpers import (
+    DEFAULT_CURRENCY,
     TUITION_TX_TYPES,
+    normalize_currency,
     build_auto_discount_transactions,
     build_scholarship_recalc_transactions,
     bulk_insert_student_stubs,
@@ -54,6 +56,10 @@ BULK_TYPES = [
     "Bulk Sponsors",
 ]
 
+# Bulk types whose upload sheet may state a Currency column (blank = EGP).
+EXPLICIT_CURRENCY_BULK_TYPES = {"Bulk Payments", "Bulk Other Fees", "General Adjustments"}
+
+
 def _default_year() -> int:
     """Live DEFAULT_YEAR (admin-editable), read at request time rather than import time."""
     return int(get_config_value("DEFAULT_YEAR"))
@@ -65,9 +71,9 @@ def _default_term() -> str:
 
 
 TEMPLATES = {
-    "Bulk Payments":            {"ID":0,"Bank Name":"Bank","Bank Ref":"REF","Amount":0.0,"Mapping":"Tuition","Item Name":"","Date":"2026-04-17","Term":"Spring","Year":None},
+    "Bulk Payments":            {"ID":0,"Bank Name":"Bank","Bank Ref":"REF","Amount":0.0,"Currency":"EGP","Mapping":"Tuition","Item Name":"","Date":"2026-04-17","Term":"Spring","Year":None},
     "Bulk Invoices (Tuition)":  {"ID":0,"Hours":15.0,"Remedial_Hours":0.0,"Date":"2026-04-17","Term":"Spring","Year":None},
-    "Bulk Other Fees":          {"ID":0,"Fee Amount":1500.0,"Description":"Bus","Date":"2026-04-17","Term":"Spring","Year":None},
+    "Bulk Other Fees":          {"ID":0,"Fee Amount":1500.0,"Currency":"EGP","Description":"Bus","Date":"2026-04-17","Term":"Spring","Year":None},
     "Credit Hours Adjustments": {"ID":0,"Hours_Delta":3.0,"Date":"2026-04-17","Term":"Spring","Year":None},
     "Update Student Rates":     {"ID":0,"New_Price_Per_Hr":5500.0},
     "Update Student Master Data": {
@@ -94,7 +100,7 @@ TEMPLATES = {
         "General Notes": "",
     },
     "Update Student Level":     {"ID":0,"Level":"PG"},
-    "General Adjustments":      {"ID":0,"Debit":0.0,"Credit":0.0,"Date":"2026-04-17","Term":"Spring","Year":None,"Description":"note"},
+    "General Adjustments":      {"ID":0,"Debit":0.0,"Credit":0.0,"Currency":"EGP","Date":"2026-04-17","Term":"Spring","Year":None,"Description":"note"},
     "Bulk Scholarships":        {"ID":0,"Scholarship Name":"Merit High School","Percentage":10.0,"Date":"2026-04-17","Term":"Spring","Year":None},
     "Bulk Academic Status":     {"ID":0,"Academic_Status":"Active","Term":"Spring","Year":None},
     "Bulk Financial Status":    {"ID":0,"Financial_Status":"Financial Hold","Comment":"Missing tuition","Term":"Spring","Year":None},
@@ -1065,6 +1071,7 @@ def process_bulk_upload(
                             description=f"Tuition Invoice ({rate_summary} | {ay_label})",
                             debit=target_tuition,
                             credit=0.0,
+                            currency=currency,
                             hours_change=total_uploaded_hours,
                             remedial_hours_change=remedial_hours,
                             entry_date=entry_date,
@@ -1095,6 +1102,7 @@ def process_bulk_upload(
                             description=adj_desc,
                             debit=tuition_delta if tuition_delta > 0 else 0.0,
                             credit=abs(tuition_delta) if tuition_delta < 0 else 0.0,
+                            currency=currency,
                             hours_change=hours_delta,
                             remedial_hours_change=remedial_delta,
                             entry_date=entry_date,
@@ -1118,6 +1126,8 @@ def process_bulk_upload(
                 batch_id=batch_id,
             )
             if sch_txs:
+                for _pfx, sch_tx in sch_txs:
+                    sch_tx.currency = currency
                 pending_txs.extend(sch_txs)
                 scholarship_adjustments_count += len(sch_txs)
 
@@ -1319,6 +1329,13 @@ def process_bulk_upload(
             entry_date = entry_date.date() if pd.notna(entry_date) else datetime.datetime.now().date()
             
             try:
+                # Payments, other fees and general adjustments carry their own currency
+                # (blank = EGP). Tuition-derived rows follow the student's tuition currency.
+                row_currency = (
+                    normalize_currency(row.get("Currency"), default=DEFAULT_CURRENCY)
+                    if b_type in EXPLICIT_CURRENCY_BULK_TYPES
+                    else None
+                )
                 if auto_fee_item is not None:
                     fee_tx = Transaction(
                         reference_no=f"FEE-{ctr:06d}",
@@ -1329,6 +1346,7 @@ def process_bulk_upload(
                         description=auto_fee_item,
                         debit=cr,
                         credit=0.0,
+                        currency=row_currency,
                         hours_change=0.0,
                         entry_date=entry_date,
                         term=term_v,
@@ -1346,6 +1364,7 @@ def process_bulk_upload(
                     transaction_type=b_type,
                     description=dsc,
                     debit=dr, credit=cr,
+                    currency=row_currency,
                     hours_change=h_change,
                     entry_date=entry_date,
                     term=term_v,

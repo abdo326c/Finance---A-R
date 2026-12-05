@@ -168,8 +168,9 @@ export default function D365Export() {
                 <input type="text" value={postingProfile} onChange={e => setPostingProfile(e.target.value)} required />
               </div>
               <div className="form-group">
-                <label>Currency</label>
+                <label>Fallback Currency</label>
                 <input type="text" value={currencyCode} onChange={e => setCurrencyCode(e.target.value)} required />
+                <small className="text-muted">Each line uses its own transaction currency; this is only used if one is missing.</small>
               </div>
             </div>
 

@@ -206,6 +206,17 @@ Base         = declarative_base()
 SessionLocal = sessionmaker(bind=engine, class_=RetryingSession)
 
 
+@event.listens_for(RetryingSession, "before_flush")
+def _fill_transaction_currency(session, _flush_context, _instances):
+    """Give ORM-added transactions (db.add) the same currency rules as bulk inserts."""
+    pending = [obj for obj in session.new if isinstance(obj, Transaction) and not obj.currency]
+    if not pending:
+        return
+    from helpers import assign_transaction_currencies  # lazy: helpers imports models
+    with session.no_autoflush:
+        assign_transaction_currencies(session, pending)
+
+
 def get_db():
     db = SessionLocal()
     try:
@@ -328,6 +339,9 @@ class Transaction(Base):
     remedial_hours_change = Column(Float, default=0.0, server_default="0")
     debit            = Column(Money, default=0)
     credit           = Column(Money, default=0)
+    # ISO currency of debit/credit. Tuition (and scholarships derived from it) for
+    # non-Egyptian students is USD; everything else defaults to EGP.
+    currency         = Column(String(3), nullable=False, default="EGP", server_default="EGP")
     entry_date       = Column(Date, nullable=False)
     term             = Column(String, nullable=False)
     academic_year    = Column(Integer, nullable=False)
@@ -481,6 +495,8 @@ def run_migrations():
                     conn.execute(text("ALTER TABLE transactions ADD COLUMN pc_receipt_number VARCHAR NULL"))
                 if "remedial_hours_change" not in tx_cols:
                     conn.execute(text("ALTER TABLE transactions ADD COLUMN remedial_hours_change FLOAT DEFAULT 0"))
+                if "currency" not in tx_cols:
+                    conn.execute(text("ALTER TABLE transactions ADD COLUMN currency VARCHAR(3) NOT NULL DEFAULT 'EGP'"))
 
         if "tuition_price_policies" in table_names:
             pol_cols = [c["name"] for c in inspector.get_columns("tuition_price_policies")]

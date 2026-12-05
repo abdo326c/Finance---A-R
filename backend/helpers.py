@@ -21,6 +21,83 @@ TUITION_TX_TYPES = (
 )
 
 
+# Transaction types whose amounts are denominated in the student's TUITION currency
+# (USD for non-Egyptian students). Everything else (other fees, payments, general
+# adjustments) defaults to EGP unless the source states a currency explicitly.
+TUITION_CURRENCY_TX_TYPES = frozenset(TUITION_TX_TYPES) | {
+    "Discount",
+    "Bulk Scholarships",
+    "Scholarship",
+    "Scholarship Adjustment",
+}
+
+SUPPORTED_CURRENCIES = ("EGP", "USD")
+DEFAULT_CURRENCY = "EGP"
+
+
+def normalize_currency(raw, default: str | None = DEFAULT_CURRENCY) -> str | None:
+    """Return 'EGP'/'USD' for user input (case/whitespace/aliases tolerant).
+
+    Blank input returns `default`. Raises ValueError for any other currency.
+    """
+    val = str(raw if raw is not None else "").strip().upper()
+    if val in ("", "NAN", "NONE", "NULL"):
+        return default
+    aliases = {"LE": "EGP", "L.E": "EGP", "L.E.": "EGP", "EGY": "EGP", "جنيه": "EGP", "$": "USD", "US$": "USD", "DOLLAR": "USD"}
+    val = aliases.get(val, val)
+    if val not in SUPPORTED_CURRENCIES:
+        raise ValueError(f"Unsupported currency '{raw}'. Use EGP or USD.")
+    return val
+
+
+def tuition_currency_for_nationality(nationality) -> str:
+    return "EGP" if is_egyptian_nationality(nationality) else "USD"
+
+
+def get_tuition_currency_map(db, student_ids) -> dict[int, str]:
+    """{student_id: 'EGP'|'USD'} using local nationality first, then the Fawry directory
+    (same precedence as tuition rate resolution)."""
+    ids = sorted({int(s) for s in student_ids if s is not None})
+    if not ids:
+        return {}
+    local: dict[int, str | None] = {}
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        for sid, nat in db.query(Student.id, Student.nationality).filter(Student.id.in_(chunk)).all():
+            local[int(sid)] = nat
+    missing = [sid for sid in ids if not str(local.get(sid) or "").strip()]
+    fawry_nat: dict[int, str | None] = {}
+    if missing:
+        try:
+            import fawry_bridge
+            for sid, fs in fawry_bridge.get_students_by_ids(missing).items():
+                fawry_nat[int(sid)] = getattr(fs, "nationality", None)
+        except Exception:
+            fawry_nat = {}
+    return {
+        sid: tuition_currency_for_nationality(local.get(sid) or fawry_nat.get(sid))
+        for sid in ids
+    }
+
+
+def assign_transaction_currencies(db, tx_objs) -> None:
+    """Fill `currency` on transactions that don't set one explicitly.
+
+    Tuition, credit-hour adjustments and scholarship discounts follow the student's
+    tuition currency; every other type defaults to EGP.
+    """
+    pending = [tx for tx in tx_objs if not getattr(tx, "currency", None)]
+    if not pending:
+        return
+    tuition_ids = {tx.student_id for tx in pending if tx.transaction_type in TUITION_CURRENCY_TX_TYPES}
+    cur_map = get_tuition_currency_map(db, tuition_ids) if tuition_ids else {}
+    for tx in pending:
+        if tx.transaction_type in TUITION_CURRENCY_TX_TYPES:
+            tx.currency = cur_map.get(int(tx.student_id), DEFAULT_CURRENCY) if tx.student_id is not None else DEFAULT_CURRENCY
+        else:
+            tx.currency = DEFAULT_CURRENCY
+
+
 # ── Normalize percentage to 0–100 ─────────────
 def _pct(raw: float) -> float:
     """
@@ -877,10 +954,11 @@ def bulk_insert_transactions(db, tx_objs: list[Transaction], chunk_size: int = 5
     """
     Insert Transaction ORM instances using multi-row Core INSERT chunks.
     Keeps each statement safely under SQLite/libSQL's 999 bind-parameter limit
-    (50 rows * 16 columns = 800 parameters) while avoiding per-row network round-trips.
+    (50 rows * 17 columns = 850 parameters) while avoiding per-row network round-trips.
     """
     if not tx_objs:
         return
+    assign_transaction_currencies(db, tx_objs)
     rows = [
         {
             "reference_no": tx.reference_no,
@@ -896,6 +974,7 @@ def bulk_insert_transactions(db, tx_objs: list[Transaction], chunk_size: int = 5
             "remedial_hours_change": float(getattr(tx, "remedial_hours_change", 0.0) or 0.0),
             "debit": float(tx.debit or 0.0),
             "credit": float(tx.credit or 0.0),
+            "currency": tx.currency or DEFAULT_CURRENCY,
             "entry_date": tx.entry_date,
             "term": tx.term,
             "academic_year": tx.academic_year,
