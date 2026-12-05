@@ -1015,6 +1015,78 @@ class SecurityAndPerformanceTests(unittest.TestCase):
         self.assertEqual(pdf_res.status_code, 200)
         self.assertTrue(pdf_res.content.startswith(b"%PDF"))
 
+    def test_20_concurrent_writes_and_retry_resilience(self):
+        import concurrent.futures
+        import re
+        from types import SimpleNamespace
+        from security import with_db_write_retry
+
+        # 1. with_db_write_retry retries SQLITE_BUSY/locked errors and stops immediately on non-lock errors
+        calls = {"n": 0}
+
+        def _flaky_write():
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise RuntimeError("database is locked")
+            return "committed"
+
+        self.assertEqual(with_db_write_retry(_flaky_write, attempts=4, base_delay_s=0.01), "committed")
+        self.assertEqual(calls["n"], 3)
+
+        non_lock_calls = {"n": 0}
+
+        def _non_lock_fail():
+            non_lock_calls["n"] += 1
+            raise ValueError("bad input")
+
+        with self.assertRaises(ValueError):
+            with_db_write_retry(_non_lock_fail, attempts=4, base_delay_s=0.01)
+        self.assertEqual(non_lock_calls["n"], 1)
+
+        # 2. Five concurrent threads posting transactions simultaneously all succeed with unique ref numbers
+        acct_tok = self._login("accountant_tester@nu.edu.eg", "AcctPass123!").json()["access_token"]
+        acct_hdrs = {"Authorization": f"Bearer {acct_tok}"}
+
+        def _post_concurrent(idx: int):
+            return self.client.post(
+                "/api/operations/transaction",
+                headers=acct_hdrs,
+                json={
+                    "action_type": "Other Fees",
+                    "student_id": 2026902,
+                    "date": "2026-03-10",
+                    "term": "Spring",
+                    "year": 2026,
+                    "fee_amount": float(601 + idx),
+                    "description": f"Concurrent load fee #{idx}",
+                },
+            )
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+            responses = list(pool.map(_post_concurrent, range(5)))
+
+        refs = []
+        for r in responses:
+            self.assertEqual(r.status_code, 200, msg=r.content.decode("utf-8", errors="ignore"))
+            m = re.search(r"(FEE-\d+)", r.json()["message"])
+            self.assertIsNotNone(m)
+            refs.append(m.group(1))
+        self.assertEqual(len(set(refs)), 5)
+
+        with SessionLocal() as db:
+            db_count = (
+                db.query(Transaction)
+                .filter(Transaction.student_id == 2026902, Transaction.reference_no.in_(refs))
+                .count()
+            )
+            self.assertEqual(db_count, 5)
+
+        # 3. Verify global_exception_handler returns X-DB-Retryable: 1 on exhausted SQLITE_BUSY errors
+        fake_req = SimpleNamespace(method="POST", url=SimpleNamespace(path="/api/operations/transaction"))
+        resp_503 = asyncio.run(main.global_exception_handler(fake_req, RuntimeError("SQLITE_BUSY")))
+        self.assertEqual(resp_503.status_code, 503)
+        self.assertEqual(resp_503.headers.get("x-db-retryable"), "1")
+
 
 if __name__ == "__main__":
     unittest.main()

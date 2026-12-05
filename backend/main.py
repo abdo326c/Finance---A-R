@@ -65,7 +65,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-AR-Client"],
-    expose_headers=["Content-Disposition", "Retry-After"],
+    expose_headers=["Content-Disposition", "Retry-After", "X-DB-Retryable"],
 )
 
 
@@ -90,6 +90,7 @@ async def global_exception_handler(request: Request, exc: Exception):
     if is_write_retryable_db_error(exc):
         return JSONResponse(
             status_code=503,
+            headers={"X-DB-Retryable": "1", "Retry-After": "1"},
             content={"detail": "Database is temporarily busy. Please retry."},
         )
     if is_retryable_db_error(exc):

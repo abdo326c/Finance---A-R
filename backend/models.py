@@ -4,14 +4,19 @@
 # All DB indexes are declared here.
 # ─────────────────────────────────────────────
 import os
+import threading
 from sqlalchemy import (
     create_engine, Column, Integer, String, Float,
     ForeignKey, DateTime, Date, Boolean, LargeBinary, Index, text, event
 )
-from sqlalchemy.orm import declarative_base, sessionmaker
+from sqlalchemy.orm import declarative_base, sessionmaker, Session
 from sqlalchemy.pool import NullPool
 from sqlalchemy.sql import func
+from sqlalchemy.sql.dml import Delete, Insert, Update
+from sqlalchemy.sql.elements import TextClause
 from functools import lru_cache
+
+from security import with_db_write_retry
 
 def _resolve_db_config():
     turso_url = os.environ.get("TURSO_DATABASE_URL", "").strip()
@@ -48,7 +53,18 @@ def get_db_engine():
     if is_turso:
         try:
             connect_args = {"auth_token": turso_token} if turso_token else {}
-            return create_engine(db_url, connect_args=connect_args, poolclass=NullPool)
+            eng = create_engine(db_url, connect_args=connect_args, poolclass=NullPool)
+
+            @event.listens_for(eng, "connect")
+            def _set_turso_busy_timeout(dbapi_connection, connection_record):
+                try:
+                    cursor = dbapi_connection.cursor()
+                    cursor.execute("PRAGMA busy_timeout=15000")
+                    cursor.close()
+                except Exception:
+                    pass
+
+            return eng
         except Exception as exc:
             raise RuntimeError(
                 "Turso connection requires 'sqlalchemy-libsql' (and 'libsql-experimental'). "
@@ -75,9 +91,78 @@ def get_db_engine():
 
     return create_engine(db_url, pool_size=10, max_overflow=20, pool_pre_ping=True)
 
+_DB_WRITE_LOCK = threading.RLock()
+_WRITE_SQL_PREFIXES = (
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "REPLACE",
+    "ALTER",
+    "CREATE",
+    "DROP",
+    "BEGIN IMMEDIATE",
+)
+
+
+def _is_write_statement(statement) -> bool:
+    if isinstance(statement, (Insert, Update, Delete)):
+        return True
+    if isinstance(statement, TextClause):
+        upper = statement.text.lstrip().upper()
+        return any(upper.startswith(prefix) for prefix in _WRITE_SQL_PREFIXES)
+    return False
+
+
+class RetryingSession(Session):
+    """Session subclass that serializes in-process write transactions cleanly."""
+
+    def __init__(self, *args, **kwargs):
+        self._holds_write_lock = False
+        super().__init__(*args, **kwargs)
+
+    def _acquire_write_lock(self) -> None:
+        if not self._holds_write_lock:
+            _DB_WRITE_LOCK.acquire()
+            self._holds_write_lock = True
+
+    def _release_write_lock(self) -> None:
+        if self._holds_write_lock:
+            self._holds_write_lock = False
+            _DB_WRITE_LOCK.release()
+
+    def execute(self, statement, *args, **kwargs):
+        if _is_write_statement(statement):
+            self._acquire_write_lock()
+        return super().execute(statement, *args, **kwargs)
+
+    def flush(self, objects=None):
+        if self.new or self.dirty or self.deleted:
+            self._acquire_write_lock()
+        return super().flush(objects)
+
+    def commit(self):
+        self._acquire_write_lock()
+        try:
+            return super().commit()
+        finally:
+            self._release_write_lock()
+
+    def rollback(self):
+        try:
+            return super().rollback()
+        finally:
+            self._release_write_lock()
+
+    def close(self):
+        try:
+            return super().close()
+        finally:
+            self._release_write_lock()
+
+
 engine       = get_db_engine()
 Base         = declarative_base()
-SessionLocal = sessionmaker(bind=engine)
+SessionLocal = sessionmaker(bind=engine, class_=RetryingSession)
 
 
 def get_db():
@@ -384,10 +469,12 @@ def next_ref_sequence(db) -> int:
 def next_ref_block(db, count: int) -> int:
     if count <= 0:
         count = 1
-    res = db.execute(
-        text("UPDATE ref_counter SET seq = seq + :inc WHERE id = 1 RETURNING seq"),
-        {"inc": count},
-    ).fetchone()
+    res = with_db_write_retry(
+        lambda: db.execute(
+            text("UPDATE ref_counter SET seq = seq + :inc WHERE id = 1 RETURNING seq"),
+            {"inc": count},
+        ).fetchone()
+    )
     if res is not None:
         new_seq = int(res[0])
         return new_seq - count + 1
