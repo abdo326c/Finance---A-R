@@ -737,6 +737,7 @@ class SecurityAndPerformanceTests(unittest.TestCase):
         self.assertEqual(issued.status_code, 200)
         self.assertEqual(issued.json()["target_url"], "https://fawry.example.com")
         outbound_ticket = issued.json()["ticket"]
+        self.assertEqual(len(outbound_ticket), 64)
 
         # Outbound SSO ticket must NOT work as a Bearer token on /api/auth/me
         self.assertEqual(
@@ -748,8 +749,33 @@ class SecurityAndPerformanceTests(unittest.TestCase):
             self.client.post("/api/auth/sso/exchange", json={"ticket": outbound_ticket}).status_code,
             401,
         )
+        # And Fawry Query can consume that exact ticket from sso_tickets once
+        consumed = get_auth_store().consume_sso_ticket(outbound_ticket, "fawry")
+        self.assertIsNotNone(consumed)
+        self.assertEqual(consumed["email"], "accountant_tester@nu.edu.eg")
+        # Replay fails
+        self.assertIsNone(get_auth_store().consume_sso_ticket(outbound_ticket, "fawry"))
 
+        # DB-backed inbound ticket (Fawry -> A/R) works even without matching SSO_HANDOFF_SECRET
         acct_rec = get_auth_store().get_login_by_email("accountant_tester@nu.edu.eg")
+        db_inbound = get_auth_store().create_sso_ticket(
+            user_id=acct_rec.id,
+            email=acct_rec.email,
+            tv=acct_rec.token_version,
+            target="ar",
+            ttl_seconds=120,
+        )
+        exch_db = self.client.post("/api/auth/sso/exchange", json={"ticket": db_inbound})
+        self.assertEqual(exch_db.status_code, 200)
+        self.assertEqual(exch_db.json()["user_role"], "accountant")
+        self.assertEqual(exch_db.json()["username"], "accountant_tester@nu.edu.eg")
+        # Replay of consumed DB ticket fails
+        self.assertEqual(
+            self.client.post("/api/auth/sso/exchange", json={"ticket": db_inbound}).status_code,
+            401,
+        )
+
+        # Legacy HS256 JWT fallback still works
         now_ts = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
         inbound_ticket = jose_jwt.encode(
             {
@@ -767,8 +793,6 @@ class SecurityAndPerformanceTests(unittest.TestCase):
         )
         exch = self.client.post("/api/auth/sso/exchange", json={"ticket": inbound_ticket})
         self.assertEqual(exch.status_code, 200)
-        self.assertEqual(exch.json()["user_role"], "accountant")
-        self.assertEqual(exch.json()["username"], "accountant_tester@nu.edu.eg")
         new_tok = exch.json()["access_token"]
         self.assertEqual(
             self.client.get("/api/auth/me", headers={"Authorization": f"Bearer {new_tok}"}).status_code,

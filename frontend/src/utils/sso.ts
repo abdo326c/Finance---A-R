@@ -22,26 +22,35 @@ export function extractSsoTicketFromHash(): string | null {
   }
 }
 
+let _pendingExchange: Promise<boolean> | null = null;
+
 export async function exchangeIncomingSsoTicket(): Promise<boolean> {
+  if (_pendingExchange) return _pendingExchange;
   const ticket = extractSsoTicketFromHash();
   if (!ticket) return false;
 
-  try {
-    const res = await api.post<{
-      access_token: string;
-      user_role: string;
-      username: string;
-    }>('/api/auth/sso/exchange', { ticket });
-    if (res.data?.access_token) {
-      localStorage.setItem('token', res.data.access_token);
-      localStorage.setItem('user_role', normalizeRole(res.data.user_role));
-      localStorage.setItem('username', res.data.username);
-      return true;
+  _pendingExchange = (async () => {
+    try {
+      const res = await api.post<{
+        access_token: string;
+        user_role: string;
+        username: string;
+      }>('/api/auth/sso/exchange', { ticket });
+      if (res.data?.access_token) {
+        localStorage.setItem('token', res.data.access_token);
+        localStorage.setItem('user_role', normalizeRole(res.data.user_role));
+        localStorage.setItem('username', res.data.username);
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      _pendingExchange = null;
     }
-    return false;
-  } catch {
-    return false;
-  }
+  })();
+
+  return _pendingExchange;
 }
 
 export async function switchToFawryApp(studentId?: number | string): Promise<void> {
