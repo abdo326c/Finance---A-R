@@ -12,6 +12,7 @@ from helpers import (
     get_semester_rank,
     get_student_effective_rate,
     get_student_scholarships,
+    infer_student_level,
     tx_year_to_academic_year_label,
 )
 from api.auth import get_current_user, require_editor
@@ -86,13 +87,15 @@ def preview_student(
         })
 
     ay_label = tx_year_to_academic_year_label(term, year)
+    eff_level = infer_student_level(local_student.level if local_student else None, program=merged.get("program"))
     rate_target = local_student
-    if rate_target is None or not rate_target.college:
+    if rate_target is None or not rate_target.college or not getattr(rate_target, "level", None):
         from types import SimpleNamespace
         rate_target = SimpleNamespace(
             id=student_id,
             college=merged["college"],
-            level=local_student.level if local_student else None,
+            level=eff_level,
+            program=merged.get("program"),
             nationality=local_student.nationality if local_student else None,
             admit_year=merged.get("admit_year"),
             price_per_hr=merged["price_per_hr"],
@@ -114,7 +117,7 @@ def preview_student(
     return {
         "id": merged["id"],
         "name": merged["name"],
-        "level": local_student.level if local_student else None,
+        "level": eff_level,
         "college": merged["college"],
         "program": merged["program"],
         "price_per_hr": eff_rate or 0.0,
@@ -147,15 +150,21 @@ def process_transaction(
     if action in ("Invoice", "Credit Hours Adjustment"):
         rate_target = student
         eff_college = student.college
-        if not eff_college:
+        eff_program = student.program
+        eff_level = infer_student_level(student.level, program=eff_program)
+        if not eff_college or not eff_level:
             fs = fawry_bridge.get_student(req.student_id)
-            eff_college = fs.college if fs else None
-            if eff_college:
+            if fs:
+                eff_college = eff_college or fs.college
+                eff_program = eff_program or fs.program
+                eff_level = infer_student_level(student.level, program=eff_program)
+            if eff_college != student.college or eff_level != student.level or eff_program != student.program:
                 from types import SimpleNamespace
                 rate_target = SimpleNamespace(
                     id=req.student_id,
                     college=eff_college,
-                    level=student.level,
+                    level=eff_level,
+                    program=eff_program,
                     nationality=student.nationality,
                     admit_year=student.admit_year,
                     price_per_hr=student.price_per_hr,
@@ -167,7 +176,7 @@ def process_transaction(
                 status_code=400,
                 detail=(
                     f"No tuition price policy found for college '{eff_college}' "
-                    f"(level '{student.level or 'UNSET'}') in {ay_label}, and student has no fallback rate."
+                    f"(level '{eff_level or 'UNSET'}') in {ay_label}, and student has no fallback rate."
                 ),
             )
         rate = resolved_rate

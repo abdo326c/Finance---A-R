@@ -540,18 +540,22 @@ def merge_student_view(
     if hasattr(bd, "isoformat"):
         bd = bd.isoformat()
 
+    from helpers import infer_admit_year_from_student_id, infer_student_level
     local_admit = getattr(ls, "admit_year", None) if ls is not None else None
     if not local_admit or int(local_admit or 0) <= 0:
-        from helpers import infer_admit_year_from_student_id
         inferred_admit = infer_admit_year_from_student_id(sid)
     else:
         inferred_admit = int(local_admit)
 
+    eff_program = _pick(fs.program if fs else None, getattr(ls, "program", None) if ls else None)
+    eff_level = infer_student_level(getattr(ls, "level", None) if ls else None, program=eff_program)
+
     return {
         "id": sid,
         "name": _pick(fs.full_name if fs else None, getattr(ls, "name", None) if ls else None) or f"Student {sid}",
+        "level": eff_level,
         "college": _pick(fs.college if fs else None, getattr(ls, "college", None) if ls else None),
-        "program": _pick(fs.program if fs else None, getattr(ls, "program", None) if ls else None),
+        "program": eff_program,
         "email": _pick(fs.email if fs else None, getattr(ls, "email", None) if ls else None),
         "mobile": _pick(fs.mobile if fs else None, getattr(ls, "mobile", None) if ls else None),
         "national_id": _pick(fs.national_id if fs else None, getattr(ls, "national_id", None) if ls else None),
@@ -575,7 +579,7 @@ def merge_student_view(
 
 def ensure_ar_student_stub(db: Session, student_id: int, default_price: float = 0.0):
     """Return local Finance A/R Student row, auto-creating a billing-only stub if student exists in Fawry."""
-    from helpers import infer_admit_year_from_student_id
+    from helpers import infer_admit_year_from_student_id, infer_student_level
     from models import Student
 
     sid = int(student_id)
@@ -590,7 +594,8 @@ def ensure_ar_student_stub(db: Session, student_id: int, default_price: float = 
     if fs is None:
         return None
 
-    stub = Student(id=sid, price_per_hr=default_price, admit_year=inferred_admit)
+    inferred_lvl = infer_student_level(None, program=fs.program)
+    stub = Student(id=sid, level=inferred_lvl, price_per_hr=default_price, admit_year=inferred_admit)
     db.add(stub)
     db.flush()
     return stub

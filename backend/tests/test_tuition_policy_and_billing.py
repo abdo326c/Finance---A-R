@@ -46,6 +46,7 @@ from helpers import (  # noqa: E402
     TUITION_TX_TYPES,
     academic_year_label_to_tx_year,
     infer_admit_year_from_student_id,
+    infer_student_level,
     is_other_fees_mapping,
     load_policy_map_for_year,
     map_college_code,
@@ -1219,3 +1220,124 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
             res_alias = resolve_student_tuition_rates(dummy_alias, "2026/2027", pmap)
             self.assertEqual(res_raw["regular_rate"], 4100.0)
             self.assertEqual(res_alias["regular_rate"], 4100.0)
+
+    def test_10_infer_pg_ug_level_from_fawry_program(self):
+        self.assertEqual(
+            infer_student_level(None, "(PG) Graduate / Master / Exec Master of Business Administration"),
+            "PG",
+        )
+        self.assertEqual(
+            infer_student_level(None, "(UG) Undergraduate / Business Administration"),
+            "UG",
+        )
+        self.assertEqual(infer_student_level(None, "Exec Master of Business Administration"), "PG")
+        self.assertEqual(infer_student_level(None, "Ph.D:Software Engineering"), "PG")
+        self.assertEqual(infer_student_level(None, "Bachelor of Science in Computer Science"), "UG")
+        self.assertEqual(
+            infer_student_level("UG", "(PG) Graduate / Master / Exec Master of Business Administration"),
+            "UG",
+        )
+
+        admin_hdr = self._auth_header("policy_admin@nu.edu.eg", "AdminPass123!")
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+
+        r_act = self.client.put(
+            "/api/lookups/active-period",
+            headers=admin_hdr,
+            json={"academic_year": "2026/2027", "term": "Fall"},
+        )
+        self.assertEqual(r_act.status_code, 200, r_act.content)
+
+        # Configure ONLY a PG policy for BBA (no UG policy for BBA in this test check)
+        # First clear any BBA policies for 2026/2027 in DB so we prove it truly resolves PG and NOT UG
+        from models import TuitionPricePolicy
+        with SessionLocal() as db:
+            db.query(TuitionPricePolicy).filter_by(academic_year="2026/2027", college="BBA").delete()
+            db.commit()
+
+        r_pol = self.client.put(
+            "/api/policies/pricing",
+            headers=admin_hdr,
+            json={
+                "academic_year": "2026/2027",
+                "items": [
+                    {
+                        "college": "BBA",
+                        "level": "PG",
+                        "cohort": "ALL",
+                        "price_per_hr": 3500.0,
+                        "price_per_hr_usd": 250.0,
+                    }
+                ],
+            },
+        )
+        self.assertEqual(r_pol.status_code, 200, r_pol.content)
+
+        # Seed Fawry Master student with NO local Student row and a PG program string
+        fawry_backend = get_auth_store()._backend
+        fawry_backend.execute_write(
+            """
+            INSERT OR REPLACE INTO student_master (student_id, full_name, college, program)
+            VALUES (?, ?, ?, ?)
+            """,
+            [
+                "232000016",
+                "Yomna Ragab Abdo Ahmad",
+                "BBA",
+                "(PG) Graduate / Master / Exec Master of Business Administration",
+            ],
+        )
+        fawry_bridge.invalidate_student_cache()
+
+        # 1) Explorer profile shows inferred level PG and effective PG rate 3500
+        r_prof = self.client.get("/api/explorer/profile/232000016", headers=editor_hdr)
+        self.assertEqual(r_prof.status_code, 200, r_prof.content)
+        prof = r_prof.json()
+        self.assertEqual(prof["student"]["level"], "PG")
+        self.assertEqual(prof["student"]["effective_rate"], 3500.0)
+
+        # 2) Operations preview shows inferred level PG and PG rate 3500
+        r_prev = self.client.get("/api/operations/preview/232000016?term=Fall&year=2026", headers=editor_hdr)
+        self.assertEqual(r_prev.status_code, 200, r_prev.content)
+        prev = r_prev.json()
+        self.assertEqual(prev["level"], "PG")
+        self.assertEqual(prev["price_per_hr"], 3500.0)
+
+        # 3) Bulk Invoices (Tuition) upload bills 6 CH * 3500 = 21000 with 0 failed rows
+        df = pd.DataFrame([
+            {
+                "ID": 232000016,
+                "Hours": 6,
+                "Remedial_Hours": 0,
+                "Date": "2026-12-05",
+                "Term": "Fall",
+                "Year": 2026,
+            }
+        ])
+        buf = io.BytesIO()
+        df.to_excel(buf, index=False)
+        buf.seek(0)
+        r_up = self.client.post(
+            "/api/bulk/upload",
+            headers=editor_hdr,
+            data={"b_type": "Bulk Invoices (Tuition)", "use_active_period": "false"},
+            files={
+                "file": (
+                    "pg_tuition.xlsx",
+                    buf.getvalue(),
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            },
+        )
+        self.assertEqual(r_up.status_code, 200, r_up.content)
+        res = r_up.json()
+        self.assertEqual(res["failed_count"], 0, res.get("failed_rows"))
+        self.assertEqual(res["success_count"], 1)
+
+        with SessionLocal() as db:
+            st = db.get(Student, 232000016)
+            self.assertIsNotNone(st)
+            self.assertEqual(st.level, "PG")
+            tx = db.query(Transaction).filter_by(student_id=232000016, transaction_type="Bulk Invoices (Tuition)").first()
+            self.assertIsNotNone(tx)
+            self.assertAlmostEqual(tx.debit, 21000.0)

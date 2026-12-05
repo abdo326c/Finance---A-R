@@ -371,6 +371,55 @@ def normalize_student_level(raw) -> str | None:
     return None
 
 
+_PG_TAG_RE = re.compile(r"(?:^|[\s(\[/\-])pg(?:[\s)\]/\-]|$)")
+_UG_TAG_RE = re.compile(r"(?:^|[\s(\[/\-])ug(?:[\s)\]/\-]|$)")
+
+
+def infer_student_level(raw_level=None, program=None) -> str | None:
+    """
+    Resolve a student's academic level ('PG' or 'UG'):
+      1) Explicit stored/provided `raw_level` if valid
+      2) Program string from Fawry master or local record (e.g. '(PG) Graduate / Master / ...',
+         '(UG) Undergraduate / ...', 'Exec Master of Business Administration', 'Ph.D:...', etc.)
+    """
+    explicit = normalize_student_level(raw_level)
+    if explicit:
+        return explicit
+
+    cleaned = clean_excel_str(program)
+    if not cleaned:
+        return None
+
+    prog = " ".join(cleaned.lower().split())
+    if _PG_TAG_RE.search(prog):
+        return "PG"
+    if _UG_TAG_RE.search(prog):
+        return "UG"
+    # Check undergraduate terms BEFORE 'graduate' because 'undergraduate' contains 'graduate'
+    if any(k in prog for k in ("undergraduate", "bachelor", "b.sc", "b.eng", "b.a.")):
+        return "UG"
+    if any(
+        k in prog
+        for k in (
+            "postgraduate",
+            "graduate",
+            "master",
+            "m.sc",
+            "msc",
+            "m.eng",
+            "meng",
+            "mba",
+            "emba",
+            "ph.d",
+            "phd",
+            "doctorate",
+            "diploma",
+        )
+    ):
+        return "PG"
+    return None
+
+
 def map_college_code(raw_college, valid_colleges=None) -> str:
     """Map raw college/major/department names to standardized NU school codes."""
     cleaned = clean_excel_str(raw_college)
@@ -665,7 +714,7 @@ def resolve_student_tuition_rates(
     raw_college = getattr(student, "college", None)
     college_key = map_college_code(raw_college, STANDARD_COLLEGE_CODES).strip().upper() if raw_college else ""
     raw_lvl = getattr(student, "level", None)
-    lvl = normalize_student_level(raw_lvl) if raw_lvl else None
+    lvl = infer_student_level(raw_lvl, program=getattr(student, "program", None))
     lookup_lvl = lvl or "UG"
 
     raw_admit = getattr(student, "admit_year", None)
@@ -691,6 +740,7 @@ def resolve_student_tuition_rates(
             "currency": currency,
             "source": "student_override",
             "matched_cohort": matched_cohort,
+            "resolved_level": lookup_lvl,
         }
 
     if policy_regular is not None:
@@ -700,6 +750,7 @@ def resolve_student_tuition_rates(
             "currency": currency,
             "source": "policy" if lvl else "policy_default_ug",
             "matched_cohort": matched_cohort,
+            "resolved_level": lookup_lvl,
         }
 
     if egyptian and stored_rate > 0:
@@ -709,6 +760,7 @@ def resolve_student_tuition_rates(
             "currency": currency,
             "source": "student_fallback",
             "matched_cohort": matched_cohort,
+            "resolved_level": lookup_lvl,
         }
 
     return {
@@ -717,6 +769,7 @@ def resolve_student_tuition_rates(
         "currency": currency,
         "source": "missing" if egyptian else "missing_usd",
         "matched_cohort": matched_cohort,
+        "resolved_level": lookup_lvl,
     }
 
 
@@ -862,6 +915,7 @@ def bulk_insert_student_stubs(db, stub_rows: list[dict], chunk_size: int = 100) 
     payload = [
         {
             "id": int(r["id"]),
+            "level": r.get("level"),
             "price_per_hr": float(r.get("price_per_hr") or 0.0),
             "admit_year": r.get("admit_year"),
             "is_sponsored": bool(r.get("is_sponsored", False)),
