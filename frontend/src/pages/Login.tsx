@@ -389,14 +389,18 @@ export default function Login() {
         </div>
 
         <div className="auth-right-showcase" aria-hidden="true">
-          <div>
-            <span className="showcase-org-tag">Nile University · Accounts Receivable</span>
-          </div>
-
           <div className="showcase-center">
-            <h2 className="showcase-title">
-              Student Accounts Receivable &amp; Tuition Database
-            </h2>
+            <div className="showcase-brand-lockup">
+              <img
+                src="/brand-emblem.png"
+                alt="Student Accounts & Tuition Database"
+                className="showcase-brand-emblem"
+              />
+              <div className="showcase-brand-text">
+                <span className="showcase-brand-primary">STUDENT ACCOUNTS</span>
+                <span className="showcase-brand-secondary">&amp; TUITION DATABASE</span>
+              </div>
+            </div>
             <div className="showcase-accent-rule" />
             <div className="showcase-dedication">
               <span className="dedication-kicker">Made for</span>
