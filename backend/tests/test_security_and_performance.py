@@ -1477,6 +1477,104 @@ class SecurityAndPerformanceTests(unittest.TestCase):
         )
         self.assertEqual(both_none.status_code, 400)
 
+    def test_25_email_password_reset_flow(self):
+        from unittest.mock import patch
+
+        prev_env = {k: os.environ.get(k) for k in ("RESEND_API_KEY", "SMTP_HOST", "RESET_EMAIL_FROM", "AR_APP_URL")}
+        try:
+            for k in prev_env:
+                os.environ.pop(k, None)
+
+            admin_tok = self._login("admin_tester@nu.edu.eg", "AdminPass123!").json()["access_token"]
+            admin_hdrs = {"Authorization": f"Bearer {admin_tok}"}
+            create_res = self.client.post(
+                "/api/admin/users",
+                headers=admin_hdrs,
+                json={
+                    "username": "reset_tester@nu.edu.eg",
+                    "password": "ResetTestPass123!",
+                    "ar_role": "operator",
+                    "payments_role": "viewer",
+                },
+            )
+            self.assertEqual(create_res.status_code, 200, create_res.content)
+
+            # 1. Returns 503 when no email provider is configured
+            unconf = self.client.post("/api/auth/forgot-password", json={"email": "reset_tester@nu.edu.eg"})
+            self.assertEqual(unconf.status_code, 503, unconf.content)
+
+            # Sign in first so we can verify active JWT gets revoked after password reset
+            old_tok = self._login("reset_tester@nu.edu.eg", "ResetTestPass123!").json()["access_token"]
+            old_hdrs = {"Authorization": f"Bearer {old_tok}"}
+            self.assertEqual(self.client.get("/api/auth/me", headers=old_hdrs).status_code, 200)
+
+            os.environ["RESEND_API_KEY"] = "re_test_key_123"
+            os.environ["AR_APP_URL"] = "https://finance-a-r.vercel.app"
+
+            sent_calls = []
+
+            class _FakeResp:
+                def raise_for_status(self):
+                    return None
+
+            def _fake_post(url, headers=None, json=None, timeout=None):
+                sent_calls.append({"url": url, "headers": headers, "json": json})
+                return _FakeResp()
+
+            with patch("api.auth.requests.post", side_effect=_fake_post):
+                # 2. Unknown and deactivated emails return 200 without sending any email
+                unk = self.client.post("/api/auth/forgot-password", json={"email": "does_not_exist@nu.edu.eg"})
+                self.assertEqual(unk.status_code, 200)
+                self.assertEqual(len(sent_calls), 0)
+
+                deact_rec = get_auth_store().get_login_by_email("viewer_tester@nu.edu.eg")
+                self.client.put(
+                    f"/api/admin/users/{deact_rec.id}",
+                    headers=admin_hdrs,
+                    json={"ar_role": "viewer", "payments_role": "viewer", "is_active": False},
+                )
+                deact_req = self.client.post("/api/auth/forgot-password", json={"email": "viewer_tester@nu.edu.eg"})
+                self.assertEqual(deact_req.status_code, 200)
+                self.assertEqual(len(sent_calls), 0)
+
+                # 3. Active user receives email with #reset=<64hex> URL
+                ok_req = self.client.post("/api/auth/forgot-password", json={"email": "reset_tester@nu.edu.eg"})
+                self.assertEqual(ok_req.status_code, 200, ok_req.content)
+                self.assertEqual(len(sent_calls), 1)
+                self.assertEqual(sent_calls[0]["json"]["to"], ["reset_tester@nu.edu.eg"])
+                text_body = sent_calls[0]["json"]["text"]
+                self.assertIn("https://finance-a-r.vercel.app/login#reset=", text_body)
+                raw_token = text_body.split("#reset=")[1].splitlines()[0].strip()
+                self.assertEqual(len(raw_token), 64)
+
+            # 4. Short password rejected; valid token resets password, revokes old JWT, and allows login
+            short_pw = self.client.post("/api/auth/reset-password", json={"token": raw_token, "new_password": "short"})
+            self.assertEqual(short_pw.status_code, 400)
+
+            reset_ok = self.client.post(
+                "/api/auth/reset-password",
+                json={"token": raw_token, "new_password": "NewResetPass123!"},
+            )
+            self.assertEqual(reset_ok.status_code, 200, reset_ok.content)
+
+            # Old token revoked; old password rejected; new password accepted; replay rejected
+            self.assertEqual(self.client.get("/api/auth/me", headers=old_hdrs).status_code, 401)
+            self.assertEqual(self._login("reset_tester@nu.edu.eg", "ResetTestPass123!").status_code, 401)
+            new_login = self._login("reset_tester@nu.edu.eg", "NewResetPass123!")
+            self.assertEqual(new_login.status_code, 200)
+
+            replay = self.client.post(
+                "/api/auth/reset-password",
+                json={"token": raw_token, "new_password": "AnotherPass123!"},
+            )
+            self.assertEqual(replay.status_code, 400)
+        finally:
+            for k, val in prev_env.items():
+                if val is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = val
+
 
 if __name__ == "__main__":
     unittest.main()

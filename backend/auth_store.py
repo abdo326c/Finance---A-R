@@ -280,6 +280,15 @@ class _SqlAlchemyAuthStore:
               expires_at TEXT NOT NULL
             )
             """,
+            """
+            CREATE TABLE IF NOT EXISTS password_reset_tokens (
+              token_hash TEXT PRIMARY KEY,
+              user_id    TEXT NOT NULL,
+              email      TEXT NOT NULL,
+              expires_at TEXT NOT NULL,
+              created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """,
         ]
         with self._engine.begin() as conn:
             for ddl in ddl_stmts:
@@ -344,6 +353,7 @@ class AuthStore:
     def __init__(self, backend: _TursoHttpAuthStore | _SqlAlchemyAuthStore):
         self._backend = backend
         self._sso_table_ensured = False
+        self._reset_table_ensured = False
         self._app_roles_ensured = False
 
     @property
@@ -930,6 +940,70 @@ class AuthStore:
             "email": str(row["email"]).strip().lower(),
             "tv": int(row.get("tv") or 0),
             "target": str(row["target"]),
+        }
+
+    def _ensure_password_reset_table(self) -> None:
+        if self._reset_table_ensured:
+            return
+        self._backend.execute_write(
+            """
+            CREATE TABLE IF NOT EXISTS password_reset_tokens (
+              token_hash TEXT PRIMARY KEY,
+              user_id    TEXT NOT NULL,
+              email      TEXT NOT NULL,
+              expires_at TEXT NOT NULL,
+              created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """
+        )
+        self._reset_table_ensured = True
+
+    def create_password_reset_token(self, user_id: str, email: str, ttl_minutes: int = 15) -> str:
+        self._ensure_password_reset_table()
+        raw_token = secrets.token_hex(32)
+        token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+        norm_email = str(email or "").strip().lower()
+        ttl_mod = f"+{max(1, int(ttl_minutes))} minutes"
+        self._backend.execute_batch_tx([
+            ("DELETE FROM password_reset_tokens WHERE expires_at < datetime('now')", []),
+            ("DELETE FROM password_reset_tokens WHERE LOWER(TRIM(email)) = ?", [norm_email]),
+            (
+                """
+                INSERT INTO password_reset_tokens (token_hash, user_id, email, expires_at)
+                VALUES (?, ?, ?, datetime('now', ?))
+                """,
+                [token_hash, str(user_id), norm_email, ttl_mod],
+            ),
+        ])
+        return raw_token
+
+    def consume_password_reset_token(self, raw_token: str) -> Optional[dict[str, Any]]:
+        clean = str(raw_token or "").strip()
+        if not clean:
+            return None
+        self._ensure_password_reset_table()
+        token_hash = hashlib.sha256(clean.encode("utf-8")).hexdigest()
+        rows = self._backend.query(
+            """
+            SELECT user_id, email
+            FROM password_reset_tokens
+            WHERE token_hash = ? AND expires_at >= datetime('now')
+            LIMIT 1
+            """,
+            [token_hash],
+        )
+        if not rows:
+            return None
+        _, deleted = self._backend.execute_write(
+            "DELETE FROM password_reset_tokens WHERE token_hash = ?",
+            [token_hash],
+        )
+        if deleted == 0:
+            return None
+        row = rows[0]
+        return {
+            "user_id": str(row["user_id"]),
+            "email": str(row["email"]).strip().lower(),
         }
 
 
