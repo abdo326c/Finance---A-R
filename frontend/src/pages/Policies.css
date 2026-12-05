@@ -149,3 +149,28 @@
   color: var(--primary);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
 }
+
+.pol-cohort-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pol-cohort-label {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.pol-cohort-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 6px;
+  border-radius: 999px;
+  background: var(--primary);
+  vertical-align: middle;
+}

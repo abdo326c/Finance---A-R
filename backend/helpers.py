@@ -488,35 +488,120 @@ def _pos_float_or_none(val) -> float | None:
     return f if f > 0 else None
 
 
-def load_policy_map_for_year(db, ay_label: str) -> dict[tuple[str, str], dict[str, float | None]]:
-    """Load {(COLLEGE, LEVEL): {egp, usd, remedial_egp, remedial_usd}} for an academic year label."""
+def normalize_cohort_key(raw: str | None) -> str:
+    """
+    Normalize a tuition policy cohort specifier:
+      - None / empty / 'all' / 'default' -> 'ALL'
+      - '2026' -> '2026'
+      - '<2023' / 'before 2023' / 'pre-2023' -> '<2023'
+    """
+    cleaned = str(raw or "").strip()
+    low = cleaned.lower()
+    if not low or low in ("all", "default", "*"):
+        return "ALL"
+    if re.fullmatch(r"\d{4}", cleaned):
+        return cleaned
+    m = re.fullmatch(r"(?:<|before\s+|pre[-\s]*)(\d{4})", low)
+    if m:
+        return f"<{m.group(1)}"
+    raise ValueError(f"Invalid cohort '{raw}'. Use YYYY (e.g. 2026), <YYYY (e.g. <2023), or ALL.")
+
+
+def default_cohorts_for_academic_year(ay_label: str) -> list[str]:
+    """Return ordered default UG cohorts for an academic year (e.g. 2026/2027 -> 2026..2023, <2023, ALL)."""
+    norm = normalize_academic_year_label(ay_label)
+    start_yr = int(norm.split("/")[0])
+    cutoff_yr = start_yr - 3
+    return [
+        str(start_yr),
+        str(start_yr - 1),
+        str(start_yr - 2),
+        str(cutoff_yr),
+        f"<{cutoff_yr}",
+        "ALL",
+    ]
+
+
+def load_policy_map_for_year(db, ay_label: str) -> dict[tuple[str, str, str], dict[str, float | None]]:
+    """Load {(COLLEGE, LEVEL, COHORT): {egp, usd, remedial_egp, remedial_usd}} for an academic year label."""
     norm_ay = normalize_academic_year_label(ay_label)
     rows = (
         db.query(TuitionPricePolicy)
         .filter(TuitionPricePolicy.academic_year == norm_ay)
         .all()
     )
-    return {
-        ((p.college or "").strip().upper(), (p.level or "").strip().upper()): {
+    out: dict[tuple[str, str, str], dict[str, float | None]] = {}
+    for p in rows:
+        try:
+            coh = normalize_cohort_key(getattr(p, "cohort", "ALL"))
+        except ValueError:
+            coh = "ALL"
+        out[((p.college or "").strip().upper(), (p.level or "").strip().upper(), coh)] = {
             "egp": _pos_float_or_none(p.price_per_hr),
             "usd": _pos_float_or_none(getattr(p, "price_per_hr_usd", None)),
             "remedial_egp": _pos_float_or_none(getattr(p, "remedial_price_per_hr", None)),
             "remedial_usd": _pos_float_or_none(getattr(p, "remedial_price_per_hr_usd", None)),
         }
-        for p in rows
-    }
+    return out
+
+
+def _lookup_policy_entry(
+    policy_map: dict,
+    college_key: str,
+    lookup_lvl: str,
+    admit_year: int | None,
+) -> tuple[dict[str, float | None], str | None]:
+    # 1. Exact cohort match by admit_year
+    if admit_year is not None:
+        exact_key = (college_key, lookup_lvl, str(admit_year))
+        if exact_key in policy_map and isinstance(policy_map[exact_key], dict):
+            return policy_map[exact_key], str(admit_year)
+
+        # 2. Tightest upper-bound '<YYYY' match (e.g. admit_year=2021 matches '<2023')
+        before_matches: list[tuple[int, str, dict[str, float | None]]] = []
+        for k, val in policy_map.items():
+            if len(k) == 3 and k[0] == college_key and k[1] == lookup_lvl and str(k[2]).startswith("<"):
+                try:
+                    cutoff = int(str(k[2])[1:])
+                except ValueError:
+                    continue
+                if admit_year < cutoff and isinstance(val, dict):
+                    before_matches.append((cutoff, str(k[2]), val))
+        if before_matches:
+            before_matches.sort(key=lambda item: item[0])
+            return before_matches[0][2], before_matches[0][1]
+
+    # 3. Default cohort ('ALL') fallback
+    all_key = (college_key, lookup_lvl, "ALL")
+    if all_key in policy_map and isinstance(policy_map[all_key], dict):
+        return policy_map[all_key], "ALL"
+
+    # 4. Legacy 2-tuple caller compatibility
+    legacy_key = (college_key, lookup_lvl)
+    if legacy_key in policy_map:
+        raw_entry = policy_map[legacy_key]
+        if isinstance(raw_entry, dict):
+            return raw_entry, "ALL"
+        return {
+            "egp": float(raw_entry) if raw_entry is not None else None,
+            "usd": None,
+            "remedial_egp": None,
+            "remedial_usd": None,
+        }, "ALL"
+
+    return {"egp": None, "usd": None, "remedial_egp": None, "remedial_usd": None}, None
 
 
 def resolve_student_tuition_rates(
     student: Student,
     ay_label: str,
-    policy_map: dict[tuple[str, str], dict[str, float | None]],
+    policy_map: dict,
 ) -> dict:
     """
     Resolve effective regular and remedial hourly tuition rates + currency (EGP or USD):
       - Egyptian students use EGP rates; non-Egyptian students use USD rates.
       - Explicit custom override on student (`use_custom_rate=True` and `price_per_hr > 0`) overrides regular rate.
-      - Otherwise College + Level (defaulting unset level to UG) policy applies.
+      - Otherwise College + Level + Cohort (exact admit_year -> tightest <YYYY -> ALL) policy applies.
       - Legacy fallback to `student.price_per_hr > 0` applies for Egyptian students when policy is unset.
     """
     egyptian = is_egyptian_nationality(getattr(student, "nationality", None))
@@ -528,12 +613,17 @@ def resolve_student_tuition_rates(
     lvl = normalize_student_level(raw_lvl) if raw_lvl else None
     lookup_lvl = lvl or "UG"
 
-    entry = policy_map.get((college_key, lookup_lvl))
-    if not isinstance(entry, dict):
-        # Backwards compatibility if a caller passes a legacy float map
-        legacy_val = float(entry) if entry is not None else None
-        entry = {"egp": legacy_val, "usd": None, "remedial_egp": None, "remedial_usd": None}
+    raw_admit = getattr(student, "admit_year", None)
+    admit_year: int | None = None
+    if raw_admit is not None and str(raw_admit).strip():
+        try:
+            ay_int = int(float(str(raw_admit).strip()))
+            if ay_int > 1900:
+                admit_year = ay_int
+        except (ValueError, TypeError):
+            admit_year = None
 
+    entry, matched_cohort = _lookup_policy_entry(policy_map, college_key, lookup_lvl, admit_year)
     policy_regular = entry["egp"] if egyptian else entry["usd"]
     policy_remedial = entry["remedial_egp"] if egyptian else entry["remedial_usd"]
 
@@ -543,6 +633,7 @@ def resolve_student_tuition_rates(
             "remedial_rate": policy_remedial,
             "currency": currency,
             "source": "student_override",
+            "matched_cohort": matched_cohort,
         }
 
     if policy_regular is not None:
@@ -551,6 +642,7 @@ def resolve_student_tuition_rates(
             "remedial_rate": policy_remedial,
             "currency": currency,
             "source": "policy" if lvl else "policy_default_ug",
+            "matched_cohort": matched_cohort,
         }
 
     if egyptian and stored_rate > 0:
@@ -559,6 +651,7 @@ def resolve_student_tuition_rates(
             "remedial_rate": policy_remedial,
             "currency": currency,
             "source": "student_fallback",
+            "matched_cohort": matched_cohort,
         }
 
     return {
@@ -566,6 +659,7 @@ def resolve_student_tuition_rates(
         "remedial_rate": policy_remedial,
         "currency": currency,
         "source": "missing" if egyptian else "missing_usd",
+        "matched_cohort": matched_cohort,
     }
 
 
