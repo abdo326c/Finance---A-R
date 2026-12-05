@@ -15,7 +15,6 @@ from helpers import (
 from api.auth import get_current_user, require_editor
 from auth_store import is_admin_role
 import fawry_bridge
-from config import VALID_TERMS, DEFAULT_YEAR
 
 router = APIRouter()
 
