@@ -24,6 +24,7 @@ from helpers import (
     infer_student_level,
     is_other_fees_mapping,
     load_policy_map_for_year,
+    normalize_student_level,
     resolve_student_tuition_rate,
     resolve_student_tuition_rates,
     tx_year_to_academic_year_label,
@@ -41,6 +42,7 @@ BULK_TYPES = [
     "Bulk Other Fees",
     "Credit Hours Adjustments",
     "Update Student Rates",
+    "Update Student Level",
     "General Adjustments",
     "Bulk Scholarships",
     "Bulk Academic Status",
@@ -55,6 +57,7 @@ TEMPLATES = {
     "Bulk Other Fees":          {"ID":0,"Fee Amount":1500.0,"Description":"Bus","Date":"2026-04-17","Term":"Spring","Year":DEFAULT_YEAR},
     "Credit Hours Adjustments": {"ID":0,"Hours_Delta":3.0,"Date":"2026-04-17","Term":"Spring","Year":DEFAULT_YEAR},
     "Update Student Rates":     {"ID":0,"New_Price_Per_Hr":5500.0},
+    "Update Student Level":     {"ID":0,"Level":"PG"},
     "General Adjustments":      {"ID":0,"Debit":0.0,"Credit":0.0,"Date":"2026-04-17","Term":"Spring","Year":DEFAULT_YEAR,"Description":"note"},
     "Bulk Scholarships":        {"ID":0,"Scholarship Name":"Merit High School","Percentage":10.0,"Date":"2026-04-17","Term":"Spring","Year":DEFAULT_YEAR},
     "Bulk Academic Status":     {"ID":0,"Academic_Status":"Active","Term":"Spring","Year":DEFAULT_YEAR},
@@ -198,6 +201,53 @@ def process_bulk_upload(
         if success > 0:
             write_audit(db, current_user.username, "BULK_RATE_UPDATE", "batch", f"{success} students updated")
             db.commit()
+
+    elif b_type == "Update Student Level":
+        id_col = next((c for c in ["ID", "id", "Student ID", "student id"] if c in df_raw.columns), "ID")
+        lvl_col = next((c for c in ["Level", "level", "Academic Level", "Academic_Level"] if c in df_raw.columns), "Level")
+        level_by_id: dict[int, str] = {}
+        for _, row in df_raw.iterrows():
+            raw_id = row.get(id_col, 0)
+            try:
+                rid = int(float(str(raw_id).strip())) if pd.notnull(raw_id) and str(raw_id).strip() != "" else 0
+            except (ValueError, TypeError):
+                rid = 0
+            orig = row.to_dict()
+            if rid <= 0 or rid not in all_students:
+                orig["Error Reason"] = "Invalid or unregistered ID"
+                failed.append(orig)
+                continue
+
+            raw_lvl = row.get(lvl_col)
+            norm_lvl = normalize_student_level(raw_lvl if pd.notnull(raw_lvl) else None)
+            if not norm_lvl:
+                orig["Error Reason"] = f"Invalid level '{raw_lvl}' (expected PG or UG)"
+                failed.append(orig)
+                continue
+
+            level_by_id[rid] = norm_lvl
+            success += 1
+
+        if level_by_id:
+            ids_by_level: dict[str, list[int]] = {}
+            for sid_k, lvl_v in level_by_id.items():
+                ids_by_level.setdefault(lvl_v, []).append(sid_k)
+            for lvl_v, sid_list in ids_by_level.items():
+                for i in range(0, len(sid_list), 500):
+                    chunk = sid_list[i:i + 500]
+                    db.query(Student).filter(Student.id.in_(chunk)).update(
+                        {Student.level: lvl_v},
+                        synchronize_session=False,
+                    )
+            write_audit(
+                db,
+                current_user.username,
+                "BULK_LEVEL_UPDATE",
+                batch_id,
+                f"{len(level_by_id)} students updated ({', '.join(f'{k}={len(v)}' for k, v in ids_by_level.items())})",
+            )
+            db.commit()
+            get_static_lookups.cache_clear()
 
     elif b_type == "Bulk Academic Status":
         histories = []

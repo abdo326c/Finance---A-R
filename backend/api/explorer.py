@@ -41,6 +41,8 @@ class MasterDataUpdate(BaseModel):
     mobile: Optional[str] = None
     guardian_name: Optional[str] = None
     guardian_mobile: Optional[str] = None
+    nationality: Optional[str] = None
+    admit_year: Optional[Union[int, str]] = None
     price_per_hr: Optional[float] = 0.0
     use_custom_rate: Optional[bool] = False
     is_sponsored: Optional[bool] = False
@@ -136,6 +138,15 @@ def update_student_profile(student_id: int, data: MasterDataUpdate, current_user
         student.guardian_name = clean_excel_str(data.guardian_name)
     if data.guardian_mobile is not None:
         student.guardian_mobile = clean_excel_str(data.guardian_mobile)
+    if data.nationality is not None:
+        student.nationality = clean_excel_str(data.nationality)
+    if data.admit_year is not None and str(data.admit_year).strip() != "":
+        try:
+            ay_val = int(float(str(data.admit_year).strip()))
+            if ay_val > 1900:
+                student.admit_year = ay_val
+        except (ValueError, TypeError):
+            pass
 
     valid_colleges = get_db_config_list(db, "VALID_COLLEGES", VALID_COLLEGES) or STANDARD_COLLEGE_CODES
     norm_college = (
