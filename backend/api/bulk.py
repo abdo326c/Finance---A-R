@@ -11,7 +11,7 @@ from models import get_db, Student, StudentStatus, StudentScholarship, Scholarsh
 from api.auth import get_current_user, require_editor
 from api.lookups import get_db_config_list
 import fawry_bridge
-from config import VALID_COLLEGES, VALID_TERMS, DEFAULT_YEAR, MAX_BULK_ROWS
+from config import VALID_COLLEGES, MAX_BULK_ROWS, get_config_value
 from helpers import (
     TUITION_TX_TYPES,
     build_auto_discount_transactions,
@@ -54,11 +54,21 @@ BULK_TYPES = [
     "Bulk Sponsors",
 ]
 
+def _default_year() -> int:
+    """Live DEFAULT_YEAR (admin-editable), read at request time rather than import time."""
+    return int(get_config_value("DEFAULT_YEAR"))
+
+
+def _default_term() -> str:
+    terms = get_config_value("VALID_TERMS") or ["Fall", "Spring"]
+    return terms[1] if len(terms) > 1 else terms[0]
+
+
 TEMPLATES = {
-    "Bulk Payments":            {"ID":0,"Bank Name":"Bank","Bank Ref":"REF","Amount":0.0,"Mapping":"Tuition","Item Name":"","Date":"2026-04-17","Term":"Spring","Year":DEFAULT_YEAR},
-    "Bulk Invoices (Tuition)":  {"ID":0,"Hours":15.0,"Remedial_Hours":0.0,"Date":"2026-04-17","Term":"Spring","Year":DEFAULT_YEAR},
-    "Bulk Other Fees":          {"ID":0,"Fee Amount":1500.0,"Description":"Bus","Date":"2026-04-17","Term":"Spring","Year":DEFAULT_YEAR},
-    "Credit Hours Adjustments": {"ID":0,"Hours_Delta":3.0,"Date":"2026-04-17","Term":"Spring","Year":DEFAULT_YEAR},
+    "Bulk Payments":            {"ID":0,"Bank Name":"Bank","Bank Ref":"REF","Amount":0.0,"Mapping":"Tuition","Item Name":"","Date":"2026-04-17","Term":"Spring","Year":None},
+    "Bulk Invoices (Tuition)":  {"ID":0,"Hours":15.0,"Remedial_Hours":0.0,"Date":"2026-04-17","Term":"Spring","Year":None},
+    "Bulk Other Fees":          {"ID":0,"Fee Amount":1500.0,"Description":"Bus","Date":"2026-04-17","Term":"Spring","Year":None},
+    "Credit Hours Adjustments": {"ID":0,"Hours_Delta":3.0,"Date":"2026-04-17","Term":"Spring","Year":None},
     "Update Student Rates":     {"ID":0,"New_Price_Per_Hr":5500.0},
     "Update Student Master Data": {
         "ID": 0,
@@ -84,10 +94,10 @@ TEMPLATES = {
         "General Notes": "",
     },
     "Update Student Level":     {"ID":0,"Level":"PG"},
-    "General Adjustments":      {"ID":0,"Debit":0.0,"Credit":0.0,"Date":"2026-04-17","Term":"Spring","Year":DEFAULT_YEAR,"Description":"note"},
-    "Bulk Scholarships":        {"ID":0,"Scholarship Name":"Merit High School","Percentage":10.0,"Date":"2026-04-17","Term":"Spring","Year":DEFAULT_YEAR},
-    "Bulk Academic Status":     {"ID":0,"Academic_Status":"Active","Term":"Spring","Year":DEFAULT_YEAR},
-    "Bulk Financial Status":    {"ID":0,"Financial_Status":"Financial Hold","Comment":"Missing tuition","Term":"Spring","Year":DEFAULT_YEAR},
+    "General Adjustments":      {"ID":0,"Debit":0.0,"Credit":0.0,"Date":"2026-04-17","Term":"Spring","Year":None,"Description":"note"},
+    "Bulk Scholarships":        {"ID":0,"Scholarship Name":"Merit High School","Percentage":10.0,"Date":"2026-04-17","Term":"Spring","Year":None},
+    "Bulk Academic Status":     {"ID":0,"Academic_Status":"Active","Term":"Spring","Year":None},
+    "Bulk Financial Status":    {"ID":0,"Financial_Status":"Financial Hold","Comment":"Missing tuition","Term":"Spring","Year":None},
     "Bulk Siblings":            {"ID":0,"Sibling_ID":26100123},
     "Bulk Sponsors":            {"ID":0,"Is_Sponsored":"Yes","Sponsor_Name":"Ministry of Education"},
 }
@@ -479,8 +489,8 @@ def process_bulk_upload(
         for i, row in df_raw.iterrows():
             rid = int(row.get("ID", 0)) if pd.notnull(row.get("ID")) else 0
             if rid > 0 and rid in all_students:
-                term_v = str(row.get("Term", VALID_TERMS[1]))
-                year_v = int(row.get("Year", DEFAULT_YEAR)) if pd.notnull(row.get("Year")) else DEFAULT_YEAR
+                term_v = str(row.get("Term", _default_term()))
+                year_v = int(row.get("Year")) if pd.notnull(row.get("Year")) else _default_year()
                 key = (term_v, year_v)
                 if key not in to_delete: to_delete[key] = set()
                 to_delete[key].add(rid)
@@ -503,8 +513,8 @@ def process_bulk_upload(
                 failed.append(orig)
             else:
                 try:
-                    term_v = str(row.get("Term", VALID_TERMS[1]))
-                    year_v = int(row.get("Year", DEFAULT_YEAR)) if pd.notnull(row.get("Year")) else DEFAULT_YEAR
+                    term_v = str(row.get("Term", _default_term()))
+                    year_v = int(row.get("Year")) if pd.notnull(row.get("Year")) else _default_year()
                     status_v = str(row.get("Academic_Status", "Active")).strip()
                     
                     history = StudentStatus(
@@ -534,8 +544,8 @@ def process_bulk_upload(
                 failed.append(orig)
             else:
                 try:
-                    term_v = str(row.get("Term", VALID_TERMS[1]))
-                    year_v = int(row.get("Year", DEFAULT_YEAR)) if pd.notnull(row.get("Year")) else DEFAULT_YEAR
+                    term_v = str(row.get("Term", _default_term()))
+                    year_v = int(row.get("Year")) if pd.notnull(row.get("Year")) else _default_year()
                     status_v = str(row.get("Financial_Status", "Good Standing")).strip()
                     comment_v = str(row.get("Comment", "")).strip()
                     
@@ -726,8 +736,8 @@ def process_bulk_upload(
                 failed.append(orig)
                 continue
                 
-            term_v = str(row.get("Term", VALID_TERMS[1])).strip()
-            year_v = int(row.get("Year", DEFAULT_YEAR)) if pd.notnull(row.get("Year")) else DEFAULT_YEAR
+            term_v = str(row.get("Term", _default_term())).strip()
+            year_v = int(row.get("Year")) if pd.notnull(row.get("Year")) else _default_year()
             tkey = (sid, term_v, year_v)
             
             try:

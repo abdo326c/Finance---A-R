@@ -54,7 +54,7 @@ This guide covers the zero-cost deployment stack for the Finance A/R system usin
    - `TURSO_AUTH_TOKEN` = *(your Turso auth token from `backend/.env`)*
    - `AUTH_TURSO_DATABASE_URL` = `libsql://your-fawry-query-db.turso.io` *(Fawry Query's Turso DB — single source of truth for unified users, roles, `student_master`, `closed_periods`, and live Fawry payments)*
    - `AUTH_TURSO_AUTH_TOKEN` = *(Fawry Query's Turso auth token)*
-   - `PRIMARY_ADMIN_EMAIL` = `ammahmoud@nu.edu.eg`
+   - `PRIMARY_ADMIN_EMAIL` = `admin@your-domain.example`
    - `SSO_HANDOFF_SECRET` = *(a long random secret shared with Fawry Query's `SSO_HANDOFF_SECRET` on Vercel for one-click SSO switching)*
    - `FAWRY_APP_URL` = `https://your-fawry-query-app.vercel.app` *(Fawry Query URL for the topbar switcher & student deep links)*
    - `JWT_SECRET` = *(a long random secret string)*
