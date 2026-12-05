@@ -9,14 +9,16 @@ from sqlalchemy import func
 
 from models import get_db, Student, StudentStatus, StudentScholarship, ScholarshipType, ScholarshipMapping, Transaction, FinancialStatusHistory, write_audit, next_ref_block, get_static_lookups
 from api.auth import get_current_user, require_editor
+from api.lookups import get_db_config_list
 import fawry_bridge
-from config import VALID_TERMS, DEFAULT_YEAR, MAX_BULK_ROWS
+from config import VALID_COLLEGES, VALID_TERMS, DEFAULT_YEAR, MAX_BULK_ROWS
 from helpers import (
     TUITION_TX_TYPES,
     build_auto_discount_transactions,
     build_scholarship_recalc_transactions,
     bulk_insert_student_stubs,
     bulk_insert_transactions,
+    clean_excel_str,
     get_active_academic_period,
     get_retroactive_scholarship_tx,
     get_semester_rank,
@@ -24,6 +26,7 @@ from helpers import (
     infer_student_level,
     is_other_fees_mapping,
     load_policy_map_for_year,
+    map_college_code,
     normalize_student_level,
     resolve_student_tuition_rate,
     resolve_student_tuition_rates,
@@ -42,7 +45,7 @@ BULK_TYPES = [
     "Bulk Other Fees",
     "Credit Hours Adjustments",
     "Update Student Rates",
-    "Update Student Level",
+    "Update Student Master Data",
     "General Adjustments",
     "Bulk Scholarships",
     "Bulk Academic Status",
@@ -57,6 +60,29 @@ TEMPLATES = {
     "Bulk Other Fees":          {"ID":0,"Fee Amount":1500.0,"Description":"Bus","Date":"2026-04-17","Term":"Spring","Year":DEFAULT_YEAR},
     "Credit Hours Adjustments": {"ID":0,"Hours_Delta":3.0,"Date":"2026-04-17","Term":"Spring","Year":DEFAULT_YEAR},
     "Update Student Rates":     {"ID":0,"New_Price_Per_Hr":5500.0},
+    "Update Student Master Data": {
+        "ID": 0,
+        "Level": "PG",
+        "Nationality": "Egyptian",
+        "College": "BBA",
+        "Mobile": "01000000000",
+        "Email": "student@nu.edu.eg",
+        "Personal Email": "",
+        "Program": "",
+        "Name": "",
+        "Arabic Name": "",
+        "National ID": "",
+        "Admit Year": "",
+        "Birth Date": "",
+        "Guardian Name": "",
+        "Guardian Mobile": "",
+        "Price Per Hr": "",
+        "Use Custom Rate": "",
+        "Is Sponsored": "",
+        "Sponsor Name": "",
+        "Sibling ID": "",
+        "General Notes": "",
+    },
     "Update Student Level":     {"ID":0,"Level":"PG"},
     "General Adjustments":      {"ID":0,"Debit":0.0,"Credit":0.0,"Date":"2026-04-17","Term":"Spring","Year":DEFAULT_YEAR,"Description":"note"},
     "Bulk Scholarships":        {"ID":0,"Scholarship Name":"Merit High School","Percentage":10.0,"Date":"2026-04-17","Term":"Spring","Year":DEFAULT_YEAR},
@@ -108,13 +134,28 @@ def process_bulk_upload(
     current_user = Depends(require_editor),
     db: Session = Depends(get_db)
 ):
-    if b_type not in BULK_TYPES:
+    if b_type not in TEMPLATES:
         raise HTTPException(status_code=400, detail="Invalid bulk type.")
 
     contents = read_upload_bounded(file, max_bytes=25 * 1024 * 1024, allowed_exts=(".xlsx", ".xls"))
     try:
         # Cap reading at MAX_BULK_ROWS + 1 to prevent 7-minute hangs on 1M-row formatted Excel files
-        df_raw = pd.read_excel(io.BytesIO(contents), nrows=MAX_BULK_ROWS + 1)
+        df_raw = pd.read_excel(
+            io.BytesIO(contents),
+            nrows=MAX_BULK_ROWS + 1,
+            dtype={
+                "Mobile": str,
+                "mobile": str,
+                "Phone": str,
+                "phone": str,
+                "Guardian Mobile": str,
+                "Guardian_Mobile": str,
+                "guardian_mobile": str,
+                "National ID": str,
+                "National_ID": str,
+                "national_id": str,
+            },
+        )
         # Drop completely empty rows caused by Excel formatting
         df_raw.dropna(how='all', inplace=True)
     except Exception:
@@ -202,14 +243,48 @@ def process_bulk_upload(
             write_audit(db, current_user.username, "BULK_RATE_UPDATE", "batch", f"{success} students updated")
             db.commit()
 
-    elif b_type == "Update Student Level":
-        id_col = next((c for c in ["ID", "id", "Student ID", "student id"] if c in df_raw.columns), "ID")
-        lvl_col = next((c for c in ["Level", "level", "Academic Level", "Academic_Level"] if c in df_raw.columns), "Level")
-        level_by_id: dict[int, str] = {}
+    elif b_type in ("Update Student Master Data", "Update Student Level"):
+        valid_colleges = get_db_config_list(db, "VALID_COLLEGES", VALID_COLLEGES)
+        has_master = fawry_bridge.has_student_master_table()
+
+        def _norm_hdr(col_name: object) -> str:
+            return "_".join(str(col_name).strip().lower().replace("-", "_").replace("/", " ").split())
+
+        hdr_lookup = {_norm_hdr(c): c for c in df_raw.columns}
+
+        def _get_cell(row_obj, aliases: tuple[str, ...]):
+            for alias in aliases:
+                orig_col = hdr_lookup.get(alias)
+                if orig_col is not None:
+                    val = row_obj.get(orig_col)
+                    if val is not None and not pd.isna(val):
+                        return val
+            return None
+
+        def _parse_bool_cell(val) -> bool:
+            s = str(val).strip().lower()
+            if s in {"true", "yes", "1", "y"}:
+                return True
+            if s in {"false", "no", "0", "n"}:
+                return False
+            raise ValueError(f"Invalid boolean '{val}' (expected Yes/No or True/False)")
+
+        def _clean_mobile(val) -> str | None:
+            s = clean_excel_str(val)
+            if not s:
+                return None
+            if len(s) == 10 and s.isdigit() and s[:2] in {"10", "11", "12", "15"}:
+                return f"0{s}"
+            return s
+
+        local_by_id: dict[int, dict] = {}
+        master_by_id: dict[int, dict] = {}
+        updated_field_names: set[str] = set()
+
         for _, row in df_raw.iterrows():
-            raw_id = row.get(id_col, 0)
+            raw_id = _get_cell(row, ("id", "student_id"))
             try:
-                rid = int(float(str(raw_id).strip())) if pd.notnull(raw_id) and str(raw_id).strip() != "" else 0
+                rid = int(float(str(raw_id).strip())) if raw_id is not None and str(raw_id).strip() != "" else 0
             except (ValueError, TypeError):
                 rid = 0
             orig = row.to_dict()
@@ -218,33 +293,180 @@ def process_bulk_upload(
                 failed.append(orig)
                 continue
 
-            raw_lvl = row.get(lvl_col)
-            norm_lvl = normalize_student_level(raw_lvl if pd.notnull(raw_lvl) else None)
-            if not norm_lvl:
-                orig["Error Reason"] = f"Invalid level '{raw_lvl}' (expected PG or UG)"
+            local_fields: dict = {}
+            master_fields: dict = {}
+            try:
+                raw_lvl = clean_excel_str(_get_cell(row, ("level", "academic_level")))
+                if raw_lvl is not None:
+                    norm_lvl = normalize_student_level(raw_lvl)
+                    if not norm_lvl:
+                        raise ValueError(f"Invalid level '{raw_lvl}' (expected PG or UG)")
+                    local_fields["level"] = norm_lvl
+
+                raw_nat = clean_excel_str(_get_cell(row, ("nationality",)))
+                if raw_nat is not None:
+                    local_fields["nationality"] = raw_nat
+
+                raw_arabic = clean_excel_str(_get_cell(row, ("arabic_name",)))
+                if raw_arabic is not None:
+                    local_fields["arabic_name"] = raw_arabic
+
+                raw_personal_email = clean_excel_str(_get_cell(row, ("personal_email",)))
+                if raw_personal_email is not None:
+                    local_fields["personal_email"] = raw_personal_email
+
+                raw_guardian = clean_excel_str(_get_cell(row, ("guardian_name",)))
+                if raw_guardian is not None:
+                    local_fields["guardian_name"] = raw_guardian
+
+                raw_guardian_mob = _clean_mobile(_get_cell(row, ("guardian_mobile",)))
+                if raw_guardian_mob is not None:
+                    local_fields["guardian_mobile"] = raw_guardian_mob
+
+                raw_admit = clean_excel_str(_get_cell(row, ("admit_year",)))
+                if raw_admit is not None:
+                    try:
+                        admit_val = int(float(raw_admit))
+                    except (ValueError, TypeError) as exc:
+                        raise ValueError(f"Invalid Admit Year '{raw_admit}'") from exc
+                    if admit_val <= 1900:
+                        raise ValueError(f"Invalid Admit Year '{raw_admit}'")
+                    local_fields["admit_year"] = admit_val
+
+                raw_bd = _get_cell(row, ("birth_date",))
+                if raw_bd is not None and str(raw_bd).strip() != "":
+                    bd_parsed = pd.to_datetime(raw_bd, errors="coerce")
+                    if pd.isna(bd_parsed):
+                        raise ValueError(f"Invalid Birth Date '{raw_bd}'")
+                    local_fields["birth_date"] = bd_parsed.date()
+
+                raw_price = _get_cell(row, ("price_per_hr", "new_price_per_hr", "custom_price_per_hr"))
+                if raw_price is not None and str(raw_price).strip() != "":
+                    try:
+                        p_val = float(str(raw_price).replace(",", "").strip())
+                    except (ValueError, TypeError) as exc:
+                        raise ValueError(f"Invalid Price Per Hr '{raw_price}'") from exc
+                    if p_val < 0:
+                        raise ValueError("Price Per Hr cannot be negative")
+                    local_fields["price_per_hr"] = p_val
+
+                raw_custom = clean_excel_str(_get_cell(row, ("use_custom_rate",)))
+                if raw_custom is not None:
+                    local_fields["use_custom_rate"] = _parse_bool_cell(raw_custom)
+
+                raw_sp_flag = clean_excel_str(_get_cell(row, ("is_sponsored",)))
+                if raw_sp_flag is not None:
+                    is_sp_val = _parse_bool_cell(raw_sp_flag)
+                    local_fields["is_sponsored"] = is_sp_val
+                    if not is_sp_val:
+                        local_fields["sponsor_name"] = None
+
+                raw_sp_name = clean_excel_str(_get_cell(row, ("sponsor_name",)))
+                if raw_sp_name is not None:
+                    local_fields["sponsor_name"] = raw_sp_name
+
+                raw_sib = clean_excel_str(_get_cell(row, ("sibling_id",)))
+                if raw_sib is not None:
+                    try:
+                        sib_val = int(float(raw_sib))
+                    except (ValueError, TypeError) as exc:
+                        raise ValueError(f"Invalid Sibling ID '{raw_sib}'") from exc
+                    if sib_val == rid:
+                        raise ValueError("Student cannot be their own sibling")
+                    if sib_val > 0:
+                        local_fields["sibling_id"] = sib_val
+
+                raw_notes = clean_excel_str(_get_cell(row, ("general_notes",)))
+                if raw_notes is not None:
+                    local_fields["general_notes"] = raw_notes
+
+                # Identity fields (routed to student_master when connected, else local Student table)
+                raw_name = clean_excel_str(_get_cell(row, ("name", "full_name")))
+                if raw_name is not None:
+                    if has_master:
+                        master_fields["full_name"] = raw_name
+                    else:
+                        local_fields["name"] = raw_name
+
+                raw_college = clean_excel_str(_get_cell(row, ("college", "department")))
+                if raw_college is not None:
+                    mapped_college = map_college_code(raw_college, valid_colleges)
+                    if mapped_college not in valid_colleges:
+                        raise ValueError(f"Invalid college '{raw_college}' -> '{mapped_college}'")
+                    if has_master:
+                        master_fields["college"] = mapped_college
+                    else:
+                        local_fields["college"] = mapped_college
+
+                raw_program = clean_excel_str(_get_cell(row, ("program",)))
+                if raw_program is not None:
+                    if has_master:
+                        master_fields["program"] = raw_program
+                    else:
+                        local_fields["program"] = raw_program
+
+                raw_email = clean_excel_str(_get_cell(row, ("email", "university_email")))
+                if raw_email is not None:
+                    if has_master:
+                        master_fields["email"] = raw_email
+                    else:
+                        local_fields["email"] = raw_email
+
+                raw_mobile = _clean_mobile(_get_cell(row, ("mobile", "phone")))
+                if raw_mobile is not None:
+                    if has_master:
+                        master_fields["mobile"] = raw_mobile
+                    else:
+                        local_fields["mobile"] = raw_mobile
+
+                raw_nid = clean_excel_str(_get_cell(row, ("national_id",)))
+                if raw_nid is not None:
+                    if has_master:
+                        master_fields["national_id"] = raw_nid
+                    else:
+                        local_fields["national_id"] = raw_nid
+
+                if not local_fields and not master_fields:
+                    raise ValueError("No updatable fields provided in row")
+            except ValueError as exc:
+                orig["Error Reason"] = str(exc)
                 failed.append(orig)
                 continue
 
-            level_by_id[rid] = norm_lvl
+            if local_fields:
+                local_by_id.setdefault(rid, {}).update(local_fields)
+                updated_field_names.update(local_fields.keys())
+            if master_fields:
+                master_entry = master_by_id.setdefault(rid, {"student_id": rid})
+                master_entry.update(master_fields)
+                updated_field_names.update(master_fields.keys())
             success += 1
 
-        if level_by_id:
-            ids_by_level: dict[str, list[int]] = {}
-            for sid_k, lvl_v in level_by_id.items():
-                ids_by_level.setdefault(lvl_v, []).append(sid_k)
-            for lvl_v, sid_list in ids_by_level.items():
-                for i in range(0, len(sid_list), 500):
-                    chunk = sid_list[i:i + 500]
-                    db.query(Student).filter(Student.id.in_(chunk)).update(
-                        {Student.level: lvl_v},
-                        synchronize_session=False,
-                    )
+        if success > 0:
+            if local_by_id:
+                col_attr_map = {col_name: getattr(Student, col_name) for col_name in {
+                    k for vals in local_by_id.values() for k in vals
+                }}
+                grouped_updates: dict[tuple, list[int]] = {}
+                for sid_k, vals_dict in local_by_id.items():
+                    sig = tuple(sorted(vals_dict.items()))
+                    grouped_updates.setdefault(sig, []).append(sid_k)
+                for sig, sid_list in grouped_updates.items():
+                    update_payload = {col_attr_map[k]: v for k, v in sig}
+                    for i in range(0, len(sid_list), 500):
+                        chunk = sid_list[i:i + 500]
+                        db.query(Student).filter(Student.id.in_(chunk)).update(
+                            update_payload,
+                            synchronize_session=False,
+                        )
+            if master_by_id:
+                fawry_bridge.bulk_update_student_master(list(master_by_id.values()))
             write_audit(
                 db,
                 current_user.username,
-                "BULK_LEVEL_UPDATE",
+                "BULK_MASTER_DATA_UPDATE",
                 batch_id,
-                f"{len(level_by_id)} students updated ({', '.join(f'{k}={len(v)}' for k, v in ids_by_level.items())})",
+                f"{success} row(s) updated; fields={','.join(sorted(updated_field_names))}",
             )
             db.commit()
             get_static_lookups.cache_clear()

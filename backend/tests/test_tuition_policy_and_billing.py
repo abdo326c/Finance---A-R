@@ -1374,15 +1374,15 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
             self.assertIsNotNone(tx)
             self.assertAlmostEqual(tx.debit, 21000.0)
 
-    def test_11_bulk_update_student_level(self):
+    def test_11_bulk_update_student_master_data(self):
         editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
 
-        r_tpl = self.client.get("/api/bulk/template/Update%20Student%20Level", headers=editor_hdr)
+        r_tpl = self.client.get("/api/bulk/template/Update%20Student%20Master%20Data", headers=editor_hdr)
         self.assertEqual(r_tpl.status_code, 200, r_tpl.content)
 
         with SessionLocal() as db:
             db.add_all([
-                Student(id=980001, name="Bulk Lvl One", college="BBA", level="UG", nationality="Egyptian"),
+                Student(id=980001, name="Bulk Lvl One", college="BBA", level="UG", nationality="Egyptian", mobile="01011111111"),
                 Student(id=980002, name="Bulk Lvl Two", college="ENG", level=None, nationality="Egyptian"),
                 Student(id=980003, name="Bulk Lvl Three", college="ENG", level="PG", nationality="Egyptian"),
             ])
@@ -1390,18 +1390,20 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
 
         fawry_backend = get_auth_store()._backend
         fawry_backend.execute_write(
-            "INSERT OR REPLACE INTO student_master (student_id, full_name, college, program) VALUES (?, ?, ?, ?)",
-            ["980004", "Bulk Lvl Master Only", "BBA", ""],
+            "INSERT OR REPLACE INTO student_master (student_id, full_name, college, mobile, program) VALUES (?, ?, ?, ?, ?)",
+            ["980004", "Bulk Lvl Master Only", "BBA", "01099999999", ""],
         )
         fawry_bridge.invalidate_student_cache()
 
+        # Partial bulk update: updates only non-empty columns provided (Level, Nationality, Mobile, Personal Email, College)
         df = pd.DataFrame([
-            {"Student ID": 980001, "Level": "PG"},
-            {"Student ID": 980002, "Level": "(PG)"},
-            {"Student ID": 980003, "Level": "UG"},
-            {"Student ID": 980004, "Level": "PG"},
-            {"Student ID": 980001, "Level": "BADLVL"},
-            {"Student ID": 999999999, "Level": "PG"},
+            {"Student ID": 980001, "Level": "PG", "Nationality": "Non-Egyptian", "Mobile": "01222222222", "College": ""},
+            {"Student ID": 980002, "Level": "(PG)", "Nationality": "", "Mobile": "", "College": "Computer Science"},
+            {"Student ID": 980003, "Level": "UG", "Nationality": "", "Mobile": "01555555555", "College": ""},
+            {"Student ID": 980004, "Level": "PG", "Nationality": "Non-Egyptian", "Mobile": "01088888888", "College": ""},
+            {"Student ID": 980001, "Level": "BADLVL", "Nationality": "", "Mobile": "", "College": ""},
+            {"Student ID": 980002, "Level": "", "Nationality": "", "Mobile": "", "College": ""},
+            {"Student ID": 999999999, "Level": "PG", "Nationality": "", "Mobile": "", "College": ""},
         ])
         buf = io.BytesIO()
         df.to_excel(buf, index=False)
@@ -1410,10 +1412,10 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
         r_up = self.client.post(
             "/api/bulk/upload",
             headers=editor_hdr,
-            data={"b_type": "Update Student Level", "use_active_period": "true"},
+            data={"b_type": "Update Student Master Data", "use_active_period": "true"},
             files={
                 "file": (
-                    "update_levels.xlsx",
+                    "update_master.xlsx",
                     buf.getvalue(),
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 )
@@ -1422,11 +1424,48 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
         self.assertEqual(r_up.status_code, 200, r_up.content)
         js = r_up.json()
         self.assertEqual(js["success_count"], 4)
-        self.assertEqual(js["failed_count"], 2)
+        self.assertEqual(js["failed_count"], 3)
+
+        # Backwards-compatible "Update Student Level" alias also works
+        df_alias = pd.DataFrame([{"Student ID": 980003, "Level": "PG"}])
+        buf_alias = io.BytesIO()
+        df_alias.to_excel(buf_alias, index=False)
+        buf_alias.seek(0)
+        r_alias = self.client.post(
+            "/api/bulk/upload",
+            headers=editor_hdr,
+            data={"b_type": "Update Student Level", "use_active_period": "true"},
+            files={
+                "file": (
+                    "alias.xlsx",
+                    buf_alias.getvalue(),
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            },
+        )
+        self.assertEqual(r_alias.status_code, 200, r_alias.content)
+        self.assertEqual(r_alias.json()["success_count"], 1)
 
         with SessionLocal() as db:
             self.assertEqual(db.query(Student).filter_by(id=980001).count(), 1)
-            self.assertEqual(db.get(Student, 980001).level, "PG")
-            self.assertEqual(db.get(Student, 980002).level, "PG")
-            self.assertEqual(db.get(Student, 980003).level, "UG")
-            self.assertEqual(db.get(Student, 980004).level, "PG")
+            s1 = db.get(Student, 980001)
+            self.assertEqual(s1.level, "PG")
+            self.assertEqual(s1.nationality, "Non-Egyptian")
+            s2 = db.get(Student, 980002)
+            self.assertEqual(s2.level, "PG")
+            self.assertEqual(s2.nationality, "Egyptian")
+            s3 = db.get(Student, 980003)
+            self.assertEqual(s3.level, "PG")
+            s4 = db.get(Student, 980004)
+            self.assertEqual(s4.level, "PG")
+            self.assertEqual(s4.nationality, "Non-Egyptian")
+
+        # Verify Fawry master received normalized identity fields while leaving full_name untouched
+        fs2 = fawry_bridge.get_student(980002, force_refresh=True)
+        if fs2:
+            self.assertEqual(fs2.college, "IT_CS")
+        fs4 = fawry_bridge.get_student(980004, force_refresh=True)
+        self.assertIsNotNone(fs4)
+        self.assertEqual(fs4.full_name, "Bulk Lvl Master Only")
+        self.assertEqual(fs4.mobile, "01088888888")
+        self.assertEqual(fs4.college, "BBA")

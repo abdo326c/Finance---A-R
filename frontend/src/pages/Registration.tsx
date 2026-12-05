@@ -415,7 +415,7 @@ function ManualEntryTab({ colleges, defaultAdmitYear, showFlash }: { colleges: s
 
 const BULK_REG_TYPES = [
   "New Students Registration",
-  "Update Student Level",
+  "Update Student Master Data",
   "Bulk Academic Status",
   "Bulk Financial Status",
   "Bulk Siblings",
@@ -531,6 +531,8 @@ function BulkUploadTab({ showFlash }: { showFlash: (m: string, t: 'success'|'err
         <p>
           {bType === "New Students Registration"
             ? 'Download the Excel template and fill it with data. Supports PG/UG level labels. Duplicate Student IDs (already in Finance A/R or repeated in the Excel file) are rejected automatically. For students already in Student Payments Database, Name and College are optional.'
+            : bType === "Update Student Master Data"
+            ? 'Include ID (or Student ID) plus only the columns you want to change (e.g. Level, Nationality, Mobile, Email, College, Program). Blank cells or omitted columns are left untouched, and no duplicate students are created.'
             : 'Download the template and fill it with data. Ensure codes match system lookups.'}
         </p>
         <button type="button" className="btn-secondary" onClick={handleDownloadTemplate}>
