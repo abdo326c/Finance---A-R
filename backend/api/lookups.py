@@ -16,6 +16,7 @@ from helpers import (
     academic_year_label_to_tx_year,
     get_active_academic_period,
     get_usd_to_egp_rate,
+    infer_student_level,
     normalize_academic_year_label,
 )
 from models import (
@@ -246,7 +247,7 @@ def search_students(q: str, current_user=Depends(get_current_user), db: Session 
         by_id[fs.student_id] = {
             "id": fs.student_id,
             "name": fs.full_name or f"Student {fs.student_id}",
-            "level": None,
+            "level": infer_student_level(None, program=fs.program),
             "college": fs.college,
             "email": fs.email or f"student{fs.student_id}@nu.edu.eg",
         }
@@ -274,7 +275,8 @@ def search_students(q: str, current_user=Depends(get_current_user), db: Session 
     for sid_k, entry in by_id.items():
         local_s = local_by_id.get(sid_k)
         if local_s:
-            entry["level"] = local_s.level
+            if local_s.level:
+                entry["level"] = local_s.level
             if not entry["college"] and local_s.college:
                 entry["college"] = local_s.college
 
@@ -286,7 +288,7 @@ def search_students(q: str, current_user=Depends(get_current_user), db: Session 
             by_id[s.id] = {
                 "id": s.id,
                 "name": merged["name"],
-                "level": s.level,
+                "level": merged.get("level"),
                 "college": merged["college"],
                 "email": merged["email"] or f"student{s.id}@nu.edu.eg",
             }

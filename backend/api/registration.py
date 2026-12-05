@@ -12,7 +12,7 @@ from api.auth import get_current_user, require_editor
 from api.lookups import get_db_config_list
 import fawry_bridge
 from config import VALID_COLLEGES, VALID_LEVELS, DEFAULT_YEAR
-from helpers import clean_excel_str, infer_admit_year_from_student_id, map_college_code, normalize_student_level
+from helpers import clean_excel_str, infer_admit_year_from_student_id, infer_student_level, map_college_code, normalize_student_level
 from security import read_upload_bounded
 
 router = APIRouter()
@@ -122,6 +122,8 @@ def register_student(req: RegisterStudentRequest, current_user = Depends(require
         norm_level = normalize_student_level(req.level)
         if not norm_level or norm_level not in valid_levels:
             raise HTTPException(status_code=400, detail=f"Invalid student level. Must be one of: {', '.join(valid_levels)}")
+    else:
+        norm_level = infer_student_level(None, program=req.program)
     existing = db.get(Student, req.id)
     if existing:
         raise HTTPException(
@@ -141,9 +143,10 @@ def register_student(req: RegisterStudentRequest, current_user = Depends(require
         master_student = fawry_bridge.get_student(req.id, force_refresh=True)
         if master_student:
             # Already in Student Payments Database: link Finance A/R billing only without overwriting master
+            effective_level = norm_level or infer_student_level(None, program=master_student.program)
             new_student = Student(
                 id=req.id,
-                level=norm_level,
+                level=effective_level,
                 arabic_name=clean_excel_str(req.arabic_name),
                 price_per_hr=req.price_per_hr or 0.0,
                 use_custom_rate=bool(req.use_custom_rate),
@@ -361,6 +364,9 @@ def bulk_register(file: UploadFile = File(...), current_user = Depends(require_e
         guardian_mobile_val = clean_excel_str(row.get("Guardian Mobile"))
 
         in_master = use_fawry_master and (sid in fawry_dir)
+        if level is None:
+            master_prog = fawry_dir[sid].program if in_master else None
+            level = infer_student_level(None, program=prog_val or master_prog)
 
         if in_master:
             # Already in Student Payments Database: Name & College are optional and master row is never overwritten

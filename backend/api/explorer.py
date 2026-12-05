@@ -20,6 +20,7 @@ from helpers import (
     clean_excel_str,
     get_active_academic_period,
     get_student_effective_rate,
+    infer_student_level,
     map_college_code,
     normalize_student_level,
 )
@@ -83,18 +84,20 @@ def get_student_profile(student_id: int, current_user = Depends(get_current_user
     sch_rows = db.query(StudentScholarship, ScholarshipType).join(ScholarshipType).filter(StudentScholarship.student_id == student_id).order_by(StudentScholarship.academic_year.desc()).all()
 
     active_period = get_active_academic_period(db)
+    eff_level = infer_student_level(local_student.level if local_student else None, program=merged.get("program"))
     from types import SimpleNamespace
     rate_target = SimpleNamespace(
         id=student_id,
         college=merged["college"],
-        level=local_student.level if local_student else None,
+        level=eff_level,
+        program=merged.get("program"),
         nationality=local_student.nationality if local_student else None,
         admit_year=merged.get("admit_year"),
         price_per_hr=merged["price_per_hr"],
         use_custom_rate=bool(getattr(local_student, "use_custom_rate", False)) if local_student else False,
     )
     eff_rate, rate_source = get_student_effective_rate(db, rate_target, active_period["academic_year"])
-    merged["level"] = local_student.level if local_student else None
+    merged["level"] = eff_level
     if not merged.get("personal_email") and local_student and local_student.personal_email:
         merged["personal_email"] = local_student.personal_email
     merged["use_custom_rate"] = bool(getattr(local_student, "use_custom_rate", False)) if local_student else False
@@ -245,7 +248,7 @@ def issue_clearance(student_id: int, current_user = Depends(get_current_user), d
         story.append(Paragraph(f"<b>Date of Issue:</b> {datetime.date.today().strftime('%d %B %Y')}", meta_style))
         story.append(Spacer(1, 20))
         
-        student_level = local_student.level if local_student else None
+        student_level = merged.get("level")
         body_text = (
             f"This is to officially certify that the student listed below has fully settled all financial accounts, tuition fees, and administrative charges with the Finance Department at Nile University."
             f"<br/><br/><b>Student Name:</b> {escape_pdf_text(merged['name'])}"
@@ -302,7 +305,7 @@ def export_all_students(current_user = Depends(get_current_user), db: Session = 
         rows.append({
             "Student ID": m["id"],
             "Name": m["name"],
-            "Level": local_s.level if local_s else None,
+            "Level": m.get("level"),
             "Arabic Name": m["arabic_name"],
             "College": m["college"],
             "Program": m["program"],

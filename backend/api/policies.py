@@ -18,6 +18,7 @@ from helpers import (
     bulk_insert_transactions,
     default_cohorts_for_academic_year,
     get_active_academic_period,
+    infer_student_level,
     load_policy_map_for_year,
     map_college_code,
     normalize_academic_year_label,
@@ -453,6 +454,7 @@ def recalculate_term_from_policy(
             disc_by_student.setdefault(int(sid_r), {})[int(st_r)] = float(val_r or 0.0)
 
     sch_name_map = {st.id: st.name for st in db.query(ScholarshipType).all()}
+    fawry_dir = fawry_bridge.get_student_directory()
     batch_id = f"BCH-RECALC-{datetime.datetime.now().strftime('%y%m%d-%H%M%S')}"
     today = datetime.date.today()
 
@@ -468,7 +470,24 @@ def recalculate_term_from_policy(
             skipped_missing_rate += 1
             continue
 
-        rates = resolve_student_tuition_rates(student, ay_label, policy_map)
+        fs = fawry_dir.get(sid)
+        eff_college = student.college or (fs.college if fs else None)
+        eff_program = student.program or (fs.program if fs else None)
+        eff_level = infer_student_level(student.level, program=eff_program)
+        rate_target = student
+        if eff_college != student.college or eff_level != student.level or eff_program != student.program:
+            from types import SimpleNamespace
+            rate_target = SimpleNamespace(
+                id=sid,
+                college=eff_college,
+                level=eff_level,
+                program=eff_program,
+                nationality=student.nationality,
+                admit_year=student.admit_year,
+                price_per_hr=student.price_per_hr,
+                use_custom_rate=bool(getattr(student, "use_custom_rate", False)),
+            )
+        rates = resolve_student_tuition_rates(rate_target, ay_label, policy_map)
         regular_rate = rates["regular_rate"]
         remedial_rate = rates["remedial_rate"]
         currency = rates["currency"]

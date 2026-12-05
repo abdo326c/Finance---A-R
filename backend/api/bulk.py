@@ -21,6 +21,7 @@ from helpers import (
     get_retroactive_scholarship_tx,
     get_semester_rank,
     infer_admit_year_from_student_id,
+    infer_student_level,
     is_other_fees_mapping,
     load_policy_map_for_year,
     resolve_student_tuition_rate,
@@ -151,6 +152,7 @@ def process_bulk_upload(
         missing_fawry_stub_rows = [
             {
                 "id": int(sid),
+                "level": infer_student_level(None, program=fawry_dir[int(sid)].program),
                 "price_per_hr": 0.0,
                 "admit_year": infer_admit_year_from_student_id(int(sid)),
             }
@@ -163,6 +165,7 @@ def process_bulk_upload(
                 all_students[row_d["id"]] = 0.0
                 student_objs[row_d["id"]] = Student(
                     id=row_d["id"],
+                    level=row_d["level"],
                     price_per_hr=0.0,
                     admit_year=row_d["admit_year"],
                 )
@@ -704,15 +707,24 @@ def process_bulk_upload(
             if ay_label not in policy_maps_cache:
                 policy_maps_cache[ay_label] = load_policy_map_for_year(db, ay_label)
 
-            eff_college = student.college or (fawry_dir[sid].college if sid in fawry_dir else None)
-            eff_nationality = student.nationality or (getattr(fawry_dir[sid], "nationality", None) if sid in fawry_dir else None)
+            fs = fawry_dir.get(sid)
+            eff_college = student.college or (fs.college if fs else None)
+            eff_program = student.program or (fs.program if fs else None)
+            eff_level = infer_student_level(student.level, program=eff_program)
+            eff_nationality = student.nationality or (getattr(fs, "nationality", None) if fs else None)
             rate_target = student
-            if eff_college != student.college or eff_nationality != student.nationality:
+            if (
+                eff_college != student.college
+                or eff_level != student.level
+                or eff_program != student.program
+                or eff_nationality != student.nationality
+            ):
                 from types import SimpleNamespace
                 rate_target = SimpleNamespace(
                     id=sid,
                     college=eff_college,
-                    level=student.level,
+                    level=eff_level,
+                    program=eff_program,
                     nationality=eff_nationality,
                     admit_year=student.admit_year,
                     price_per_hr=student.price_per_hr,
@@ -726,14 +738,14 @@ def process_bulk_upload(
             if regular_hours > 0 and regular_rate is None:
                 orig["Error Reason"] = (
                     f"Missing {currency} tuition rate for college '{eff_college}' "
-                    f"level '{student.level or 'UNSET'}' cohort '{student.admit_year or 'UNSET'}' in {ay_label}"
+                    f"level '{eff_level or 'UNSET'}' cohort '{student.admit_year or 'UNSET'}' in {ay_label}"
                 )
                 failed.append(orig)
                 continue
             if remedial_hours > 0 and remedial_rate is None:
                 orig["Error Reason"] = (
                     f"Missing {currency} remedial tuition rate for college '{eff_college}' "
-                    f"level '{student.level or 'UNSET'}' in {ay_label}"
+                    f"level '{eff_level or 'UNSET'}' in {ay_label}"
                 )
                 failed.append(orig)
                 continue
@@ -940,14 +952,18 @@ def process_bulk_upload(
                 if ay_label not in policy_maps_cache:
                     policy_maps_cache[ay_label] = load_policy_map_for_year(db, ay_label)
                 st_obj = student_objs[sid]
-                eff_college = st_obj.college or (fawry_dir[sid].college if sid in fawry_dir else None)
+                fs = fawry_dir.get(sid)
+                eff_college = st_obj.college or (fs.college if fs else None)
+                eff_program = st_obj.program or (fs.program if fs else None)
+                eff_level = infer_student_level(st_obj.level, program=eff_program)
                 rate_target = st_obj
-                if eff_college != st_obj.college:
+                if eff_college != st_obj.college or eff_level != st_obj.level or eff_program != st_obj.program:
                     from types import SimpleNamespace
                     rate_target = SimpleNamespace(
                         id=sid,
                         college=eff_college,
-                        level=st_obj.level,
+                        level=eff_level,
+                        program=eff_program,
                         nationality=st_obj.nationality,
                         admit_year=st_obj.admit_year,
                         price_per_hr=st_obj.price_per_hr,
@@ -957,7 +973,7 @@ def process_bulk_upload(
                 if rt is None:
                     orig["Error Reason"] = (
                         f"Missing tuition rate for college '{eff_college}' "
-                        f"level '{st_obj.level or 'UNSET'}' in {ay_label}"
+                        f"level '{eff_level or 'UNSET'}' in {ay_label}"
                     )
                     failed.append(orig)
                     continue
@@ -1283,7 +1299,8 @@ def preview_power_campus(
                 rate_target = SimpleNamespace(
                     id=sid,
                     college=merged_student["college"],
-                    level=student.level if student else None,
+                    level=infer_student_level(student.level if student else None, program=merged_student.get("program")),
+                    program=merged_student.get("program"),
                     nationality=student.nationality if student else None,
                     admit_year=merged_student.get("admit_year"),
                     price_per_hr=student_rate,

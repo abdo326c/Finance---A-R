@@ -203,7 +203,7 @@ def search_statement(
     for t, s in rows:
         merged = fawry_bridge.merge_student_view(t.student_id, s, fawry_dir)
         row = {
-            "Student ID": merged["id"], "Name": merged["name"], "Level": s.level if s else None, "College": merged["college"],
+            "Student ID": merged["id"], "Name": merged["name"], "Level": merged.get("level"), "College": merged["college"],
             "Is Sponsored": merged["is_sponsored"], "Sponsor Name": merged["sponsor_name"], 
             "Sibling ID": merged["sibling_id"], "General Notes": merged["general_notes"],
             "Ref No": t.reference_no, "Date": t.entry_date.isoformat() if hasattr(t.entry_date, 'isoformat') else str(t.entry_date),
@@ -254,7 +254,7 @@ def download_statement_pdf(
     merged_first = fawry_bridge.merge_student_view(sid, rows[0][1])
     student_name = merged_first["name"]
     student_college = merged_first["college"] or "---"
-    student_level = rows[0][1].level if rows[0][1] else None
+    student_level = merged_first.get("level")
     
     pdf_bytes = create_landscape_pdf(sid, student_name, student_college, rows, net, total_d, total_c, student_level=student_level)
     
@@ -288,7 +288,7 @@ def download_statement_excel(
     for t, s in rows:
         merged = fawry_bridge.merge_student_view(t.student_id, s, fawry_dir)
         row = {
-            "Student ID": merged["id"], "Name": merged["name"], "Level": s.level if s else None, "College": merged["college"],
+            "Student ID": merged["id"], "Name": merged["name"], "Level": merged.get("level"), "College": merged["college"],
             "Is Sponsored": merged["is_sponsored"], "Sponsor Name": merged["sponsor_name"], 
             "Sibling ID": merged["sibling_id"], "General Notes": merged["general_notes"],
             "Ref No": t.reference_no, "Date": t.entry_date, "Term": t.term, "Year": t.academic_year,

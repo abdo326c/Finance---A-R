@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from api.auth import get_current_user
 import fawry_bridge
-from helpers import get_usd_to_egp_rate, is_egyptian_nationality, normalize_student_level
+from helpers import get_usd_to_egp_rate, infer_student_level, is_egyptian_nationality, normalize_student_level
 from models import StudentStatus, get_db
 from security import with_db_retry
 
@@ -90,7 +90,7 @@ def get_dashboard_data(
         sid = int(r["student_id"])
         fs = fawry_dir.get(sid)
         eff_college = (fs.college if fs and fs.college else None) or r["local_college"]
-        eff_level = normalize_student_level(r["local_level"])
+        eff_level = infer_student_level(r["local_level"], program=fs.program if fs else None)
         student_college_map[sid] = eff_college
         student_level_map[sid] = eff_level
         if college != "All Colleges" and eff_college != college:
