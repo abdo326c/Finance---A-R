@@ -115,31 +115,22 @@ export default function StudentStatement() {
     return new Intl.NumberFormat('en-EG', { style: 'currency', currency: 'EGP', maximumFractionDigits: 2 }).format(value);
   };
 
-  const getBadgeClass = (type: string) => {
+  const getTypeDot = (type: string) => {
     const t = type.toLowerCase();
-    if (t.includes('invoice')) return 'badge-info';
-    if (t.includes('payment') || t.includes('receipt')) return 'badge-success';
-    if (t.includes('discount') || t.includes('scholarship')) return 'badge-danger';
-    return 'badge-warning';
+    if (t.includes('invoice')) return 'is-primary';
+    if (t.includes('payment') || t.includes('receipt')) return 'is-success';
+    if (t.includes('discount') || t.includes('scholarship')) return 'is-info';
+    return 'is-warning';
   };
+
+  const balanceTone: 'due' | 'credit' | 'settled' =
+    metrics.net_balance > 0.01 ? 'due' : metrics.net_balance < -0.01 ? 'credit' : 'settled';
 
   return (
     <div className="page-container">
       <PageHeader
         title="Statement of Account"
         subtitle="Search and generate financial statements for students or global transactions."
-        actions={
-          transactions.length > 0 && sid ? (
-            <>
-              <button type="button" onClick={() => downloadFile('pdf')} className="btn-danger">
-                <FileText size={16} /> Download PDF
-              </button>
-              <button type="button" onClick={() => downloadFile('excel')} className="btn-success">
-                <Download size={16} /> Download Excel
-              </button>
-            </>
-          ) : undefined
-        }
       />
 
       <div className="ledger-sheet">
@@ -197,31 +188,27 @@ export default function StudentStatement() {
           <div className="animate-fade-in">
             {sid && (
               <div className="soa-summary-grid">
-                <div className="soa-stat-card soa-stat-debit">
-                  <div className="soa-stat-head">
-                    <span className="soa-stat-label">Total Debits</span>
-                  </div>
+                <div className="soa-stat-card">
+                  <span className="soa-stat-label"><span className="kpi-dot is-primary" /> Total Debits</span>
                   <span className="soa-stat-value">{formatCurrency(metrics.total_debit)}</span>
-                  <span className="soa-stat-sub">Invoices, fees &amp; debit adjustments</span>
                 </div>
-                <div className="soa-stat-card soa-stat-credit">
-                  <div className="soa-stat-head">
-                    <span className="soa-stat-label">Total Credits</span>
-                  </div>
+                <div className="soa-stat-card">
+                  <span className="soa-stat-label"><span className="kpi-dot is-success" /> Total Credits</span>
                   <span className="soa-stat-value">{formatCurrency(metrics.total_credit)}</span>
-                  <span className="soa-stat-sub">Payments, scholarships &amp; credits</span>
                 </div>
-                <div className={`soa-stat-card ${metrics.net_balance > 0.01 ? 'soa-stat-balance-due' : 'soa-stat-balance-clear'}`}>
+                <div className="soa-stat-card">
                   <div className="soa-stat-head">
                     <span className="soa-stat-label">
-                      {metrics.net_balance > 0.01 ? 'Net Balance Due' : metrics.net_balance < -0.01 ? 'Net Credit Balance' : 'Account Settled'}
+                      <span className={`kpi-dot ${balanceTone === 'due' ? 'is-danger' : 'is-success'}`} />
+                      {balanceTone === 'due' ? 'Balance Due' : balanceTone === 'credit' ? 'Credit Balance' : 'Net Balance'}
                     </span>
-                    <span className="soa-stat-pill">
-                      {metrics.net_balance > 0.01 ? 'Amount Payable' : metrics.net_balance < -0.01 ? 'Credit on Account' : 'Settled'}
+                    <span className={`soa-stat-pill is-${balanceTone}`}>
+                      {balanceTone === 'due' ? 'Payable' : balanceTone === 'credit' ? 'In credit' : 'Settled'}
                     </span>
                   </div>
-                  <span className="soa-stat-value">{formatCurrency(Math.abs(metrics.net_balance))}</span>
-                  <span className="soa-stat-sub">Total Debits minus Total Credits</span>
+                  <span className={`soa-stat-value ${balanceTone === 'due' ? 'is-due' : ''}`}>
+                    {formatCurrency(Math.abs(metrics.net_balance))}
+                  </span>
                 </div>
               </div>
             )}
@@ -252,7 +239,7 @@ export default function StudentStatement() {
                   <button type="button" onClick={() => downloadFile('pdf')} className="btn-secondary btn-sm">
                     <FileText size={14} /> PDF
                   </button>
-                  <button type="button" onClick={() => downloadFile('excel')} className="btn-teal-soft btn-sm">
+                  <button type="button" onClick={() => downloadFile('excel')} className="btn-secondary btn-sm">
                     <Download size={14} /> Excel
                   </button>
                 </div>
@@ -278,12 +265,12 @@ export default function StudentStatement() {
                       <td className="numeric">{t.Date}</td>
                       <td className="numeric"><strong>{t['Ref No']}</strong></td>
                       <td>{t.Term} {t.Year}</td>
-                      <td><span className={`badge ${getBadgeClass(t.Type)}`}>{t.Type}</span></td>
+                      <td><span className="badge badge-neutral"><span className={`kpi-dot ${getTypeDot(t.Type)}`} />{t.Type}</span></td>
                       <td>{t.Description}</td>
-                      <td className={`num-col numeric ${t.Debit > 0 ? 'text-danger' : 'text-muted'}`} style={{ fontWeight: t.Debit > 0 ? 600 : 400 }}>
+                      <td className={`num-col numeric ${t.Debit > 0 ? 'soa-amount' : 'text-muted'}`}>
                         {t.Debit > 0 ? formatCurrency(t.Debit) : '—'}
                       </td>
-                      <td className={`num-col numeric ${t.Credit > 0 ? 'text-success' : 'text-muted'}`} style={{ fontWeight: t.Credit > 0 ? 600 : 400 }}>
+                      <td className={`num-col numeric ${t.Credit > 0 ? 'soa-amount' : 'text-muted'}`}>
                         {t.Credit > 0 ? formatCurrency(t.Credit) : '—'}
                       </td>
                     </tr>
@@ -293,8 +280,8 @@ export default function StudentStatement() {
                   <tfoot>
                     <tr className="soa-table-totals">
                       <td colSpan={5} style={{ textAlign: 'right' }}>TOTALS</td>
-                      <td className="num-col numeric text-danger">{formatCurrency(metrics.total_debit)}</td>
-                      <td className="num-col numeric text-success">{formatCurrency(metrics.total_credit)}</td>
+                      <td className="num-col numeric">{formatCurrency(metrics.total_debit)}</td>
+                      <td className="num-col numeric">{formatCurrency(metrics.total_credit)}</td>
                     </tr>
                   </tfoot>
                 )}
