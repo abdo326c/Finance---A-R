@@ -170,9 +170,11 @@ export default function BulkOperations() {
                   <div className="row-gap">
                     <Info size={16} />
                     <span>
-                      <strong>Policy-Driven Billing &amp; Recalculation:</strong> Uploaded billing hours are multiplied by the{' '}
-                      <strong>{lookups.active_academic_year}</strong> College + Level Price Policy. If a student already has billed hours in this term,
-                      the system posts only the tuition delta and automatically recalculates active scholarships.
+                      <strong>Policy-Driven Billing &amp; Recalculation:</strong> Regular <code>Hours</code> and optional{' '}
+                      <code>Remedial_Hours</code> are multiplied by the{' '}
+                      <strong>{lookups.active_academic_year}</strong> College + Level Price Policy (using <strong>EGP</strong>{' '}
+                      for Egyptian students and <strong>USD</strong> for Non-Egyptian students). Re-uploading posts only the
+                      tuition delta and automatically recalculates active scholarships.
                     </span>
                   </div>
                   <label className="checkbox-label">

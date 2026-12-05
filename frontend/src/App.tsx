@@ -7,7 +7,7 @@ import { ThemeProvider } from './context/ThemeContext';
 import { ToastProvider } from './context/ToastContext';
 import { LookupsProvider } from './context/LookupsContext';
 import { api } from './utils/api';
-import { clearAuthStorage, getToken, isTokenExpired, logoutSession, normalizeAppRole, normalizeRole } from './utils/auth';
+import { clearAuthStorage, getToken, isAccountantOrAdmin, isAdmin, isTokenExpired, logoutSession, normalizeAppRole, normalizeRole } from './utils/auth';
 import { exchangeIncomingSsoTicket } from './utils/sso';
 
 const Dashboard = lazy(() => import('./pages/Dashboard'));
@@ -125,11 +125,23 @@ const AppLayout = ({ children }: { children: React.ReactNode }) => {
   );
 };
 
-const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
+const ProtectedRoute = ({
+  children,
+  minRole,
+}: {
+  children: React.ReactNode;
+  minRole?: 'accountant' | 'admin';
+}) => {
   const token = getToken();
   if (!token || isTokenExpired(token)) {
     clearAuthStorage();
     return <Navigate to="/login" replace />;
+  }
+  if (minRole === 'admin' && !isAdmin()) {
+    return <Navigate to="/dashboard" replace />;
+  }
+  if (minRole === 'accountant' && !isAccountantOrAdmin()) {
+    return <Navigate to="/dashboard" replace />;
   }
   return <AppLayout>{children}</AppLayout>;
 };
@@ -172,8 +184,8 @@ function App() {
               <Route path="/d365" element={<ProtectedRoute><D365Export /></ProtectedRoute>} />
               <Route path="/reconciliation" element={<ProtectedRoute><Reconciliation /></ProtectedRoute>} />
               <Route path="/bulk" element={<ProtectedRoute><BulkOperations /></ProtectedRoute>} />
-              <Route path="/batches" element={<ProtectedRoute><BatchManagement /></ProtectedRoute>} />
-              <Route path="/admin" element={<ProtectedRoute><Admin /></ProtectedRoute>} />
+              <Route path="/batches" element={<ProtectedRoute minRole="accountant"><BatchManagement /></ProtectedRoute>} />
+              <Route path="/admin" element={<ProtectedRoute minRole="admin"><Admin /></ProtectedRoute>} />
               <Route path="/explorer" element={<ProtectedRoute><StudentExplorer /></ProtectedRoute>} />
               <Route path="*" element={<Navigate to="/dashboard" replace />} />
             </Routes>

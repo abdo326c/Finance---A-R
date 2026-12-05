@@ -48,6 +48,7 @@ DEFAULT_SYSTEM_CONFIGS = {
     "DEFAULT_YEAR": "2026",
     "ACTIVE_ACADEMIC_YEAR": "2025/2026",
     "ACTIVE_TERM": "Spring",
+    "USD_TO_EGP": "50.0",
 }
 
 
@@ -164,6 +165,33 @@ def migrate_via_turso_http(turso_url: str, auth_token: str) -> None:
             alter_stmts.append({"sql": "ALTER TABLE students ADD COLUMN use_custom_rate BOOLEAN DEFAULT FALSE"})
         alter_stmts.append({"sql": "CREATE INDEX IF NOT EXISTS ix_student_level ON students (level)"})
         _execute_turso_http(pipeline_url, auth_token, alter_stmts)
+
+    for tbl_name, new_cols in (
+        ("transactions", [("remedial_hours_change", "FLOAT DEFAULT 0")]),
+        ("tuition_price_policies", [
+            ("price_per_hr_usd", "FLOAT"),
+            ("remedial_price_per_hr", "FLOAT"),
+            ("remedial_price_per_hr_usd", "FLOAT"),
+        ]),
+    ):
+        cols_res = _execute_turso_http(
+            pipeline_url,
+            auth_token,
+            [{"sql": f"PRAGMA table_info({tbl_name})"}],
+        )
+        col_names = {
+            row[1]["value"]
+            for row in cols_res[0]["response"]["result"].get("rows", [])
+            if len(row) > 1 and row[1].get("value")
+        }
+        if col_names:
+            alters = [
+                {"sql": f"ALTER TABLE {tbl_name} ADD COLUMN {col} {ctype}"}
+                for col, ctype in new_cols
+                if col not in col_names
+            ]
+            if alters:
+                _execute_turso_http(pipeline_url, auth_token, alters)
 
     # Optionally seed initial users only if system_users is empty
     admin_pw = os.getenv("SEED_ADMIN_PW", "").strip()

@@ -8,6 +8,7 @@ from sqlalchemy import text, bindparam
 from models import get_db
 from api.auth import get_current_user
 import fawry_bridge
+from helpers import get_usd_to_egp_rate, is_egyptian_nationality
 from export_utils import dataframe_to_compressed_excel
 from security import safe_filename, sanitize_dataframe_for_excel
 
@@ -65,6 +66,44 @@ def _overlay_and_filter_report_df(
             ]
     if cols and college_col and college_col in df.columns:
         df = df[df[college_col].isin(cols)].reset_index(drop=True)
+    return df
+
+
+def _attach_currency_and_egp_columns(
+    df: pd.DataFrame,
+    id_col: str,
+    usd_to_egp: float,
+    convert_cols: list[tuple[str, str]],
+) -> pd.DataFrame:
+    if df.empty:
+        if "_local_nationality" in df.columns:
+            df = df.drop(columns=["_local_nationality"])
+        return df
+
+    fawry_dir = fawry_bridge.get_student_directory()
+    local_nats = df["_local_nationality"].tolist() if "_local_nationality" in df.columns else [None] * len(df)
+    if "_local_nationality" in df.columns:
+        df = df.drop(columns=["_local_nationality"])
+
+    sids = pd.to_numeric(df[id_col], errors="coerce") if id_col in df.columns else [None] * len(df)
+    currencies: list[str] = []
+    fx_rates: list[float] = []
+    for sid, loc_nat in zip(sids, local_nats):
+        fs = fawry_dir.get(int(sid)) if pd.notna(sid) else None
+        eff_nat = getattr(fs, "nationality", None) or loc_nat
+        if is_egyptian_nationality(eff_nat):
+            currencies.append("EGP")
+            fx_rates.append(1.0)
+        else:
+            currencies.append("USD")
+            fx_rates.append(float(usd_to_egp))
+
+    df["Currency"] = currencies
+    df["FX Rate"] = fx_rates
+    fx_series = pd.Series(fx_rates, index=df.index, dtype="float64")
+    for src_col, egp_col in convert_cols:
+        if src_col in df.columns:
+            df[egp_col] = (pd.to_numeric(df[src_col], errors="coerce").fillna(0.0) * fx_series).round(2)
     return df
 
 
@@ -133,6 +172,7 @@ def generate_report_df(
             )
             SELECT a.student_id AS "ID", s.name AS "Student Name", s.level AS "Level", s.college AS "College",
                 s.email AS "Email",
+                s.nationality AS "_local_nationality",
                 COALESCE(ls.status,'Not Set') AS "Current Status",
                 COALESCE(s.price_per_hr, 0) AS "Price/Hr",
                 COALESCE(SUM(t.hours_change),0) AS "Reg. Hours",
@@ -153,7 +193,7 @@ def generate_report_df(
                     (:s_cnt=0 AND COALESCE(ls.status,'Not Set') != 'Test')
                     OR (:s_cnt>0 AND COALESCE(ls.status,'Not Set') IN :stats)
                 )
-            GROUP BY a.student_id,s.name,s.level,s.college,s.email,s.price_per_hr,ls.status
+            GROUP BY a.student_id,s.name,s.level,s.college,s.email,s.nationality,s.price_per_hr,ls.status
             HAVING COUNT(t.id) > 0 OR (:t_cnt=0 AND :y_cnt=0 AND COALESCE(SUM(t.debit)-SUM(t.credit),0) != 0)
             ORDER BY a.student_id
         """).bindparams(
@@ -166,9 +206,21 @@ def generate_report_df(
         df = _overlay_and_filter_report_df(
             df, cols, id_col="ID", name_col="Student Name", college_col="College", email_col="Email"
         )
+        usd_to_egp = get_usd_to_egp_rate(db)
+        df = _attach_currency_and_egp_columns(
+            df,
+            id_col="ID",
+            usd_to_egp=usd_to_egp,
+            convert_cols=[
+                ("Tuition Billed", "Tuition Billed (EGP)"),
+                ("Payments", "Payments (EGP)"),
+                ("Balance", "Balance (EGP)"),
+            ],
+        )
         if not df.empty:
             num_cols = ["Price/Hr","Reg. Hours","Tuition Billed","Other Fees",
-                        "Discounts","Payments","Adjustments","Balance"]
+                        "Discounts","Payments","Adjustments","Balance",
+                        "Tuition Billed (EGP)","Payments (EGP)","Balance (EGP)"]
             totals = {}
             for c in df.columns:
                 if c in num_cols:
@@ -194,6 +246,7 @@ def generate_report_df(
                 FROM student_statuses
             )
             SELECT t.student_id AS "ID", s.name AS "Student Name", s.level AS "Level", s.college AS "College",
+                s.nationality AS "_local_nationality",
                 COALESCE(ls.status,'Not Set') AS "Current Status",
                 COALESCE(SUM(t.hours_change),0) AS "CH Changed",
                 COALESCE(SUM(CASE WHEN t.transaction_type IN ('Invoice','Bulk Invoices (Tuition)') THEN t.debit ELSE 0 END),0) AS "Tuition Billed",
@@ -213,7 +266,7 @@ def generate_report_df(
                     OR (:s_cnt>0 AND COALESCE(ls.status,'Not Set') IN :stats)
                 )
                 AND t.entry_date BETWEEN :s_date AND :e_date
-            GROUP BY t.student_id,s.name,s.level,s.college,ls.status
+            GROUP BY t.student_id,s.name,s.level,s.college,s.nationality,ls.status
             HAVING COALESCE(SUM(t.debit),0)>0 OR COALESCE(SUM(t.credit),0)>0
             ORDER BY t.student_id
         """).bindparams(
@@ -224,9 +277,21 @@ def generate_report_df(
         )
         df = fetch_df(db, sql, params)
         df = _overlay_and_filter_report_df(df, cols, id_col="ID", name_col="Student Name", college_col="College")
+        usd_to_egp = get_usd_to_egp_rate(db)
+        df = _attach_currency_and_egp_columns(
+            df,
+            id_col="ID",
+            usd_to_egp=usd_to_egp,
+            convert_cols=[
+                ("Tuition Billed", "Tuition Billed (EGP)"),
+                ("Payments Received", "Payments Received (EGP)"),
+                ("Net Period Change", "Net Period Change (EGP)"),
+            ],
+        )
         if not df.empty:
             num_cols = ["CH Changed","Tuition Billed","Other Fees","New Discounts",
-                        "Payments Received","Adjustments","Net Period Change"]
+                        "Payments Received","Adjustments","Net Period Change",
+                        "Tuition Billed (EGP)","Payments Received (EGP)","Net Period Change (EGP)"]
             totals = {}
             for c in df.columns:
                 if c in num_cols:
@@ -252,6 +317,7 @@ def generate_report_df(
                 FROM student_statuses
             )
             SELECT t.student_id AS "Student ID", s.name AS "Student Name", s.level AS "Level", s.college AS "College",
+                s.nationality AS "_local_nationality",
                 COALESCE(ls.status,'Not Set') AS "Current Status",
                 t.reference_no AS "Ref No", t.entry_date AS "Date", t.term AS "Term", t.academic_year AS "Year",
                 t.description AS "Description", t.hours_change AS "Hours", t.debit AS "Debit", t.credit AS "Credit"
@@ -274,7 +340,14 @@ def generate_report_df(
             bindparam('lvls', expanding=True)
         )
         df = fetch_df(db, sql, params)
-        return _overlay_and_filter_report_df(df, cols, id_col="Student ID", name_col="Student Name", college_col="College")
+        df = _overlay_and_filter_report_df(df, cols, id_col="Student ID", name_col="Student Name", college_col="College")
+        usd_to_egp = get_usd_to_egp_rate(db)
+        return _attach_currency_and_egp_columns(
+            df,
+            id_col="Student ID",
+            usd_to_egp=usd_to_egp,
+            convert_cols=[("Debit", "Debit (EGP)"), ("Credit", "Credit (EGP)")],
+        )
         
     else:
         raise ValueError("Invalid format")
@@ -303,7 +376,8 @@ def get_report_data(
         
     return {
         "columns": df.columns.tolist() if not df.empty else [],
-        "data": df.fillna("").to_dict(orient="records") if not df.empty else []
+        "data": df.fillna("").to_dict(orient="records") if not df.empty else [],
+        "usd_to_egp": get_usd_to_egp_rate(db),
     }
 
 

@@ -15,6 +15,7 @@ from config import VALID_COLLEGES, VALID_LEVELS, VALID_STATUSES, VALID_TERMS, ge
 from helpers import (
     academic_year_label_to_tx_year,
     get_active_academic_period,
+    get_usd_to_egp_rate,
     normalize_academic_year_label,
 )
 from models import (
@@ -40,6 +41,10 @@ class ConfigUpdate(BaseModel):
 class ActivePeriodUpdate(BaseModel):
     academic_year: str
     term: str
+
+
+class UsdRateUpdate(BaseModel):
+    usd_to_egp: float
 
 
 def _upsert_system_config(db: Session, key: str, value: str) -> None:
@@ -84,6 +89,7 @@ def get_lookups(current_user=Depends(get_current_user), db: Session = Depends(ge
         "active_academic_year": active_period["academic_year"],
         "active_term": active_period["term"],
         "active_tx_year": active_period["tx_year"],
+        "usd_to_egp": with_db_retry(lambda: get_usd_to_egp_rate(db)),
     }
 
 
@@ -133,6 +139,37 @@ def update_active_period_endpoint(
         "academic_year": ay_label,
         "term": term_val,
         "tx_year": tx_year,
+    }
+
+
+@router.get("/usd-rate")
+def get_usd_rate_endpoint(current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+    return {"usd_to_egp": with_db_retry(lambda: get_usd_to_egp_rate(db))}
+
+
+@router.put("/usd-rate")
+def update_usd_rate_endpoint(
+    data: UsdRateUpdate,
+    current_user=Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    if data.usd_to_egp is None or float(data.usd_to_egp) <= 0:
+        raise HTTPException(status_code=400, detail="USD exchange rate must be greater than 0.")
+    rate_val = round(float(data.usd_to_egp), 4)
+    _upsert_system_config(db, "USD_TO_EGP", str(rate_val))
+    write_audit(
+        db,
+        current_user.username,
+        "SET_USD_RATE",
+        "USD_TO_EGP",
+        f"1 USD = {rate_val:g} EGP",
+    )
+    db.commit()
+    get_dynamic_configs.cache_clear()
+    get_static_lookups.cache_clear()
+    return {
+        "usd_to_egp": rate_val,
+        "message": f"USD exchange rate updated to 1 USD = {rate_val:,.4g} EGP.",
     }
 
 

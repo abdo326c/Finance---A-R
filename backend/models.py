@@ -284,6 +284,7 @@ class Transaction(Base):
     pc_receipt_number       = Column(String, nullable=True)
     
     hours_change     = Column(Float, default=0.0)
+    remedial_hours_change = Column(Float, default=0.0, server_default="0")
     debit            = Column(Float, default=0)
     credit           = Column(Float, default=0)
     entry_date       = Column(Date, nullable=False)
@@ -356,7 +357,10 @@ class TuitionPricePolicy(Base):
     academic_year = Column(String, nullable=False)
     college       = Column(String, nullable=False)
     level         = Column(String, nullable=False)
-    price_per_hr  = Column(Float, nullable=False)
+    price_per_hr  = Column(Float, nullable=False, default=0.0)
+    price_per_hr_usd = Column(Float, nullable=True)
+    remedial_price_per_hr = Column(Float, nullable=True)
+    remedial_price_per_hr_usd = Column(Float, nullable=True)
     notes         = Column(String, nullable=True)
     updated_by    = Column(String, nullable=True)
     updated_at    = Column(DateTime, server_default=func.now(), onupdate=func.now())
@@ -433,6 +437,15 @@ def run_migrations():
                     conn.execute(text("ALTER TABLE transactions ADD COLUMN pc_charge_credit_number VARCHAR NULL"))
                 if "pc_receipt_number" not in tx_cols:
                     conn.execute(text("ALTER TABLE transactions ADD COLUMN pc_receipt_number VARCHAR NULL"))
+                if "remedial_hours_change" not in tx_cols:
+                    conn.execute(text("ALTER TABLE transactions ADD COLUMN remedial_hours_change FLOAT DEFAULT 0"))
+
+        if "tuition_price_policies" in table_names:
+            pol_cols = [c["name"] for c in inspector.get_columns("tuition_price_policies")]
+            with engine.begin() as conn:
+                for col_name in ("price_per_hr_usd", "remedial_price_per_hr", "remedial_price_per_hr_usd"):
+                    if col_name not in pol_cols:
+                        conn.execute(text(f"ALTER TABLE tuition_price_policies ADD COLUMN {col_name} FLOAT NULL"))
             
             # Enable pg_trgm for fast ILIKE searches (if PostgreSQL)
             if "postgres" in DB_URL:

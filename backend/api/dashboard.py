@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from api.auth import get_current_user
 import fawry_bridge
-from helpers import normalize_student_level
+from helpers import get_usd_to_egp_rate, is_egyptian_nationality, normalize_student_level
 from models import StudentStatus, get_db
 from security import with_db_retry
 
@@ -51,6 +51,7 @@ def get_dashboard_data(
         SELECT a.student_id AS "student_id",
             s.college AS "local_college",
             s.level AS "local_level",
+            s.nationality AS "local_nationality",
             COALESCE(SUM(CASE WHEN t.transaction_type IN ('Invoice','Bulk Invoices (Tuition)') THEN t.debit ELSE 0 END), 0.0) AS "Tuition_Billed",
             COALESCE(SUM(CASE WHEN t.transaction_type IN ('Other Fees','Bulk Other Fees') THEN t.debit ELSE 0 END), 0.0) AS "Other_Fees",
             COALESCE(SUM(CASE WHEN t.transaction_type IN ('Discount','Bulk Scholarships') THEN t.credit - t.debit ELSE 0 END), 0.0) AS "Discounts",
@@ -65,12 +66,13 @@ def get_dashboard_data(
             AND (:tf = 'All Terms' OR t.term = :tf)
             AND (:yf = 'All Years' OR t.academic_year = :yv)
         WHERE COALESCE(ls.status, 'Not Set') != 'Test'
-        GROUP BY a.student_id, s.college, s.level
+        GROUP BY a.student_id, s.college, s.level, s.nationality
     """)
 
     params = {"tf": term, "yf": year, "yv": year_val}
     rows = with_db_retry(lambda: db.execute(per_student_sql, params).mappings().all())
     fawry_dir = fawry_bridge.get_student_directory()
+    usd_to_egp = with_db_retry(lambda: get_usd_to_egp_rate(db))
 
     gross_billed = 0.0
     total_discounts = 0.0
@@ -96,13 +98,16 @@ def get_dashboard_data(
         if level != "All Levels" and eff_level != level:
             continue
 
-        tuition_billed = float(r["Tuition_Billed"] or 0.0)
-        other_fees = float(r["Other_Fees"] or 0.0)
-        discounts = float(r["Discounts"] or 0.0)
-        payments = float(r["Payments"] or 0.0)
-        row_debit = float(r["Total_Debit"] or 0.0)
-        row_credit = float(r["Total_Credit"] or 0.0)
-        net_row = float(r["Net_Balance"] or 0.0)
+        eff_nationality = getattr(fs, "nationality", None) or r["local_nationality"]
+        fx = 1.0 if is_egyptian_nationality(eff_nationality) else usd_to_egp
+
+        tuition_billed = float(r["Tuition_Billed"] or 0.0) * fx
+        other_fees = float(r["Other_Fees"] or 0.0) * fx
+        discounts = float(r["Discounts"] or 0.0) * fx
+        payments = float(r["Payments"] or 0.0) * fx
+        row_debit = float(r["Total_Debit"] or 0.0) * fx
+        row_credit = float(r["Total_Credit"] or 0.0) * fx
+        net_row = float(r["Net_Balance"] or 0.0) * fx
 
         gross_billed += tuition_billed + other_fees
         total_discounts += discounts
@@ -170,4 +175,5 @@ def get_dashboard_data(
     return {
         "metrics": metrics,
         "breakdown": breakdown,
+        "usd_to_egp": usd_to_egp,
     }
