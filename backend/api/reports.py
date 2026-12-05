@@ -1,4 +1,5 @@
 import io
+from types import SimpleNamespace
 import pandas as pd
 from typing import List, Optional
 from fastapi import APIRouter, Depends, Query, Response, HTTPException
@@ -8,7 +9,15 @@ from sqlalchemy import text, bindparam
 from models import get_db
 from api.auth import get_current_user
 import fawry_bridge
-from helpers import get_usd_to_egp_rate, is_egyptian_nationality
+from helpers import (
+    get_active_academic_period,
+    get_usd_to_egp_rate,
+    infer_student_level,
+    is_egyptian_nationality,
+    load_policy_map_for_year,
+    resolve_student_tuition_rates,
+    tx_year_to_academic_year_label,
+)
 from export_utils import dataframe_to_compressed_excel
 from security import safe_filename, sanitize_dataframe_for_excel
 
@@ -173,9 +182,13 @@ def generate_report_df(
             SELECT a.student_id AS "ID", s.name AS "Student Name", s.level AS "Level", s.college AS "College",
                 s.email AS "Email",
                 s.nationality AS "_local_nationality",
+                s.admit_year AS "_admit_year",
+                s.use_custom_rate AS "_use_custom_rate",
+                s.program AS "_local_program",
                 COALESCE(ls.status,'Not Set') AS "Current Status",
                 COALESCE(s.price_per_hr, 0) AS "Price/Hr",
                 COALESCE(SUM(t.hours_change),0) AS "Reg. Hours",
+                COALESCE(SUM(t.remedial_hours_change),0) AS "_remedial_hours",
                 COALESCE(SUM(CASE WHEN t.transaction_type IN ('Invoice','Bulk Invoices (Tuition)') THEN t.debit ELSE 0 END),0) AS "Tuition Billed",
                 COALESCE(SUM(CASE WHEN t.transaction_type IN ('Other Fees','Bulk Other Fees') THEN t.debit ELSE 0 END),0) AS "Other Fees",
                 COALESCE(SUM(CASE WHEN t.transaction_type IN ('Discount','Bulk Scholarships') THEN t.credit-t.debit ELSE 0 END),0) AS "Discounts",
@@ -193,7 +206,7 @@ def generate_report_df(
                     (:s_cnt=0 AND COALESCE(ls.status,'Not Set') != 'Test')
                     OR (:s_cnt>0 AND COALESCE(ls.status,'Not Set') IN :stats)
                 )
-            GROUP BY a.student_id,s.name,s.level,s.college,s.email,s.nationality,s.price_per_hr,ls.status
+            GROUP BY a.student_id,s.name,s.level,s.college,s.email,s.nationality,s.admit_year,s.use_custom_rate,s.program,s.price_per_hr,ls.status
             HAVING COUNT(t.id) > 0 OR (:t_cnt=0 AND :y_cnt=0 AND COALESCE(SUM(t.debit)-SUM(t.credit),0) != 0)
             ORDER BY a.student_id
         """).bindparams(
@@ -206,6 +219,66 @@ def generate_report_df(
         df = _overlay_and_filter_report_df(
             df, cols, id_col="ID", name_col="Student Name", college_col="College", email_col="Email"
         )
+        has_remedial = False
+        if not df.empty:
+            if len(terms) == 1 and len(years) == 1:
+                target_ay_label = tx_year_to_academic_year_label(terms[0], years[0])
+            else:
+                target_ay_label = get_active_academic_period(db)["academic_year"]
+            policy_map = load_policy_map_for_year(db, target_ay_label)
+            fawry_dir = fawry_bridge.get_student_directory()
+
+            resolved_levels: list[Optional[str]] = []
+            resolved_prices: list[float] = []
+            reg_hours_list: list[float] = []
+            remedial_hours_list: list[float] = []
+            remedial_prices_list: list[float] = []
+
+            for _, r in df.iterrows():
+                sid_val = pd.to_numeric(r["ID"], errors="coerce")
+                sid_int = int(sid_val) if pd.notna(sid_val) else 0
+                fs = fawry_dir.get(sid_int)
+                eff_prog = (fs.program if fs and fs.program else None) or r.get("_local_program")
+                eff_lvl = infer_student_level(r.get("Level"), program=eff_prog)
+                eff_nat = getattr(fs, "nationality", None) or r.get("_local_nationality")
+                admit_raw = r.get("_admit_year")
+                admit_val = int(admit_raw) if pd.notna(admit_raw) else None
+                rate_target = SimpleNamespace(
+                    id=sid_int,
+                    college=r.get("College"),
+                    level=eff_lvl,
+                    program=eff_prog,
+                    nationality=eff_nat,
+                    admit_year=admit_val,
+                    price_per_hr=float(r.get("Price/Hr") or 0.0),
+                    use_custom_rate=bool(r.get("_use_custom_rate")) if pd.notna(r.get("_use_custom_rate")) else False,
+                )
+                rates = resolve_student_tuition_rates(rate_target, target_ay_label, policy_map)
+                reg_rate = float(rates["regular_rate"]) if rates["regular_rate"] is not None else float(r.get("Price/Hr") or 0.0)
+                rem_hrs = max(0.0, float(r.get("_remedial_hours") or 0.0))
+                rem_rate = float(rates["remedial_rate"] or 0.0) if rem_hrs > 0 else 0.0
+                total_hrs = max(0.0, float(r.get("Reg. Hours") or 0.0))
+                reg_hrs = round(max(0.0, total_hrs - rem_hrs), 4)
+
+                resolved_levels.append(eff_lvl)
+                resolved_prices.append(round(reg_rate, 2))
+                reg_hours_list.append(reg_hrs)
+                remedial_hours_list.append(round(rem_hrs, 4))
+                remedial_prices_list.append(round(rem_rate, 2))
+
+            df["Level"] = resolved_levels
+            df["Price/Hr"] = resolved_prices
+            df["Reg. Hours"] = reg_hours_list
+            has_remedial = any(rh > 0 for rh in remedial_hours_list)
+            if has_remedial:
+                reg_idx = list(df.columns).index("Reg. Hours")
+                df.insert(reg_idx + 1, "Remedial Price/Hr", remedial_prices_list)
+                df.insert(reg_idx + 2, "Remedial Credit Hours", remedial_hours_list)
+
+        drop_helpers = [c for c in ("_admit_year", "_use_custom_rate", "_local_program", "_remedial_hours") if c in df.columns]
+        if drop_helpers:
+            df = df.drop(columns=drop_helpers)
+
         usd_to_egp = get_usd_to_egp_rate(db)
         df = _attach_currency_and_egp_columns(
             df,
@@ -218,9 +291,11 @@ def generate_report_df(
             ],
         )
         if not df.empty:
-            num_cols = ["Price/Hr","Reg. Hours","Tuition Billed","Other Fees",
+            num_cols = ["Reg. Hours","Tuition Billed","Other Fees",
                         "Discounts","Payments","Adjustments","Balance",
                         "Tuition Billed (EGP)","Payments (EGP)","Balance (EGP)"]
+            if has_remedial:
+                num_cols.append("Remedial Credit Hours")
             totals = {}
             for c in df.columns:
                 if c in num_cols:
