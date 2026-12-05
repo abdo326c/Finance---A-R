@@ -11,6 +11,7 @@ from sqlalchemy import func, case, and_
 
 from models import get_db, Student, Transaction, write_audit, next_ref_block, DisputeLog
 from api.auth import get_current_user, require_editor
+import fawry_bridge
 from security import read_upload_bounded
 
 logger = logging.getLogger(__name__)
@@ -144,7 +145,8 @@ def analyze_reconciliation(
     for sid, details in ext_students.items():
         details["net_balance"] = details["charges"] - details["discounts"] - details["payments"]
 
-    local_active_student_ids = {str(s.id) for s in db.query(Student.id).all()}
+    fawry_dir = fawry_bridge.get_student_directory()
+    local_active_student_ids = {str(s.id) for s in db.query(Student.id).all()} | {str(sid) for sid in fawry_dir.keys()}
     
     is_local_only = "Active Local Student" in cohort_scope
     if is_local_only:
@@ -156,23 +158,25 @@ def analyze_reconciliation(
     pay_types = ['Payment Receipt', 'Bulk Payments', 'Payment']
     loc_agg = (
         db.query(
-            Student.id,
+            Transaction.student_id,
             Student.name,
             func.sum(case((Transaction.transaction_type.notin_(disc_types + pay_types), Transaction.debit - Transaction.credit), else_=0.0)).label("charges"),
             func.sum(case((Transaction.transaction_type.in_(disc_types), Transaction.credit - Transaction.debit), else_=0.0)).label("discounts"),
             func.sum(case((Transaction.transaction_type.in_(pay_types), Transaction.credit - Transaction.debit), else_=0.0)).label("payments")
         )
         .select_from(Transaction)
-        .join(Student, Transaction.student_id == Student.id)
+        .outerjoin(Student, Transaction.student_id == Student.id)
         .filter(Transaction.term == target_term, Transaction.academic_year == target_year)
-        .group_by(Student.id, Student.name)
+        .group_by(Transaction.student_id, Student.name)
         .all()
     )
     
     for sid, name, chg, disc, pay in loc_agg:
         sid_str = str(sid)
+        fs = fawry_dir.get(int(sid))
+        eff_name = (fs.full_name if fs and fs.full_name else None) or name or f"Student {sid}"
         local_students[sid_str] = {
-            "name": name,
+            "name": eff_name,
             "charges": float(chg or 0.0),
             "discounts": float(disc or 0.0),
             "payments": float(pay or 0.0),
@@ -308,9 +312,10 @@ def resolve_discrepancy(
     current_user = Depends(require_editor),
     db: Session = Depends(get_db)
 ):
-    student = db.query(Student).filter_by(id=req.student_id).first()
+    fawry_bridge.assert_periods_unlocked([datetime.date.today()])
+    student = fawry_bridge.ensure_ar_student_stub(db, req.student_id)
     if not student:
-        raise HTTPException(status_code=404, detail="Student not found in local DB.")
+        raise HTTPException(status_code=404, detail="Student not found in local DB or Fawry master.")
         
     start_ref_num = next_ref_block(db, 1)
     

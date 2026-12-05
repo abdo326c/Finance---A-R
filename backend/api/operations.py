@@ -15,6 +15,7 @@ from helpers import (
     tx_year_to_academic_year_label,
 )
 from api.auth import get_current_user, require_editor
+import fawry_bridge
 
 ALLOWED_ACTIONS = {
     "Payment Receipt",
@@ -58,12 +59,19 @@ def preview_student(
     db: Session = Depends(get_db), 
     current_user=Depends(get_current_user)
 ):
-    student = db.get(Student, student_id)
-    if not student:
+    local_student = db.get(Student, student_id)
+    fawry_student = fawry_bridge.get_student(student_id)
+    if not local_student and not fawry_student:
         raise HTTPException(status_code=404, detail="Student not found")
+
+    merged = fawry_bridge.merge_student_view(
+        student_id,
+        local_student,
+        {student_id: fawry_student} if fawry_student else {},
+    )
         
     schs = db.query(StudentScholarship, ScholarshipType).join(ScholarshipType).filter(
-        StudentScholarship.student_id == student.id,
+        StudentScholarship.student_id == student_id,
         StudentScholarship.term == term,
         StudentScholarship.academic_year == year,
         StudentScholarship.is_active == True
@@ -78,11 +86,20 @@ def preview_student(
         })
 
     ay_label = tx_year_to_academic_year_label(term, year)
-    eff_rate, rate_source = get_student_effective_rate(db, student, ay_label)
+    rate_target = local_student
+    if rate_target is None or not rate_target.college:
+        from types import SimpleNamespace
+        rate_target = SimpleNamespace(
+            college=merged["college"],
+            level=local_student.level if local_student else None,
+            price_per_hr=merged["price_per_hr"],
+            use_custom_rate=bool(getattr(local_student, "use_custom_rate", False)) if local_student else False,
+        )
+    eff_rate, rate_source = get_student_effective_rate(db, rate_target, ay_label)
     existing_hours = float(
         db.query(func.coalesce(func.sum(Transaction.hours_change), 0.0))
         .filter(
-            Transaction.student_id == student.id,
+            Transaction.student_id == student_id,
             Transaction.term == term,
             Transaction.academic_year == year,
             Transaction.transaction_type.in_(TUITION_TX_TYPES),
@@ -92,16 +109,16 @@ def preview_student(
     )
 
     return {
-        "id": student.id,
-        "name": student.name,
-        "level": student.level,
-        "college": student.college,
-        "program": student.program,
+        "id": merged["id"],
+        "name": merged["name"],
+        "level": local_student.level if local_student else None,
+        "college": merged["college"],
+        "program": merged["program"],
         "price_per_hr": eff_rate or 0.0,
         "rate_source": rate_source,
         "academic_year_label": ay_label,
-        "student_stored_rate": student.price_per_hr or 0.0,
-        "use_custom_rate": bool(getattr(student, "use_custom_rate", False)),
+        "student_stored_rate": merged["price_per_hr"] or 0.0,
+        "use_custom_rate": bool(getattr(local_student, "use_custom_rate", False)) if local_student else False,
         "existing_hours": existing_hours,
         "scholarships": scholarships
     }
@@ -116,19 +133,34 @@ def process_transaction(
     if action not in ALLOWED_ACTIONS:
         raise HTTPException(status_code=400, detail=f"Invalid action_type '{action}'.")
 
-    student = db.get(Student, req.student_id)
+    fawry_bridge.assert_periods_unlocked([req.date])
+
+    student = fawry_bridge.ensure_ar_student_stub(db, req.student_id)
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
 
     ay_label = tx_year_to_academic_year_label(req.term, req.year)
     rate = float(student.price_per_hr or 0.0)
     if action in ("Invoice", "Credit Hours Adjustment"):
-        resolved_rate, _rate_source = get_student_effective_rate(db, student, ay_label)
+        rate_target = student
+        eff_college = student.college
+        if not eff_college:
+            fs = fawry_bridge.get_student(req.student_id)
+            eff_college = fs.college if fs else None
+            if eff_college:
+                from types import SimpleNamespace
+                rate_target = SimpleNamespace(
+                    college=eff_college,
+                    level=student.level,
+                    price_per_hr=student.price_per_hr,
+                    use_custom_rate=bool(getattr(student, "use_custom_rate", False)),
+                )
+        resolved_rate, _rate_source = get_student_effective_rate(db, rate_target, ay_label)
         if resolved_rate is None or resolved_rate <= 0:
             raise HTTPException(
                 status_code=400,
                 detail=(
-                    f"No tuition price policy found for college '{student.college}' "
+                    f"No tuition price policy found for college '{eff_college}' "
                     f"(level '{student.level or 'UNSET'}') in {ay_label}, and student has no fallback rate."
                 ),
             )

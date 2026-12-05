@@ -1,6 +1,25 @@
 import { api, clearApiCache } from './api';
 
-export type UserRole = 'Admin' | 'Editor' | 'Viewer';
+export type UserRole = 'admin' | 'accountant' | 'operator' | 'viewer';
+
+const ROLE_LABELS: Record<UserRole, string> = {
+  admin: 'Admin',
+  accountant: 'Accountant',
+  operator: 'Operator',
+  viewer: 'Viewer',
+};
+
+export function normalizeRole(raw?: string | null): UserRole {
+  const r = String(raw || '').trim().toLowerCase();
+  if (r === 'admin') return 'admin';
+  if (r === 'accountant') return 'accountant';
+  if (r === 'operator' || r === 'editor') return 'operator';
+  return 'viewer';
+}
+
+export function formatRoleLabel(role: UserRole): string {
+  return ROLE_LABELS[role] ?? 'Viewer';
+}
 
 export function getToken(): string | null {
   return localStorage.getItem('token');
@@ -39,26 +58,31 @@ export function isTokenExpired(token: string): boolean {
 export function getUserRole(): UserRole {
   try {
     const storedRole = localStorage.getItem('user_role');
-    if (storedRole === 'Admin' || storedRole === 'Editor' || storedRole === 'Viewer') {
-      return storedRole;
+    if (storedRole) {
+      return normalizeRole(storedRole);
     }
     const token = getToken();
-    if (!token) return 'Viewer';
+    if (!token) return 'viewer';
     const payload = JSON.parse(atob(token.split('.')[1])) as { role?: string };
-    if (payload.role === 'Admin' || payload.role === 'Editor' || payload.role === 'Viewer') {
-      return payload.role;
+    if (payload.role) {
+      return normalizeRole(payload.role);
     }
-    return 'Viewer';
+    return 'viewer';
   } catch {
-    return 'Viewer';
+    return 'viewer';
   }
 }
 
 export function isAdmin(): boolean {
-  return getUserRole() === 'Admin';
+  return getUserRole() === 'admin';
+}
+
+export function isAccountantOrAdmin(): boolean {
+  const role = getUserRole();
+  return role === 'admin' || role === 'accountant';
 }
 
 export function isEditorOrAdmin(): boolean {
   const role = getUserRole();
-  return role === 'Admin' || role === 'Editor';
+  return role === 'admin' || role === 'accountant' || role === 'operator';
 }

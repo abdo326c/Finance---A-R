@@ -4,6 +4,7 @@ export const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000';
 
 const RETRY_DELAYS_MS = [200, 600, 1400];
+const WRITE_RETRY_DELAYS_MS = [350, 800, 1600];
 const TRANSIENT_STATUSES = new Set([502, 503, 504]);
 
 interface CacheEntry<T = unknown> {
@@ -71,9 +72,22 @@ api.interceptors.response.use(
     const method = (cfg?.method || 'get').toLowerCase();
     const retryCount = cfg?.__retryCount ?? 0;
     const status = error.response?.status;
+    const headers = error.response?.headers as Record<string, string | undefined> | undefined;
+    const detail = String((error.response?.data as { detail?: string } | undefined)?.detail || '');
+    const isRetryableDbLock =
+      status === 503 &&
+      (headers?.['x-db-retryable'] === '1' || detail.toLowerCase().includes('temporarily busy'));
     const isTransient = !error.response || TRANSIENT_STATUSES.has(status ?? 0);
 
-    // Retry ONLY idempotent GET requests on transient errors/timeouts
+    // Safe to retry writes ONLY when the backend explicitly rolled back on a DB lock
+    if (cfg && isRetryableDbLock && retryCount < WRITE_RETRY_DELAYS_MS.length) {
+      cfg.__retryCount = retryCount + 1;
+      const jitter = Math.floor(Math.random() * 120);
+      await new Promise((resolve) => setTimeout(resolve, WRITE_RETRY_DELAYS_MS[retryCount] + jitter));
+      return api.request(cfg);
+    }
+
+    // Retry idempotent GET requests on generic transient errors/timeouts
     if (cfg && method === 'get' && isTransient && retryCount < RETRY_DELAYS_MS.length) {
       cfg.__retryCount = retryCount + 1;
       const jitter = Math.floor(Math.random() * 80);

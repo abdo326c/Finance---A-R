@@ -1,11 +1,12 @@
-import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Search, Download, FileText, Medal, Edit3, Save, User, Users, GraduationCap, Mail, HeartHandshake, AlertTriangle, Calculator, DollarSign, Unlock, Copy, Check } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { ArrowUpRight, Search, Download, FileText, Medal, Edit3, Save, User, Users, GraduationCap, Mail, HeartHandshake, AlertTriangle, Calculator, DollarSign, Unlock, Copy, Check } from 'lucide-react';
 import './StudentExplorer.css';
 import { api } from '../utils/api';
 import { useLookups } from '../context/useLookups';
 import { useToast } from '../context/useToast';
 import { isEditorOrAdmin } from '../utils/auth';
+import { switchToFawryApp } from '../utils/sso';
 import { getApiErrorMessage } from '../utils/apiError';
 import PageHeader from '../components/PageHeader';
 
@@ -42,6 +43,7 @@ interface StudentMasterData {
   sponsor_name: string | null;
   sibling_id: number | string | null;
   general_notes: string | null;
+  identity_source?: string;
 }
 
 interface StudentProfileResponse {
@@ -89,6 +91,8 @@ function getStatusBadgeClass(status: string): string {
 
 export default function StudentExplorer() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const initialSidParam = searchParams.get('sid');
   const { lookups } = useLookups();
   const { toast } = useToast();
   const canEdit = isEditorOrAdmin();
@@ -139,7 +143,7 @@ export default function StudentExplorer() {
     }
   };
 
-  const loadProfile = async (id: number) => {
+  const loadProfile = useCallback(async (id: number) => {
     try {
       const res = await api.get<StudentProfileResponse>(`/api/explorer/profile/${id}`);
       setProfile(res.data);
@@ -155,7 +159,15 @@ export default function StudentExplorer() {
     } catch (e: unknown) {
       toast.error(getApiErrorMessage(e, "Failed to load profile"));
     }
-  };
+  }, [toast]);
+
+  useEffect(() => {
+    if (!initialSidParam || !/^\d+$/.test(initialSidParam.trim())) return;
+    const timer = window.setTimeout(() => {
+      void loadProfile(Number(initialSidParam.trim()));
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [initialSidParam, loadProfile]);
 
   const handleSaveMasterData = async () => {
     if (!profile) return;
@@ -288,6 +300,9 @@ export default function StudentExplorer() {
                         {profile.student.level}
                       </span>
                     )}
+                    {profile.student.identity_source === 'fawry_master' && (
+                      <span className="badge badge-info">Fawry Master</span>
+                    )}
                     <span className={`badge ${getStatusBadgeClass(profile.status)}`}>{profile.status}</span>
                     {profile.financial_status === 'Financial Hold' && (
                       <span className="badge badge-danger">
@@ -357,6 +372,19 @@ export default function StudentExplorer() {
                     <Calculator size={14} /> Post Transaction
                   </button>
                 )}
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  onClick={async () => {
+                    try {
+                      await switchToFawryApp(profile.student.id);
+                    } catch (err: unknown) {
+                      toast.error(getApiErrorMessage(err, 'Unable to open student in Student Payments Database.'));
+                    }
+                  }}
+                >
+                  <ArrowUpRight size={14} /> View Fawry Payments
+                </button>
               </div>
               <button
                 type="button"
@@ -437,6 +465,9 @@ export default function StudentExplorer() {
                           : '—'}
                       </span>
                     </div>
+                    {profile.student.arabic_name && (
+                      <div className="exp-detail-row"><strong>Arabic Name</strong> <span dir="rtl">{profile.student.arabic_name}</span></div>
+                    )}
                     <div className="exp-detail-row"><strong>National ID</strong> <span className="numeric">{profile.student.national_id || '—'}</span></div>
                     <div className="exp-detail-row"><strong>Nationality</strong> <span>{profile.student.nationality || '—'}</span></div>
                     <div className="exp-detail-row"><strong>Birth Date</strong> <span className="numeric">{profile.student.birth_date || '—'}</span></div>

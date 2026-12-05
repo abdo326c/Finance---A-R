@@ -8,7 +8,10 @@ from sqlalchemy import text, func
 
 from models import get_db, Transaction, Student
 from api.auth import get_current_user
+from auth_store import has_min_role
+import fawry_bridge
 from config import VALID_TERMS
+from export_utils import dataframe_to_compressed_excel
 from security import escape_pdf_text, safe_filename, sanitize_dataframe_for_excel
 
 router = APIRouter()
@@ -21,7 +24,7 @@ def create_landscape_pdf(student_id, student_name, student_college, rows, curren
     from reportlab.lib.enums import TA_RIGHT, TA_CENTER
 
     buffer = io.BytesIO()
-    doc = SimpleDocTemplate(buffer, pagesize=landscape(letter), rightMargin=30, leftMargin=30, topMargin=30, bottomMargin=40)
+    doc = SimpleDocTemplate(buffer, pagesize=landscape(letter), rightMargin=30, leftMargin=30, topMargin=30, bottomMargin=40, pageCompression=1)
     story = []
     styles = getSampleStyleSheet()
     NAVY_HEX = "#0d47a1"
@@ -140,7 +143,7 @@ def _build_statement_base_query(
     terms: Optional[List[str]] = None,
     years: Optional[List[int]] = None,
 ):
-    q = db.query(Transaction, Student).join(Student, Transaction.student_id == Student.id)
+    q = db.query(Transaction, Student).outerjoin(Student, Transaction.student_id == Student.id)
     if sid:
         q = q.filter(Transaction.student_id == sid)
     if sys:
@@ -195,12 +198,14 @@ def search_statement(
     rows = base_q.order_by(Transaction.entry_date.asc()).limit(5000).all()
     
     results = []
-    is_staff = current_user.role in ['Admin', 'Editor']
+    is_staff = has_min_role(current_user.role, "operator")
+    fawry_dir = fawry_bridge.get_student_directory()
     for t, s in rows:
+        merged = fawry_bridge.merge_student_view(t.student_id, s, fawry_dir)
         row = {
-            "Student ID": s.id, "Name": s.name, "Level": s.level, "College": s.college,
-            "Is Sponsored": s.is_sponsored, "Sponsor Name": s.sponsor_name, 
-            "Sibling ID": s.sibling_id, "General Notes": s.general_notes,
+            "Student ID": merged["id"], "Name": merged["name"], "Level": s.level if s else None, "College": merged["college"],
+            "Is Sponsored": merged["is_sponsored"], "Sponsor Name": merged["sponsor_name"], 
+            "Sibling ID": merged["sibling_id"], "General Notes": merged["general_notes"],
             "Ref No": t.reference_no, "Date": t.entry_date.isoformat() if hasattr(t.entry_date, 'isoformat') else str(t.entry_date),
             "Term": t.term, "Year": t.academic_year,
             "Type": t.transaction_type, "Description": t.description,
@@ -246,9 +251,10 @@ def download_statement_pdf(
     total_d = sum(t.debit for t, _ in rows)
     total_c = sum(t.credit for t, _ in rows)
     net = total_d - total_c
-    student_name = rows[0][1].name
-    student_college = rows[0][1].college
-    student_level = rows[0][1].level
+    merged_first = fawry_bridge.merge_student_view(sid, rows[0][1])
+    student_name = merged_first["name"]
+    student_college = merged_first["college"] or "---"
+    student_level = rows[0][1].level if rows[0][1] else None
     
     pdf_bytes = create_landscape_pdf(sid, student_name, student_college, rows, net, total_d, total_c, student_level=student_level)
     
@@ -276,13 +282,15 @@ def download_statement_excel(
     if not rows:
         raise HTTPException(status_code=404, detail="No transactions found")
         
-    is_staff = current_user.role in ['Admin', 'Editor']
+    is_staff = has_min_role(current_user.role, "operator")
+    fawry_dir = fawry_bridge.get_student_directory()
     data = []
     for t, s in rows:
+        merged = fawry_bridge.merge_student_view(t.student_id, s, fawry_dir)
         row = {
-            "Student ID": s.id, "Name": s.name, "Level": s.level, "College": s.college,
-            "Is Sponsored": s.is_sponsored, "Sponsor Name": s.sponsor_name, 
-            "Sibling ID": s.sibling_id, "General Notes": s.general_notes,
+            "Student ID": merged["id"], "Name": merged["name"], "Level": s.level if s else None, "College": merged["college"],
+            "Is Sponsored": merged["is_sponsored"], "Sponsor Name": merged["sponsor_name"], 
+            "Sibling ID": merged["sibling_id"], "General Notes": merged["general_notes"],
             "Ref No": t.reference_no, "Date": t.entry_date, "Term": t.term, "Year": t.academic_year,
             "Type": t.transaction_type, "Description": t.description,
             "Debit": t.debit, "Credit": t.credit,
@@ -307,12 +315,11 @@ def download_statement_excel(
     df.loc[len(df)] = total_row
     
     df = sanitize_dataframe_for_excel(df)
-    buf = io.BytesIO()
-    df.to_excel(buf, index=False)
+    xlsx_bytes = dataframe_to_compressed_excel(df, sheet_name="Statement")
 
     xlsx_fname = safe_filename(f'SOA_{sid or "Search"}.xlsx', "SOA.xlsx")
     return Response(
-        content=buf.getvalue(),
+        content=xlsx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{xlsx_fname}"'}
     )

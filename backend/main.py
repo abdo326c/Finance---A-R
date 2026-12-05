@@ -20,6 +20,7 @@ from api import (  # noqa: E402
     d365,
     dashboard,
     explorer,
+    fawry_sync,
     lookups,
     operations,
     policies,
@@ -50,7 +51,7 @@ app = FastAPI(
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-app.add_middleware(GZipMiddleware, minimum_size=1000)
+app.add_middleware(GZipMiddleware, minimum_size=500, compresslevel=9)
 
 # Setup CORS — whitelist actual domains
 raw_origins = os.getenv(
@@ -64,7 +65,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-AR-Client"],
-    expose_headers=["Content-Disposition", "Retry-After"],
+    expose_headers=["Content-Disposition", "Retry-After", "X-DB-Retryable"],
 )
 
 
@@ -89,6 +90,7 @@ async def global_exception_handler(request: Request, exc: Exception):
     if is_write_retryable_db_error(exc):
         return JSONResponse(
             status_code=503,
+            headers={"X-DB-Retryable": "1", "Retry-After": "1"},
             content={"detail": "Database is temporarily busy. Please retry."},
         )
     if is_retryable_db_error(exc):
@@ -115,6 +117,7 @@ app.include_router(bulk.router, prefix="/api/bulk", tags=["bulk"])
 app.include_router(batches.router, prefix="/api/batches", tags=["batches"])
 app.include_router(admin.router, prefix="/api/admin", tags=["admin"])
 app.include_router(explorer.router, prefix="/api/explorer", tags=["explorer"])
+app.include_router(fawry_sync.router, prefix="/api/fawry-sync", tags=["fawry-sync"])
 
 
 @app.on_event("startup")

@@ -9,27 +9,41 @@ import tempfile
 import unittest
 import uuid
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 # Configure isolated temp SQLite database BEFORE importing backend modules
 _TEMP_DB = tempfile.NamedTemporaryFile(prefix="fin_ar_test_", suffix=".db", delete=False)
 _TEMP_DB_PATH = _TEMP_DB.name
 _TEMP_DB.close()
 
+_TEMP_FAWRY_DB = tempfile.NamedTemporaryFile(prefix="fawry_test_", suffix=".db", delete=False)
+_TEMP_FAWRY_DB_PATH = _TEMP_FAWRY_DB.name
+_TEMP_FAWRY_DB.close()
+
 os.environ["TURSO_DATABASE_URL"] = ""
 os.environ["TURSO_AUTH_TOKEN"] = ""
+os.environ["AUTH_TURSO_DATABASE_URL"] = ""
+os.environ["AUTH_TURSO_AUTH_TOKEN"] = ""
+os.environ["AUTH_DB_URL"] = f"sqlite:///{_TEMP_FAWRY_DB_PATH}"
 os.environ["DB_URL"] = f"sqlite:///{_TEMP_DB_PATH}"
 os.environ["JWT_SECRET"] = "test-secret-key-for-security-unit-tests-only"
+os.environ["SSO_HANDOFF_SECRET"] = "shared-sso-handoff-secret-for-tests"
+os.environ["FAWRY_APP_URL"] = "https://fawry.example.com"
 
 BACKEND_DIR = str(Path(__file__).resolve().parents[1])
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
+import bcrypt  # noqa: E402
+from jose import jwt as jose_jwt  # noqa: E402
+from unittest.mock import MagicMock, patch  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 
 import main  # noqa: E402
-from api.auth import hash_pw  # noqa: E402
-from models import SessionLocal, Student, StudentStatus, SystemUser, Transaction, engine, init_db  # noqa: E402
+import fawry_bridge  # noqa: E402
+from api.auth import SSO_PURPOSE, get_sso_secret, hash_pw, verify_pw  # noqa: E402
+from auth_store import PRIMARY_ADMIN_EMAIL, _TursoHttpAuthStore, get_auth_store, reset_auth_store  # noqa: E402
+from models import SessionLocal, Student, StudentStatus, Transaction, engine, init_db  # noqa: E402
 from security import escape_pdf_text, safe_filename, sanitize_excel_cell  # noqa: E402
 
 
@@ -83,16 +97,16 @@ class _AsgiClient:
             hdrs.setdefault("content-type", "application/x-www-form-urlencoded")
 
         raw_headers = [(k.encode("latin1"), str(v).encode("latin1")) for k, v in hdrs.items()]
-        path_only, _, query_part = path.partition("?")
+        split = urlsplit(path)
         scope = {
             "type": "http",
             "asgi": {"version": "3.0"},
             "http_version": "1.1",
             "method": method.upper(),
             "scheme": "http",
-            "path": path_only,
-            "raw_path": path_only.encode("ascii"),
-            "query_string": query_part.encode("ascii"),
+            "path": split.path,
+            "raw_path": split.path.encode("ascii"),
+            "query_string": split.query.encode("ascii"),
             "headers": raw_headers,
             "client": ("127.0.0.1", 50000),
             "server": ("testserver", 80),
@@ -137,44 +151,38 @@ class _AsgiClient:
 class SecurityAndPerformanceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        reset_auth_store()
+        fawry_bridge.invalidate_student_cache()
         init_db()
-        with SessionLocal() as db:
-            db.add(
-                SystemUser(
-                    username="admin_tester",
-                    password_hash=hash_pw("AdminPass123!"),
-                    role="Admin",
-                    is_active=True,
-                    token_version=0,
-                )
-            )
-            db.add(
-                SystemUser(
-                    username="staff_tester",
-                    password_hash=hash_pw("StaffPass123!"),
-                    role="Editor",
-                    is_active=True,
-                    token_version=0,
-                )
-            )
-            db.add(
-                SystemUser(
-                    username="lockout_tester",
-                    password_hash=hash_pw("LockPass123!"),
-                    role="Viewer",
-                    is_active=True,
-                    token_version=0,
-                )
-            )
-            db.commit()
+        fawry_bridge.init_local_fawry_tables_for_tests()
+        auth_store = get_auth_store()
+        auth_store.create_user(PRIMARY_ADMIN_EMAIL, hash_pw("PrimaryPass123!"), "admin", "test_seed")
+        auth_store.create_user("admin_tester@nu.edu.eg", hash_pw("AdminPass123!"), "admin", "test_seed")
+        auth_store.create_user("accountant_tester@nu.edu.eg", hash_pw("AcctPass123!"), "accountant", "test_seed")
+        auth_store.create_user("operator_tester@nu.edu.eg", hash_pw("StaffPass123!"), "operator", "test_seed")
+        auth_store.create_user("viewer_tester@nu.edu.eg", hash_pw("ViewerPass123!"), "viewer", "test_seed")
+        auth_store.create_user("lockout_tester@nu.edu.eg", hash_pw("LockPass123!"), "viewer", "test_seed")
+        legacy_hash = bcrypt.hashpw(b"LegacyPass123!", bcrypt.gensalt()).decode("utf-8").replace("$2b$", "$2a$", 1)
+        auth_store.create_user("legacy_bcrypt@nu.edu.eg", legacy_hash, "operator", "test_seed")
         cls.client = _AsgiClient(main.app)
 
     @classmethod
     def tearDownClass(cls):
-        engine.dispose()
         try:
-            os.remove(_TEMP_DB_PATH)
-        except OSError:
+            get_auth_store()._backend._engine.dispose()
+        except Exception:
+            pass
+        engine.dispose()
+        for p in (_TEMP_DB_PATH, _TEMP_FAWRY_DB_PATH):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+    def setUp(self):
+        try:
+            main.app.state.limiter.reset()
+        except Exception:
             pass
 
     def _login(self, username: str, password: str):
@@ -197,16 +205,16 @@ class SecurityAndPerformanceTests(unittest.TestCase):
 
     def test_02_login_lockout_and_retry_after(self):
         for i in range(5):
-            r = self._login("lockout_tester", "WrongPass!")
+            r = self._login("lockout_tester@nu.edu.eg", "WrongPass!")
             self.assertEqual(r.status_code, 401, f"Expected 401 on failure {i+1}")
 
-        blocked = self._login("lockout_tester", "LockPass123!")
+        blocked = self._login("lockout_tester@nu.edu.eg", "LockPass123!")
         self.assertEqual(blocked.status_code, 429)
         self.assertIn("retry-after", blocked.headers)
         self.assertGreater(int(blocked.headers["retry-after"]), 0)
 
     def test_03_logout_revokes_token_immediately(self):
-        login_res = self._login("staff_tester", "StaffPass123!")
+        login_res = self._login("operator_tester@nu.edu.eg", "StaffPass123!")
         self.assertEqual(login_res.status_code, 200)
         token = login_res.json()["access_token"]
         headers = {"Authorization": f"Bearer {token}"}
@@ -222,14 +230,14 @@ class SecurityAndPerformanceTests(unittest.TestCase):
         self.assertEqual(me_after.status_code, 401)
 
     def test_04_change_password_enforces_length_revokes_old_and_returns_fresh(self):
-        login_res = self._login("staff_tester", "StaffPass123!")
+        login_res = self._login("operator_tester@nu.edu.eg", "StaffPass123!")
         self.assertEqual(login_res.status_code, 200)
         old_token = login_res.json()["access_token"]
 
         short_res = self.client.post(
             "/api/auth/change-password",
             json={
-                "username": "staff_tester",
+                "username": "operator_tester@nu.edu.eg",
                 "current_password": "StaffPass123!",
                 "new_password": "short",
             },
@@ -239,7 +247,7 @@ class SecurityAndPerformanceTests(unittest.TestCase):
         ok_res = self.client.post(
             "/api/auth/change-password",
             json={
-                "username": "staff_tester",
+                "username": "operator_tester@nu.edu.eg",
                 "current_password": "StaffPass123!",
                 "new_password": "NewStaffPass456!",
             },
@@ -257,25 +265,25 @@ class SecurityAndPerformanceTests(unittest.TestCase):
         )
 
     def test_05_admin_update_revokes_target_and_blocks_self_demotion(self):
-        admin_tok = self._login("admin_tester", "AdminPass123!").json()["access_token"]
-        staff_tok = self._login("staff_tester", "NewStaffPass456!").json()["access_token"]
+        admin_tok = self._login("admin_tester@nu.edu.eg", "AdminPass123!").json()["access_token"]
+        staff_tok = self._login("operator_tester@nu.edu.eg", "NewStaffPass456!").json()["access_token"]
 
         admin_hdrs = {"Authorization": f"Bearer {admin_tok}"}
         users = self.client.get("/api/admin/users", headers=admin_hdrs).json()
-        admin_id = next(u["id"] for u in users if u["username"] == "admin_tester")
-        staff_id = next(u["id"] for u in users if u["username"] == "staff_tester")
+        admin_id = next(u["id"] for u in users if u["username"] == "admin_tester@nu.edu.eg")
+        staff_id = next(u["id"] for u in users if u["username"] == "operator_tester@nu.edu.eg")
 
         self_demote = self.client.put(
             f"/api/admin/users/{admin_id}",
             headers=admin_hdrs,
-            json={"role": "Viewer", "is_active": True},
+            json={"role": "viewer", "is_active": True},
         )
         self.assertEqual(self_demote.status_code, 400)
 
         upd_staff = self.client.put(
             f"/api/admin/users/{staff_id}",
             headers=admin_hdrs,
-            json={"role": "Viewer", "is_active": True},
+            json={"role": "viewer", "is_active": True},
         )
         self.assertEqual(upd_staff.status_code, 200)
 
@@ -285,7 +293,7 @@ class SecurityAndPerformanceTests(unittest.TestCase):
         )
 
     def test_06_policy_upload_bounds_extensions_and_header_sanitization(self):
-        admin_tok = self._login("admin_tester", "AdminPass123!").json()["access_token"]
+        admin_tok = self._login("admin_tester@nu.edu.eg", "AdminPass123!").json()["access_token"]
         admin_hdrs = {"Authorization": f"Bearer {admin_tok}"}
 
         bad_ext = self.client.post(
@@ -368,7 +376,7 @@ class SecurityAndPerformanceTests(unittest.TestCase):
             )
             db.commit()
 
-        admin_tok = self._login("admin_tester", "AdminPass123!").json()["access_token"]
+        admin_tok = self._login("admin_tester@nu.edu.eg", "AdminPass123!").json()["access_token"]
         res = self.client.get(
             "/api/dashboard/metrics",
             headers={"Authorization": f"Bearer {admin_tok}"},
@@ -407,7 +415,685 @@ class SecurityAndPerformanceTests(unittest.TestCase):
         }
         self.assertTrue(expected_indexes.issubset(indexes), f"Missing indexes: {expected_indexes - indexes}")
 
-    def test_09_level_normalization_and_college_mapping(self):
+    def test_09_all_four_roles_rbac(self):
+        viewer_tok = self._login("viewer_tester@nu.edu.eg", "ViewerPass123!").json()["access_token"]
+        acct_tok = self._login("accountant_tester@nu.edu.eg", "AcctPass123!").json()["access_token"]
+        admin_tok = self._login("admin_tester@nu.edu.eg", "AdminPass123!").json()["access_token"]
+
+        # Viewer is blocked from both write endpoints and admin endpoints
+        self.assertEqual(
+            self.client.post(
+                "/api/scholarships/",
+                headers={"Authorization": f"Bearer {viewer_tok}"},
+                json={"student_id": 2026001, "scholarship_type_id": 1, "percentage": 10.0, "term": "Spring", "academic_year": 2026},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.get("/api/admin/users", headers={"Authorization": f"Bearer {viewer_tok}"}).status_code,
+            403,
+        )
+
+        # Accountant is allowed past editor dependency (not 403), blocked on admin endpoints (403)
+        acct_write = self.client.put(
+            "/api/explorer/2026001/master",
+            headers={"Authorization": f"Bearer {acct_tok}"},
+            json={"sponsor_name": "Updated"},
+        )
+        self.assertNotEqual(acct_write.status_code, 403)
+        self.assertEqual(
+            self.client.get("/api/admin/users", headers={"Authorization": f"Bearer {acct_tok}"}).status_code,
+            403,
+        )
+
+        # Admin is allowed on admin endpoints
+        self.assertEqual(
+            self.client.get("/api/admin/users", headers={"Authorization": f"Bearer {admin_tok}"}).status_code,
+            200,
+        )
+
+    def test_10_legacy_bcrypt_verifies_and_upgrades_to_scrypt(self):
+        login_res = self._login("legacy_bcrypt@nu.edu.eg", "LegacyPass123!")
+        self.assertEqual(login_res.status_code, 200)
+        self.assertEqual(login_res.json()["user_role"], "operator")
+
+        upgraded = get_auth_store().get_login_by_email("legacy_bcrypt@nu.edu.eg")
+        self.assertIsNotNone(upgraded)
+        self.assertTrue(upgraded.password_hash.startswith("scrypt:"))
+        self.assertTrue(verify_pw("LegacyPass123!", upgraded.password_hash))
+
+        second_login = self._login("legacy_bcrypt@nu.edu.eg", "LegacyPass123!")
+        self.assertEqual(second_login.status_code, 200)
+
+    def test_11_primary_admin_protection_and_user_creation(self):
+        admin_tok = self._login("admin_tester@nu.edu.eg", "AdminPass123!").json()["access_token"]
+        admin_hdrs = {"Authorization": f"Bearer {admin_tok}"}
+        users = self.client.get("/api/admin/users", headers=admin_hdrs).json()
+        primary_user = next(u for u in users if u["username"] == PRIMARY_ADMIN_EMAIL)
+        self.assertTrue(primary_user["is_primary_admin"])
+
+        # Another admin cannot demote, deactivate, or reset password of primary admin
+        self.assertEqual(
+            self.client.put(
+                f"/api/admin/users/{primary_user['id']}",
+                headers=admin_hdrs,
+                json={"role": "viewer", "is_active": True},
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.put(
+                f"/api/admin/users/{primary_user['id']}",
+                headers=admin_hdrs,
+                json={"role": "admin", "is_active": False},
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.put(
+                f"/api/admin/users/{primary_user['id']}",
+                headers=admin_hdrs,
+                json={"role": "admin", "is_active": True, "password": "HackPassword99!"},
+            ).status_code,
+            403,
+        )
+
+        # Primary admin can sign in and create a new operator user
+        primary_tok = self._login(PRIMARY_ADMIN_EMAIL, "PrimaryPass123!").json()["access_token"]
+        create_res = self.client.post(
+            "/api/admin/users",
+            headers={"Authorization": f"Bearer {primary_tok}"},
+            json={"username": "new_op@nu.edu.eg", "password": "NewOpPass123!", "role": "operator"},
+        )
+        self.assertEqual(create_res.status_code, 200)
+        new_op_login = self._login("new_op@nu.edu.eg", "NewOpPass123!")
+        self.assertEqual(new_op_login.status_code, 200)
+        self.assertEqual(new_op_login.json()["user_role"], "operator")
+
+    def test_12_deactivation_revokes_session_immediately(self):
+        admin_tok = self._login("admin_tester@nu.edu.eg", "AdminPass123!").json()["access_token"]
+        admin_hdrs = {"Authorization": f"Bearer {admin_tok}"}
+        op_tok = self._login("new_op@nu.edu.eg", "NewOpPass123!").json()["access_token"]
+
+        users = self.client.get("/api/admin/users", headers=admin_hdrs).json()
+        op_id = next(u["id"] for u in users if u["username"] == "new_op@nu.edu.eg")
+
+        deact = self.client.put(
+            f"/api/admin/users/{op_id}",
+            headers=admin_hdrs,
+            json={"role": "operator", "is_active": False},
+        )
+        self.assertEqual(deact.status_code, 200)
+        self.assertEqual(
+            self.client.get("/api/auth/me", headers={"Authorization": f"Bearer {op_tok}"}).status_code,
+            401,
+        )
+        self.assertEqual(self._login("new_op@nu.edu.eg", "NewOpPass123!").status_code, 403)
+
+    def test_13_turso_http_pipeline_serializer_and_parser(self):
+        store = _TursoHttpAuthStore("libsql://test-db-org.turso.io", "fake-token")
+        mock_resp = MagicMock()
+        mock_resp.raise_for_status.return_value = None
+        mock_resp.json.return_value = {
+            "results": [
+                {
+                    "type": "ok",
+                    "response": {
+                        "type": "execute",
+                        "result": {
+                            "cols": [
+                                {"name": "id"},
+                                {"name": "email"},
+                                {"name": "password_hash"},
+                                {"name": "tv"},
+                                {"name": "last_sign_in_at"},
+                                {"name": "role"},
+                                {"name": "is_active"},
+                            ],
+                            "rows": [
+                                [
+                                    {"type": "text", "value": "uuid-123"},
+                                    {"type": "text", "value": "user@nu.edu.eg"},
+                                    {"type": "text", "value": "scrypt:abc:def"},
+                                    {"type": "integer", "value": "2"},
+                                    {"type": "null"},
+                                    {"type": "text", "value": "accountant"},
+                                    {"type": "integer", "value": "1"},
+                                ]
+                            ],
+                            "affected_row_count": 0,
+                        },
+                    },
+                },
+                {"type": "close"},
+            ]
+        }
+        with patch.object(store.session, "post", return_value=mock_resp) as mock_post:
+            from auth_store import AuthStore
+
+            wrapped = AuthStore(store)
+            rec = wrapped.get_login_by_email("USER@nu.edu.eg")
+            self.assertIsNotNone(rec)
+            self.assertEqual(rec.id, "uuid-123")
+            self.assertEqual(rec.email, "user@nu.edu.eg")
+            self.assertEqual(rec.token_version, 2)
+            self.assertEqual(rec.role, "accountant")
+            self.assertTrue(rec.is_active)
+            called_url = mock_post.call_args[0][0]
+            self.assertEqual(called_url, "https://test-db-org.turso.io/v2/pipeline")
+            sent_json = mock_post.call_args[1]["json"]
+            self.assertEqual(sent_json["requests"][0]["stmt"]["args"], [{"type": "text", "value": "user@nu.edu.eg"}])
+
+    def test_14_shared_student_master_and_deduplication(self):
+        fawry_backend = get_auth_store()._backend
+        fawry_backend.execute_write(
+            """
+            INSERT INTO student_master (student_id, full_name, arabic_name, email, mobile, college, program, guardian_name, guardian_mobile, source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            ["2026901", "Salma Fawry", "سلمى فوري", "salma@nu.edu.eg", "01001112223", "BBA", "Finance", "Khaled", "01009998887", "SIS"],
+        )
+        fawry_bridge.invalidate_student_cache()
+
+        acct_tok = self._login("accountant_tester@nu.edu.eg", "AcctPass123!").json()["access_token"]
+        acct_hdrs = {"Authorization": f"Bearer {acct_tok}"}
+
+        search_res = self.client.get("/api/lookups/students/search?q=2026901", headers=acct_hdrs)
+        self.assertEqual(search_res.status_code, 200)
+        self.assertTrue(any(r["id"] == 2026901 and r["name"] == "Salma Fawry" for r in search_res.json()))
+
+        prof_res = self.client.get("/api/explorer/profile/2026901", headers=acct_hdrs)
+        self.assertEqual(prof_res.status_code, 200)
+        st = prof_res.json()["student"]
+        self.assertEqual(st["name"], "Salma Fawry")
+        self.assertEqual(st["arabic_name"], "سلمى فوري")
+        self.assertEqual(st["guardian_name"], "Khaled")
+        self.assertEqual(st["identity_source"], "fawry_master")
+
+        # Registering a student stores identity in Fawry student_master without duplicating locally
+        reg_res = self.client.post(
+            "/api/registration/",
+            headers=acct_hdrs,
+            json={
+                "id": 2026902,
+                "name": "Omar Reg",
+                "college": "ENG",
+                "program": "CS",
+                "price_per_hr": 3200.0,
+                "email": "omar@nu.edu.eg",
+            },
+        )
+        self.assertEqual(reg_res.status_code, 200)
+        with SessionLocal() as db:
+            local_902 = db.get(Student, 2026902)
+            self.assertIsNotNone(local_902)
+            self.assertIsNone(local_902.name)
+            self.assertIsNone(local_902.college)
+            self.assertEqual(local_902.price_per_hr, 3200.0)
+        self.assertEqual(fawry_bridge.get_student(2026902).full_name, "Omar Reg")
+
+        # Deduplicate existing local students (e.g. 2026001 from test_07)
+        admin_tok = self._login("admin_tester@nu.edu.eg", "AdminPass123!").json()["access_token"]
+        dedup = self.client.post("/api/admin/fixes/deduplicate-students", headers={"Authorization": f"Bearer {admin_tok}"})
+        self.assertEqual(dedup.status_code, 200)
+        self.assertGreaterEqual(dedup.json()["deduplicated_rows"], 1)
+        with SessionLocal() as db:
+            local_001 = db.get(Student, 2026001)
+            self.assertIsNone(local_001.name)
+            self.assertIsNone(local_001.college)
+        self.assertEqual(fawry_bridge.get_student(2026001).full_name, "Ahmed")
+        dash = self.client.get("/api/dashboard/metrics", headers=acct_hdrs)
+        self.assertEqual(dash.status_code, 200)
+        self.assertEqual(dash.json()["metrics"]["total_students"], 3)
+
+    def test_15_shared_period_locks_block_writes(self):
+        fawry_backend = get_auth_store()._backend
+        fawry_backend.execute_write(
+            "INSERT INTO closed_periods (period_month, is_closed, closed_by) VALUES (?, 1, ?)",
+            ["2026-01", "ammahmoud@nu.edu.eg"],
+        )
+        acct_tok = self._login("accountant_tester@nu.edu.eg", "AcctPass123!").json()["access_token"]
+        acct_hdrs = {"Authorization": f"Bearer {acct_tok}"}
+
+        locked_res = self.client.post(
+            "/api/operations/transaction",
+            headers=acct_hdrs,
+            json={
+                "action_type": "Other Fees",
+                "student_id": 2026902,
+                "date": "2026-01-15",
+                "term": "Spring",
+                "year": 2026,
+                "fee_amount": 500.0,
+                "description": "Locked month fee",
+            },
+        )
+        self.assertEqual(locked_res.status_code, 403)
+        self.assertIn("closed", locked_res.json()["detail"].lower())
+
+        open_res = self.client.post(
+            "/api/operations/transaction",
+            headers=acct_hdrs,
+            json={
+                "action_type": "Other Fees",
+                "student_id": 2026902,
+                "date": "2026-02-15",
+                "term": "Spring",
+                "year": 2026,
+                "fee_amount": 500.0,
+                "description": "Open month fee",
+            },
+        )
+        self.assertEqual(open_res.status_code, 200)
+
+    def test_16_fawry_live_payment_sync_preview_and_post(self):
+        fawry_backend = get_auth_store()._backend
+        fawry_backend.execute_write(
+            """
+            INSERT INTO transactions (reference_number, payment_date, student_id, total_amount, net_amount, payment_status, item_name, item_price, mapping, bank, id_status, is_settled)
+            VALUES (?, ?, ?, ?, ?, 'PAID', ?, ?, ?, ?, 'Valid', 1)
+            """,
+            ["FAW-9001", "2026-02-20", "2026901", 15000.0, 14950.0, "Spring Tuition", 15000.0, "Tuition", "Fawry"],
+        )
+
+        # Operator can preview but cannot post (403)
+        op_tok = self._login("legacy_bcrypt@nu.edu.eg", "LegacyPass123!").json()["access_token"]
+        op_hdrs = {"Authorization": f"Bearer {op_tok}"}
+        prev_res = self.client.get("/api/fawry-sync/preview", headers=op_hdrs)
+        self.assertEqual(prev_res.status_code, 200)
+        self.assertTrue(prev_res.json()["connected"])
+        self.assertTrue(any(p["reference_number"] == "FAW-9001" for p in prev_res.json()["pending"]))
+
+        op_post = self.client.post(
+            "/api/fawry-sync/post",
+            headers=op_hdrs,
+            json={"term": "Spring", "year": 2026, "reference_numbers": ["FAW-9001"]},
+        )
+        self.assertEqual(op_post.status_code, 403)
+
+        # Accountant posts cleanly and auto-creates local billing stub for 2026901
+        acct_tok = self._login("accountant_tester@nu.edu.eg", "AcctPass123!").json()["access_token"]
+        acct_hdrs = {"Authorization": f"Bearer {acct_tok}"}
+        post_res = self.client.post(
+            "/api/fawry-sync/post",
+            headers=acct_hdrs,
+            json={"term": "Spring", "year": 2026, "reference_numbers": ["FAW-9001"]},
+        )
+        self.assertEqual(post_res.status_code, 200)
+        self.assertEqual(post_res.json()["posted_count"], 1)
+        self.assertAlmostEqual(post_res.json()["total_amount"], 15000.0)
+
+        # Deduplication prevents posting the same payment twice
+        dup_post = self.client.post(
+            "/api/fawry-sync/post",
+            headers=acct_hdrs,
+            json={"term": "Spring", "year": 2026, "reference_numbers": ["FAW-9001"]},
+        )
+        self.assertEqual(dup_post.status_code, 200)
+        self.assertEqual(dup_post.json()["posted_count"], 0)
+        self.assertEqual(dup_post.json()["skipped_count"], 1)
+
+        prev_after = self.client.get("/api/fawry-sync/preview", headers=acct_hdrs)
+        self.assertEqual(prev_after.json()["already_synced_count"], 1)
+        self.assertFalse(any(p["reference_number"] == "FAW-9001" for p in prev_after.json()["pending"]))
+
+    def test_17_sso_handoff_issue_exchange_and_isolation(self):
+        acct_tok = self._login("accountant_tester@nu.edu.eg", "AcctPass123!").json()["access_token"]
+        issued = self.client.post("/api/auth/sso/issue", headers={"Authorization": f"Bearer {acct_tok}"})
+        self.assertEqual(issued.status_code, 200)
+        self.assertEqual(issued.json()["target_url"], "https://fawry.example.com")
+        outbound_ticket = issued.json()["ticket"]
+        self.assertEqual(len(outbound_ticket), 64)
+
+        # Outbound SSO ticket must NOT work as a Bearer token on /api/auth/me
+        self.assertEqual(
+            self.client.get("/api/auth/me", headers={"Authorization": f"Bearer {outbound_ticket}"}).status_code,
+            401,
+        )
+        # Outbound ticket is for 'fawry', so exchanging it back on A/R must fail (401)
+        self.assertEqual(
+            self.client.post("/api/auth/sso/exchange", json={"ticket": outbound_ticket}).status_code,
+            401,
+        )
+        # And Fawry Query can consume that exact ticket from sso_tickets once
+        consumed = get_auth_store().consume_sso_ticket(outbound_ticket, "fawry")
+        self.assertIsNotNone(consumed)
+        self.assertEqual(consumed["email"], "accountant_tester@nu.edu.eg")
+        # Replay fails
+        self.assertIsNone(get_auth_store().consume_sso_ticket(outbound_ticket, "fawry"))
+
+        # DB-backed inbound ticket (Fawry -> A/R) works even without matching SSO_HANDOFF_SECRET
+        acct_rec = get_auth_store().get_login_by_email("accountant_tester@nu.edu.eg")
+        db_inbound = get_auth_store().create_sso_ticket(
+            user_id=acct_rec.id,
+            email=acct_rec.email,
+            tv=acct_rec.token_version,
+            target="ar",
+            ttl_seconds=120,
+        )
+        exch_db = self.client.post("/api/auth/sso/exchange", json={"ticket": db_inbound})
+        self.assertEqual(exch_db.status_code, 200)
+        self.assertEqual(exch_db.json()["user_role"], "accountant")
+        self.assertEqual(exch_db.json()["username"], "accountant_tester@nu.edu.eg")
+        # Replay of consumed DB ticket fails
+        self.assertEqual(
+            self.client.post("/api/auth/sso/exchange", json={"ticket": db_inbound}).status_code,
+            401,
+        )
+
+        # Legacy HS256 JWT fallback still works
+        now_ts = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
+        inbound_ticket = jose_jwt.encode(
+            {
+                "purpose": SSO_PURPOSE,
+                "sub": acct_rec.id,
+                "email": acct_rec.email,
+                "tv": acct_rec.token_version,
+                "from": "fawry",
+                "to": "ar",
+                "iat": now_ts,
+                "exp": now_ts + 45,
+            },
+            get_sso_secret(),
+            algorithm="HS256",
+        )
+        exch = self.client.post("/api/auth/sso/exchange", json={"ticket": inbound_ticket})
+        self.assertEqual(exch.status_code, 200)
+        new_tok = exch.json()["access_token"]
+        self.assertEqual(
+            self.client.get("/api/auth/me", headers={"Authorization": f"Bearer {new_tok}"}).status_code,
+            200,
+        )
+
+    def test_18_registration_duplicate_id_protection(self):
+        import pandas as pd
+
+        fawry_backend = get_auth_store()._backend
+        fawry_backend.execute_write(
+            """
+            INSERT OR REPLACE INTO student_master (student_id, full_name, college, program, email, mobile, national_id, source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'Fawry')
+            """,
+            ["2026952", "Hana Master", "BBA", "Finance", "hana@nu.edu.eg", "01011112222", "30101010000001"],
+        )
+        fawry_backend.execute_write(
+            """
+            INSERT OR REPLACE INTO student_master (student_id, full_name, college, program, email, mobile, national_id, source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'Fawry')
+            """,
+            ["2026953", "Karim Master", "IT_CS", "AI", "karim@nu.edu.eg", "01033334444", "30101010000002"],
+        )
+        fawry_bridge.invalidate_student_cache()
+
+        acct_tok = self._login("accountant_tester@nu.edu.eg", "AcctPass123!").json()["access_token"]
+        hdrs = {"Authorization": f"Bearer {acct_tok}"}
+
+        # 1. Lookup checks: master-only, already-in-A/R, and available new
+        lk_master = self.client.get("/api/registration/lookup/2026952", headers=hdrs)
+        self.assertEqual(lk_master.status_code, 200)
+        self.assertFalse(lk_master.json()["exists_in_ar"])
+        self.assertTrue(lk_master.json()["exists_in_master"])
+        self.assertEqual(lk_master.json()["student"]["name"], "Hana Master")
+        self.assertEqual(lk_master.json()["student"]["college"], "BBA")
+
+        lk_dup = self.client.get("/api/registration/lookup/2026902", headers=hdrs)
+        self.assertEqual(lk_dup.status_code, 200)
+        self.assertTrue(lk_dup.json()["exists_in_ar"])
+
+        lk_new = self.client.get("/api/registration/lookup/2026999", headers=hdrs)
+        self.assertEqual(lk_new.status_code, 200)
+        self.assertFalse(lk_new.json()["exists_in_ar"])
+        self.assertFalse(lk_new.json()["exists_in_master"])
+        self.assertIsNone(lk_new.json()["student"])
+
+        # 2. Manual registration rejects existing Finance A/R ID with 409
+        dup_reg = self.client.post(
+            "/api/registration/",
+            headers=hdrs,
+            json={
+                "id": 2026902,
+                "name": "Duplicate Attempt",
+                "college": "ENG",
+                "price_per_hr": 5000.0,
+            },
+        )
+        self.assertEqual(dup_reg.status_code, 409)
+        self.assertIn("duplicate", dup_reg.json()["detail"].lower())
+
+        # 3. Manual registration links existing master student without overwriting master identity
+        link_res = self.client.post(
+            "/api/registration/",
+            headers=hdrs,
+            json={
+                "id": 2026952,
+                "name": "Should Not Overwrite",
+                "college": "ENG",
+                "price_per_hr": 4200.0,
+                "admit_year": 2026,
+            },
+        )
+        self.assertEqual(link_res.status_code, 200)
+        self.assertTrue(link_res.json().get("linked_existing_master"))
+        master_952 = fawry_bridge.get_student(2026952, force_refresh=True)
+        self.assertEqual(master_952.full_name, "Hana Master")
+        self.assertEqual(master_952.college, "BBA")
+
+        # Re-submitting 2026952 now fails with 409
+        dup_952 = self.client.post(
+            "/api/registration/",
+            headers=hdrs,
+            json={"id": 2026952, "price_per_hr": 4500.0},
+        )
+        self.assertEqual(dup_952.status_code, 409)
+
+        # 4. Bulk Excel registration rejects intra-file duplicates and existing A/R IDs,
+        #    and links master-only IDs with blank Name/College without overwriting master.
+        rows = [
+            {"ID": 2026950, "Name": "Nour Bulk", "College": "ENG", "Price Per Hr": 4100.0, "Admit Year": 2026},
+            {"ID": 2026950, "Name": "Nour Dup In File", "College": "ENG", "Price Per Hr": 9999.0, "Admit Year": 2026},
+            {"ID": 2026902, "Name": "Omar Existing", "College": "ENG", "Price Per Hr": 8888.0, "Admit Year": 2026},
+            {"ID": 2026953, "Name": "", "College": "", "Price Per Hr": 4300.0, "Admit Year": 2026},
+        ]
+        xlsx_buf = io.BytesIO()
+        pd.DataFrame(rows).to_excel(xlsx_buf, index=False)
+        xlsx_buf.seek(0)
+
+        bulk_res = self.client.post(
+            "/api/registration/bulk",
+            headers=hdrs,
+            files={
+                "file": (
+                    "students.xlsx",
+                    xlsx_buf,
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            },
+        )
+        self.assertEqual(bulk_res.status_code, 200)
+        payload = bulk_res.json()
+        self.assertEqual(payload["new_count"], 1)
+        self.assertEqual(payload["linked_count"], 1)
+        self.assertEqual(payload["failed_count"], 2)
+
+        reasons = {int(r["ID"]): r["Error Reason"] for r in payload["failed_rows"]}
+        self.assertIn("duplicate student id inside uploaded file", reasons[2026950].lower())
+        self.assertIn("already exists in finance a/r", reasons[2026902].lower())
+
+        # Verify 2026950 kept first row's price, and 2026953 kept master identity intact
+        with SessionLocal() as db:
+            st_950 = db.get(Student, 2026950)
+            st_953 = db.get(Student, 2026953)
+            self.assertIsNotNone(st_950)
+            self.assertEqual(st_950.price_per_hr, 4100.0)
+            self.assertIsNotNone(st_953)
+            self.assertEqual(st_953.price_per_hr, 4300.0)
+            self.assertIsNone(st_953.name)
+        master_953 = fawry_bridge.get_student(2026953, force_refresh=True)
+        self.assertEqual(master_953.full_name, "Karim Master")
+        self.assertEqual(master_953.college, "IT_CS")
+
+    def test_19_compressed_exports_roundtrip_and_size(self):
+        import zipfile
+        import pandas as pd
+        from export_utils import dataframe_to_compressed_excel
+
+        # 1. Edge-case data roundtrip with both include_cell_refs=False and True
+        edge_df = pd.DataFrame([
+            {
+                "ID": 1001,
+                "Name": "سلمى <أحمد> & 'علي'",
+                "Notes": "  padded text  ",
+                "Ctrl": "bad\x00char",
+                "Flag": True,
+                "Amount": 1250.5,
+                "Whole": 3000.0,
+                "Missing": None,
+            },
+            {
+                "ID": 1002,
+                "Name": "سلمى <أحمد> & 'علي'",
+                "Notes": "unique inline",
+                "Ctrl": None,
+                "Flag": False,
+                "Amount": float("nan"),
+                "Whole": 0.0,
+                "Missing": "ok",
+            },
+        ])
+        for include_refs in (False, True):
+            raw_xlsx = dataframe_to_compressed_excel(
+                edge_df, sheet_name="Test[Sheet]:*1", include_cell_refs=include_refs
+            )
+            with zipfile.ZipFile(io.BytesIO(raw_xlsx), "r") as zf:
+                for info in zf.infolist():
+                    self.assertEqual(info.compress_type, zipfile.ZIP_DEFLATED)
+            parsed = pd.read_excel(io.BytesIO(raw_xlsx))
+            self.assertEqual(len(parsed), 2)
+            self.assertEqual(int(parsed.loc[0, "ID"]), 1001)
+            self.assertEqual(parsed.loc[0, "Name"], "سلمى <أحمد> & 'علي'")
+            self.assertEqual(parsed.loc[0, "Notes"], "  padded text  ")
+            self.assertEqual(parsed.loc[0, "Ctrl"], "badchar")
+            self.assertEqual(bool(parsed.loc[0, "Flag"]), True)
+            self.assertAlmostEqual(float(parsed.loc[0, "Amount"]), 1250.5)
+            self.assertEqual(int(parsed.loc[0, "Whole"]), 3000)
+            self.assertEqual(parsed.loc[1, "Missing"], "ok")
+
+        # 2. Size reduction >50% vs default df.to_excel on a 2,000-row ledger DataFrame
+        ledger_df = pd.DataFrame([
+            {
+                "Student ID": 20260000 + (i % 200),
+                "Student Name": f"Ahmed Mohamed {i % 200}",
+                "College": ["ENG", "BBA", "IT_CS", "BIO_TECH"][i % 4],
+                "Reference": f"TUIT-{i:06d}",
+                "Date": f"2026-02-{(i % 28) + 1:02d}",
+                "Type": "Tuition Invoice",
+                "Term": "Spring",
+                "Year": 2026,
+                "Debit": 45000.0 if i % 2 == 0 else 0.0,
+                "Credit": 0.0 if i % 2 == 0 else 45000.0,
+            }
+            for i in range(2000)
+        ])
+        default_buf = io.BytesIO()
+        ledger_df.to_excel(default_buf, index=False)
+        compact_bytes = dataframe_to_compressed_excel(ledger_df, sheet_name="Ledger")
+        self.assertLess(len(compact_bytes), len(default_buf.getvalue()) * 0.5)
+
+        # 3. Verify real API export endpoints produce valid compressed xlsx/pdf files
+        admin_tok = self._login("admin_tester@nu.edu.eg", "AdminPass123!").json()["access_token"]
+        admin_hdrs = {"Authorization": f"Bearer {admin_tok}"}
+
+        for url in (
+            "/api/explorer/export",
+            "/api/statement/excel?sid=2026902",
+            "/api/bulk/template/Bulk Payments",
+            "/api/admin/fixes/template",
+        ):
+            res = self.client.get(url, headers=admin_hdrs)
+            self.assertEqual(res.status_code, 200, msg=f"{url} returned {res.status_code}")
+            df_out = pd.read_excel(io.BytesIO(res.content))
+            self.assertGreaterEqual(len(df_out), 1)
+            with zipfile.ZipFile(io.BytesIO(res.content), "r") as zf:
+                for info in zf.infolist():
+                    self.assertEqual(info.compress_type, zipfile.ZIP_DEFLATED)
+
+        pdf_res = self.client.get("/api/statement/pdf?sid=2026902", headers=admin_hdrs)
+        self.assertEqual(pdf_res.status_code, 200)
+        self.assertTrue(pdf_res.content.startswith(b"%PDF"))
+
+    def test_20_concurrent_writes_and_retry_resilience(self):
+        import concurrent.futures
+        import re
+        from types import SimpleNamespace
+        from security import with_db_write_retry
+
+        # 1. with_db_write_retry retries SQLITE_BUSY/locked errors and stops immediately on non-lock errors
+        calls = {"n": 0}
+
+        def _flaky_write():
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise RuntimeError("database is locked")
+            return "committed"
+
+        self.assertEqual(with_db_write_retry(_flaky_write, attempts=4, base_delay_s=0.01), "committed")
+        self.assertEqual(calls["n"], 3)
+
+        non_lock_calls = {"n": 0}
+
+        def _non_lock_fail():
+            non_lock_calls["n"] += 1
+            raise ValueError("bad input")
+
+        with self.assertRaises(ValueError):
+            with_db_write_retry(_non_lock_fail, attempts=4, base_delay_s=0.01)
+        self.assertEqual(non_lock_calls["n"], 1)
+
+        # 2. Five concurrent threads posting transactions simultaneously all succeed with unique ref numbers
+        acct_tok = self._login("accountant_tester@nu.edu.eg", "AcctPass123!").json()["access_token"]
+        acct_hdrs = {"Authorization": f"Bearer {acct_tok}"}
+
+        def _post_concurrent(idx: int):
+            return self.client.post(
+                "/api/operations/transaction",
+                headers=acct_hdrs,
+                json={
+                    "action_type": "Other Fees",
+                    "student_id": 2026902,
+                    "date": "2026-03-10",
+                    "term": "Spring",
+                    "year": 2026,
+                    "fee_amount": float(601 + idx),
+                    "description": f"Concurrent load fee #{idx}",
+                },
+            )
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+            responses = list(pool.map(_post_concurrent, range(5)))
+
+        refs = []
+        for r in responses:
+            self.assertEqual(r.status_code, 200, msg=r.content.decode("utf-8", errors="ignore"))
+            m = re.search(r"(FEE-\d+)", r.json()["message"])
+            self.assertIsNotNone(m)
+            refs.append(m.group(1))
+        self.assertEqual(len(set(refs)), 5)
+
+        with SessionLocal() as db:
+            db_count = (
+                db.query(Transaction)
+                .filter(Transaction.student_id == 2026902, Transaction.reference_no.in_(refs))
+                .count()
+            )
+            self.assertEqual(db_count, 5)
+
+        # 3. Verify global_exception_handler returns X-DB-Retryable: 1 on exhausted SQLITE_BUSY errors
+        fake_req = SimpleNamespace(method="POST", url=SimpleNamespace(path="/api/operations/transaction"))
+        resp_503 = asyncio.run(main.global_exception_handler(fake_req, RuntimeError("SQLITE_BUSY")))
+        self.assertEqual(resp_503.status_code, 503)
+        self.assertEqual(resp_503.headers.get("x-db-retryable"), "1")
+
+    def test_21_level_normalization_and_college_mapping(self):
         from helpers import map_college_code, normalize_student_level
 
         self.assertEqual(normalize_student_level("(PG)"), "PG")
@@ -426,10 +1112,10 @@ class SecurityAndPerformanceTests(unittest.TestCase):
         self.assertEqual(map_college_code("Executive Education"), "EXEC")
         self.assertEqual(map_college_code(None), "UNASSIGNED")
 
-    def test_10_pg_ug_registration_bulk_explorer_dashboard_reports_and_search(self):
+    def test_22_pg_ug_registration_bulk_explorer_dashboard_reports_and_search(self):
         import openpyxl
 
-        admin_tok = self._login("admin_tester", "AdminPass123!").json()["access_token"]
+        admin_tok = self._login("admin_tester@nu.edu.eg", "AdminPass123!").json()["access_token"]
         admin_hdrs = {"Authorization": f"Bearer {admin_tok}"}
 
         # 1. Manual registration with PG level & extra master fields
@@ -437,7 +1123,7 @@ class SecurityAndPerformanceTests(unittest.TestCase):
             "/api/registration/",
             headers=admin_hdrs,
             json={
-                "id": 2026901,
+                "id": 2026981,
                 "name": "Karim Postgraduate",
                 "level": "(PG)",
                 "arabic_name": "كريم دراسات عليا",
@@ -462,13 +1148,13 @@ class SecurityAndPerformanceTests(unittest.TestCase):
             "College", "Program", "Guardian Name", "Guardian Mobile",
         ])
         ws.append([
-            "2026902", "(UG)", "Sara Undergraduate", "سارة",
+            "2026982", "(UG)", "Sara Undergraduate", "سارة",
             "sara.ug@nu.edu.eg", "sara@gmail.com", "01122334455", "30101010101010",
             "Information Technology and Computer Scie", "(UG) Undergraduate / Computer Science",
             "Mohamed", "01234567890",
         ])
         ws.append([
-            "2026903", "(PG)", "Omar Master", "عمر",
+            "2026983", "(PG)", "Omar Master", "عمر",
             None, "omar@gmail.com", "01555666777", None,
             "Management of Technology", "(PG) Graduate / Master / MOT",
             None, None,
@@ -494,13 +1180,13 @@ class SecurityAndPerformanceTests(unittest.TestCase):
         self.assertEqual(bulk_json["success_count"], 2)
 
         # 3. Search endpoint returns level
-        srch = self.client.get("/api/lookups/students/search?q=Karim", headers=admin_hdrs)
+        srch = self.client.get("/api/lookups/students/search?q=2026981", headers=admin_hdrs)
         self.assertEqual(srch.status_code, 200)
         items = srch.json()
-        self.assertTrue(any(it["id"] == 2026901 and it["level"] == "PG" for it in items))
+        self.assertTrue(any(it["id"] == 2026981 and it["level"] == "PG" for it in items))
 
         # 4. Explorer profile GET, PUT & export
-        prof = self.client.get("/api/explorer/profile/2026902", headers=admin_hdrs)
+        prof = self.client.get("/api/explorer/profile/2026982", headers=admin_hdrs)
         self.assertEqual(prof.status_code, 200)
         st_data = prof.json()["student"]
         self.assertEqual(st_data["level"], "UG")
@@ -508,7 +1194,7 @@ class SecurityAndPerformanceTests(unittest.TestCase):
         self.assertEqual(st_data["guardian_name"], "Mohamed")
 
         upd = self.client.put(
-            "/api/explorer/profile/2026902",
+            "/api/explorer/profile/2026982",
             headers=admin_hdrs,
             json={
                 "name": "Sara Updated",
@@ -525,13 +1211,13 @@ class SecurityAndPerformanceTests(unittest.TestCase):
             },
         )
         self.assertEqual(upd.status_code, 200)
-        prof2 = self.client.get("/api/explorer/profile/2026902", headers=admin_hdrs).json()["student"]
+        prof2 = self.client.get("/api/explorer/profile/2026982", headers=admin_hdrs).json()["student"]
         self.assertEqual(prof2["level"], "PG")
         self.assertEqual(prof2["personal_email"], "sara.new@gmail.com")
 
         # 5. Dashboard level filter & ug_count / pg_count
         dash_all = self.client.get("/api/dashboard/metrics?level=All%20Levels", headers=admin_hdrs).json()
-        self.assertEqual(dash_all["metrics"]["pg_count"], 3)  # 2026901, 2026902 (updated to PG), 2026903
+        self.assertEqual(dash_all["metrics"]["pg_count"], 3)  # 2026981, 2026982 (updated to PG), 2026983
         dash_pg = self.client.get("/api/dashboard/metrics?level=PG", headers=admin_hdrs).json()
         self.assertEqual(dash_pg["metrics"]["total_students"], 3)
 
@@ -540,7 +1226,7 @@ class SecurityAndPerformanceTests(unittest.TestCase):
             db.add(
                 Transaction(
                     reference_no="INV-PG1",
-                    student_id=2026901,
+                    student_id=2026981,
                     transaction_type="Invoice",
                     description="PG Tuition",
                     debit=15000.0,
@@ -559,7 +1245,7 @@ class SecurityAndPerformanceTests(unittest.TestCase):
         self.assertEqual(rep.status_code, 200, rep.content)
         rep_json = rep.json()
         self.assertIn("Level", rep_json["columns"])
-        self.assertTrue(any(r.get("ID") == 2026901 and r.get("Level") == "PG" for r in rep_json["data"]))
+        self.assertTrue(any(r.get("ID") == 2026981 and r.get("Level") == "PG" for r in rep_json["data"]))
 
 
 if __name__ == "__main__":

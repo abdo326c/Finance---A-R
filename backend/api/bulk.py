@@ -9,6 +9,7 @@ from sqlalchemy import func
 
 from models import get_db, Student, StudentStatus, StudentScholarship, ScholarshipType, ScholarshipMapping, Transaction, FinancialStatusHistory, write_audit, next_ref_block, get_static_lookups
 from api.auth import get_current_user, require_editor
+import fawry_bridge
 from config import VALID_TERMS, DEFAULT_YEAR, MAX_BULK_ROWS
 from helpers import (
     TUITION_TX_TYPES,
@@ -21,6 +22,7 @@ from helpers import (
     resolve_student_tuition_rate,
     tx_year_to_academic_year_label,
 )
+from export_utils import dataframe_to_compressed_excel
 from security import read_upload_bounded, safe_filename
 
 logger = logging.getLogger(__name__)
@@ -71,7 +73,6 @@ def _safe_float(val, default=0.0) -> float:
 def get_template(b_type: str, current_user = Depends(get_current_user), db: Session = Depends(get_db)):
     if b_type not in TEMPLATES:
         raise HTTPException(status_code=400, detail="Invalid template type.")
-
     active_period = get_active_academic_period(db)
     row = dict(TEMPLATES[b_type])
     if "Date" in row:
@@ -82,12 +83,10 @@ def get_template(b_type: str, current_user = Depends(get_current_user), db: Sess
         row["Year"] = active_period["tx_year"]
 
     df = pd.DataFrame([row])
-    buf = io.BytesIO()
-    df.to_excel(buf, index=False)
-    
+    xlsx_bytes = dataframe_to_compressed_excel(df, sheet_name="Template")
     tpl_fname = safe_filename(f"Tpl_{b_type}.xlsx", "Template.xlsx")
     return Response(
-        content=buf.getvalue(),
+        content=xlsx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{tpl_fname}"'}
     )
@@ -133,6 +132,7 @@ def process_bulk_upload(
             student_ids_in_file = df_raw[col].dropna().astype(int).unique().tolist()
             break
             
+    fawry_dir = fawry_bridge.get_student_directory()
     if student_ids_in_file:
         # Chunk the IN clause (500 per batch for SQLite/Turso bind-limit safety)
         all_students = {}
@@ -143,6 +143,17 @@ def process_bulk_upload(
             for s in db.query(Student).filter(Student.id.in_(chunk)).all():
                 all_students[s.id] = s.price_per_hr
                 student_objs[s.id] = s
+        missing_fawry_stubs = [
+            Student(id=int(sid), price_per_hr=0.0)
+            for sid in student_ids_in_file
+            if int(sid) not in all_students and int(sid) in fawry_dir
+        ]
+        if missing_fawry_stubs:
+            db.add_all(missing_fawry_stubs)
+            db.flush()
+            for stub in missing_fawry_stubs:
+                all_students[stub.id] = 0.0
+                student_objs[stub.id] = stub
     else:
         all_students = {}
         student_objs = {}
@@ -277,7 +288,7 @@ def process_bulk_upload(
                         raw_sib_ids.add(sv)
                 except (ValueError, TypeError):
                     pass
-        valid_sib_ids = set()
+        valid_sib_ids = set(fawry_dir.keys())
         sib_id_list = list(raw_sib_ids)
         for i in range(0, len(sib_id_list), 500):
             chunk = sib_id_list[i:i + 500]
@@ -494,6 +505,8 @@ def process_bulk_upload(
                 failed.append(orig)
                 
         if success > 0:
+            if txns:
+                fawry_bridge.assert_periods_unlocked([tx.entry_date for tx in txns])
             try:
                 if new_schs:
                     db.add_all(new_schs)
@@ -670,10 +683,20 @@ def process_bulk_upload(
             if ay_label not in policy_maps_cache:
                 policy_maps_cache[ay_label] = load_policy_map_for_year(db, ay_label)
 
-            rate, _rate_source = resolve_student_tuition_rate(student, ay_label, policy_maps_cache[ay_label])
+            eff_college = student.college or (fawry_dir[sid].college if sid in fawry_dir else None)
+            rate_target = student
+            if eff_college != student.college:
+                from types import SimpleNamespace
+                rate_target = SimpleNamespace(
+                    college=eff_college,
+                    level=student.level,
+                    price_per_hr=student.price_per_hr,
+                    use_custom_rate=bool(getattr(student, "use_custom_rate", False)),
+                )
+            rate, _rate_source = resolve_student_tuition_rate(rate_target, ay_label, policy_maps_cache[ay_label])
             if rate is None:
                 orig["Error Reason"] = (
-                    f"Missing tuition rate for college '{student.college}' "
+                    f"Missing tuition rate for college '{eff_college}' "
                     f"level '{student.level or 'UNSET'}' in {ay_label}"
                 )
                 failed.append(orig)
@@ -753,6 +776,7 @@ def process_bulk_upload(
             success += 1
 
         if pending_txs:
+            fawry_bridge.assert_periods_unlocked([tx.entry_date for _, tx in pending_txs])
             try:
                 start = next_ref_block(db, len(pending_txs))
                 objs = []
@@ -861,11 +885,22 @@ def process_bulk_upload(
                 ay_label = tx_year_to_academic_year_label(term_v, year_v)
                 if ay_label not in policy_maps_cache:
                     policy_maps_cache[ay_label] = load_policy_map_for_year(db, ay_label)
-                rt, _ = resolve_student_tuition_rate(student_objs[sid], ay_label, policy_maps_cache[ay_label])
+                st_obj = student_objs[sid]
+                eff_college = st_obj.college or (fawry_dir[sid].college if sid in fawry_dir else None)
+                rate_target = st_obj
+                if eff_college != st_obj.college:
+                    from types import SimpleNamespace
+                    rate_target = SimpleNamespace(
+                        college=eff_college,
+                        level=st_obj.level,
+                        price_per_hr=st_obj.price_per_hr,
+                        use_custom_rate=bool(getattr(st_obj, "use_custom_rate", False)),
+                    )
+                rt, _ = resolve_student_tuition_rate(rate_target, ay_label, policy_maps_cache[ay_label])
                 if rt is None:
                     orig["Error Reason"] = (
-                        f"Missing tuition rate for college '{student_objs[sid].college}' "
-                        f"level '{student_objs[sid].level or 'UNSET'}' in {ay_label}"
+                        f"Missing tuition rate for college '{eff_college}' "
+                        f"level '{st_obj.level or 'UNSET'}' in {ay_label}"
                     )
                     failed.append(orig)
                     continue
@@ -945,6 +980,7 @@ def process_bulk_upload(
                 failed.append(orig)
                 
         if txns:
+            fawry_bridge.assert_periods_unlocked([tx.entry_date for tx in txns])
             try:
                 for idx_c in range(0, len(txns), 500):
                     db.bulk_save_objects(txns[idx_c:idx_c + 500])
@@ -1055,8 +1091,9 @@ def preview_power_campus(
             except Exception:
                 pass
 
-        # Fetch all students and scholarships mapping
+        # Fetch all students (merged with Fawry student_master) and scholarships mapping
         students = {s.id: s for s in db.query(Student).all()}
+        fawry_dir = fawry_bridge.get_student_directory()
         scholarship_types = {s.name.strip().lower(): s.id for s in db.query(ScholarshipType).all()}
         scholarship_names_by_id = {s.id: s.name for s in db.query(ScholarshipType).all()}
         scholarship_mappings = {m.charge_code.strip().lower(): m.scholarship_type_id for m in db.query(ScholarshipMapping).all()}
@@ -1101,12 +1138,14 @@ def preview_power_campus(
                 skipped_rows.append(orig)
                 continue
                 
-            if sid not in students:
+            if sid not in students and sid not in fawry_dir:
                 orig["Error Reason"] = f"Student ID {sid} not found in database"
                 skipped_rows.append(orig)
                 continue
 
-            student = students[sid]
+            student = students.get(sid)
+            merged_student = fawry_bridge.merge_student_view(sid, student, fawry_dir)
+            student_rate = float(merged_student["price_per_hr"] or 0.0)
             
             # Map Power Campus term shorthands to System standard terms
             raw_term = str(row.get("ACADEMIC_TERM")).strip().upper() if pd.notna(row.get("ACADEMIC_TERM")) else ""
@@ -1120,7 +1159,7 @@ def preview_power_campus(
             valid_row = {
                 "csv_row_index": int(i),
                 "student_id": sid,
-                "student_name": student.name,
+                "student_name": merged_student["name"],
                 "pc_charge_credit_number": cc_num if cc_num else None,
                 "pc_receipt_number": rc_num if rc_num else None,
                 "entry_date": str(row.get("ENTRY_DATE")) if row.get("ENTRY_DATE") else "",
@@ -1141,9 +1180,16 @@ def preview_power_campus(
                 pc_ay_label = tx_year_to_academic_year_label(mapped_term or "Spring", ay_int)
                 if pc_ay_label not in pc_policy_maps:
                     pc_policy_maps[pc_ay_label] = load_policy_map_for_year(db, pc_ay_label)
-                eff_rate, _ = resolve_student_tuition_rate(student, pc_ay_label, pc_policy_maps[pc_ay_label])
+                from types import SimpleNamespace
+                rate_target = SimpleNamespace(
+                    college=merged_student["college"],
+                    level=student.level if student else None,
+                    price_per_hr=student_rate,
+                    use_custom_rate=bool(getattr(student, "use_custom_rate", False)) if student else False,
+                )
+                eff_rate, _ = resolve_student_tuition_rate(rate_target, pc_ay_label, pc_policy_maps[pc_ay_label])
                 if not eff_rate or eff_rate <= 0:
-                    orig["Error Reason"] = f"Missing tuition rate for college '{student.college}' in {pc_ay_label}"
+                    orig["Error Reason"] = f"Missing tuition rate for college '{merged_student['college']}' in {pc_ay_label}"
                     skipped_rows.append(orig)
                     continue
                 ch = round(amt / eff_rate, 2)
@@ -1245,6 +1291,15 @@ def commit_power_campus(
 ):
     if not req.rows:
         raise HTTPException(status_code=400, detail="No rows to commit")
+
+    row_dates = [
+        pd.to_datetime(r.entry_date, errors="coerce").date() if r.entry_date else datetime.datetime.now().date()
+        for r in req.rows
+    ]
+    fawry_bridge.assert_periods_unlocked(row_dates)
+
+    for sid in {r.student_id for r in req.rows}:
+        fawry_bridge.ensure_ar_student_stub(db, sid)
 
     batch_id = f"PC-BULK-{datetime.datetime.now().strftime('%Y%m%d%H%M%S')}"
     

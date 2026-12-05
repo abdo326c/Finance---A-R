@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import {
   Award,
   Calculator,
@@ -10,6 +10,7 @@ import {
   Moon,
   X,
   ArrowRight,
+  ArrowUpRight,
   User,
   KeyRound,
   LogOut,
@@ -18,7 +19,8 @@ import {
 import { useTheme } from '../context/useTheme';
 import { useToast } from '../context/useToast';
 import { useLookups } from '../context/useLookups';
-import { getUserRole, logoutSession } from '../utils/auth';
+import { formatRoleLabel, getUserRole, isAdmin as checkIsAdmin, isEditorOrAdmin, logoutSession } from '../utils/auth';
+import { switchToFawryApp } from '../utils/sso';
 import { api } from '../utils/api';
 import { getApiErrorMessage } from '../utils/apiError';
 import './Topbar.css';
@@ -60,15 +62,14 @@ export default function Topbar({
 }: {
   onToggleSidebar: () => void;
 }) {
-  const { pathname } = useLocation();
   const navigate = useNavigate();
   const { theme, toggleTheme } = useTheme();
   const { toast } = useToast();
   const { lookups, refreshLookups } = useLookups();
   const [role] = useState(() => getUserRole());
   const username = localStorage.getItem('username') || 'User';
-  const canWrite = role === 'Admin' || role === 'Editor';
-  const isAdmin = role === 'Admin';
+  const canWrite = isEditorOrAdmin();
+  const isAdmin = checkIsAdmin();
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -76,6 +77,7 @@ export default function Topbar({
   const [searching, setSearching] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  const [switchingApp, setSwitchingApp] = useState(false);
   const [pwOpen, setPwOpen] = useState(false);
   const [curPw, setCurPw] = useState('');
   const [newPw, setNewPw] = useState('');
@@ -87,16 +89,10 @@ export default function Topbar({
   const [periodYear, setPeriodYear] = useState('');
   const [periodTerm, setPeriodTerm] = useState('');
   const [savingPeriod, setSavingPeriod] = useState(false);
-
-  const currentMeta = useMemo(
-    () => ROUTES.find((r) => pathname.startsWith(r.path)) || { path: pathname, title: 'NU Finance', section: 'Accounts Receivable' },
-    [pathname]
-  );
-
   const visibleRoutes = useMemo(
     () =>
       ROUTES.filter((r) => {
-        if (r.adminOnly && role !== 'Admin') return false;
+        if (r.adminOnly && role !== 'admin') return false;
         if (r.writeOnly && !canWrite) return false;
         return true;
       }),
@@ -295,10 +291,6 @@ export default function Topbar({
             <span className="topbar-search-placeholder">Search Student ID, Name or Page...</span>
             <span className="search-shortcut">Ctrl+K</span>
           </button>
-
-          <span className="topbar-route-chip" title={`${currentMeta.section} / ${currentMeta.title}`}>
-            {currentMeta.title}
-          </span>
         </div>
 
         <div className="topbar-right" ref={pwRef}>
@@ -362,12 +354,31 @@ export default function Topbar({
             </div>
           )}
 
+          <button
+            type="button"
+            className="suite-switch-btn"
+            disabled={switchingApp}
+            onClick={async () => {
+              setSwitchingApp(true);
+              try {
+                await switchToFawryApp();
+              } catch (err: unknown) {
+                toast.error(getApiErrorMessage(err, 'Unable to switch to Student Payments Database.'));
+                setSwitchingApp(false);
+              }
+            }}
+            title="Switch seamlessly to Student Payments Database without logging in again"
+          >
+            <span>Student Payments Database</span>
+            <ArrowUpRight size={13} />
+          </button>
+
           <div className="user-profile-topbar">
             <div className="user-avatar-mini" aria-hidden="true">
               <User size={13} />
             </div>
             <span className="user-email-text" title={username}>{username}</span>
-            <span className="role-pill">{role}</span>
+            <span className="role-pill">{formatRoleLabel(role)}</span>
             <span className="topbar-user-divider" aria-hidden="true" />
             <button
               type="button"

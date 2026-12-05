@@ -8,6 +8,8 @@ from sqlalchemy.orm import Session
 
 from models import get_db, Transaction, DeletedBatchLog, write_audit, Student, StudentScholarship
 from api.auth import get_current_user, require_admin
+import fawry_bridge
+from export_utils import dataframe_to_compressed_excel
 from security import safe_filename, sanitize_dataframe_for_excel
 
 logger = logging.getLogger(__name__)
@@ -45,12 +47,12 @@ def get_active_batches(current_user = Depends(get_current_user), db: Session = D
 @router.get("/export/{batch_id}")
 def export_batch(batch_id: str, current_user = Depends(get_current_user), db: Session = Depends(get_db)):
     sql = text("""
-        SELECT t.reference_no AS "Ref No", s.id AS "Student ID",
+        SELECT t.reference_no AS "Ref No", t.student_id AS "Student ID",
             s.name AS "Student Name", t.transaction_type AS "Type",
             t.description AS "Description", t.entry_date AS "Date",
             t.term AS "Term", t.academic_year AS "Year",
             t.hours_change AS "Hours", t.debit AS "Debit", t.credit AS "Credit"
-        FROM transactions t JOIN students s ON t.student_id=s.id
+        FROM transactions t LEFT JOIN students s ON t.student_id=s.id
         WHERE t.batch_id=:bid ORDER BY t.id
     """)
     
@@ -58,14 +60,19 @@ def export_batch(batch_id: str, current_user = Depends(get_current_user), db: Se
     rows = res.fetchall()
     if not rows:
         raise HTTPException(status_code=404, detail="Batch ID not found or is empty.")
-    df = sanitize_dataframe_for_excel(pd.DataFrame(rows, columns=list(res.keys())))
-        
-    buf = io.BytesIO()
-    df.to_excel(buf, index=False)
-    
+    df = pd.DataFrame(rows, columns=list(res.keys()))
+    fawry_dir = fawry_bridge.get_student_directory()
+    if fawry_dir and not df.empty:
+        df["Student Name"] = [
+            (fawry_dir[int(sid)].full_name or cur) if pd.notna(sid) and int(sid) in fawry_dir else (cur or f"Student {sid}")
+            for sid, cur in zip(df["Student ID"], df["Student Name"])
+        ]
+    df = sanitize_dataframe_for_excel(df)
+    xlsx_bytes = dataframe_to_compressed_excel(df, sheet_name="Batch")
+
     fname = safe_filename(f"Batch_{batch_id}.xlsx", "Batch.xlsx")
     return Response(
-        content=buf.getvalue(),
+        content=xlsx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{fname}"'}
     )
@@ -92,7 +99,14 @@ def delete_batch(
     
     if not summaries:
         raise HTTPException(status_code=404, detail=f"Batch '{batch_id}' not found.")
-        
+
+    batch_dates = [
+        r[0]
+        for r in db.query(Transaction.entry_date).filter(Transaction.batch_id == batch_id).distinct().all()
+        if r[0] is not None
+    ]
+    fawry_bridge.assert_periods_unlocked(batch_dates)
+
     total_records = sum(b.records for b in summaries)
     
     try:
