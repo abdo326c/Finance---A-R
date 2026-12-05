@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from models import get_db, Student, StudentStatus, StudentScholarship, ScholarshipType, Transaction, FinancialStatusHistory, write_audit, get_static_lookups
 from api.auth import get_current_user, require_editor
 import fawry_bridge
+from export_utils import dataframe_to_compressed_excel
 from security import escape_pdf_text, safe_filename, sanitize_dataframe_for_excel
 
 logger = logging.getLogger(__name__)
@@ -165,7 +166,7 @@ def issue_clearance(student_id: int, current_user = Depends(get_current_user), d
         from reportlab.lib import colors
         
         buffer = io.BytesIO()
-        doc = SimpleDocTemplate(buffer, pagesize=letter, rightMargin=54, leftMargin=54, topMargin=54, bottomMargin=54)
+        doc = SimpleDocTemplate(buffer, pagesize=letter, rightMargin=54, leftMargin=54, topMargin=54, bottomMargin=54, pageCompression=1)
         story = []
         styles = getSampleStyleSheet()
         
@@ -259,13 +260,12 @@ def export_all_students(current_user = Depends(get_current_user), db: Session = 
     df = pd.DataFrame(rows)
     
     df = sanitize_dataframe_for_excel(df)
-    buf = io.BytesIO()
-    df.to_excel(buf, index=False)
-    
+    xlsx_bytes = dataframe_to_compressed_excel(df, sheet_name="Students")
+
     write_audit(db, current_user.username, "EXPORT_ALL_STUDENTS", "master_data", "Exported Master Data to Excel")
     db.commit()
-    
-    return Response(content=buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": "attachment; filename=All_Students_Master_Data.xlsx"})
+
+    return Response(content=xlsx_bytes, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": "attachment; filename=All_Students_Master_Data.xlsx"})
 
 
 @router.post("/financial_status/{student_id}")

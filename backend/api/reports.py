@@ -8,6 +8,7 @@ from sqlalchemy import text, bindparam
 from models import get_db
 from api.auth import get_current_user
 import fawry_bridge
+from export_utils import dataframe_to_compressed_excel
 from security import safe_filename, sanitize_dataframe_for_excel
 
 router = APIRouter()
@@ -319,12 +320,11 @@ def download_report_excel(
         raise HTTPException(status_code=404, detail="No data found for the selected criteria.")
         
     df = sanitize_dataframe_for_excel(df)
-    buf = io.BytesIO()
-    df.to_excel(buf, index=False)
-    
+    xlsx_bytes = dataframe_to_compressed_excel(df, sheet_name="Report")
+
     fname = safe_filename(f'Report_{format.replace(" ", "_")}.xlsx', "Report.xlsx")
     return Response(
-        content=buf.getvalue(),
+        content=xlsx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{fname}"'}
     )

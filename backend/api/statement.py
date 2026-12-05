@@ -11,6 +11,7 @@ from api.auth import get_current_user
 from auth_store import has_min_role
 import fawry_bridge
 from config import VALID_TERMS
+from export_utils import dataframe_to_compressed_excel
 from security import escape_pdf_text, safe_filename, sanitize_dataframe_for_excel
 
 router = APIRouter()
@@ -23,7 +24,7 @@ def create_landscape_pdf(student_id, student_name, student_college, rows, curren
     from reportlab.lib.enums import TA_RIGHT, TA_CENTER
 
     buffer = io.BytesIO()
-    doc = SimpleDocTemplate(buffer, pagesize=landscape(letter), rightMargin=30, leftMargin=30, topMargin=30, bottomMargin=40)
+    doc = SimpleDocTemplate(buffer, pagesize=landscape(letter), rightMargin=30, leftMargin=30, topMargin=30, bottomMargin=40, pageCompression=1)
     story = []
     styles = getSampleStyleSheet()
     NAVY_HEX = "#0d47a1"
@@ -313,12 +314,11 @@ def download_statement_excel(
     df.loc[len(df)] = total_row
     
     df = sanitize_dataframe_for_excel(df)
-    buf = io.BytesIO()
-    df.to_excel(buf, index=False)
+    xlsx_bytes = dataframe_to_compressed_excel(df, sheet_name="Statement")
 
     xlsx_fname = safe_filename(f'SOA_{sid or "Search"}.xlsx', "SOA.xlsx")
     return Response(
-        content=buf.getvalue(),
+        content=xlsx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{xlsx_fname}"'}
     )

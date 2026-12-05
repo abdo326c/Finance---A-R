@@ -13,6 +13,7 @@ from models import get_db, Student, StudentScholarship, AuditLog, write_audit, g
 from api.auth import get_current_user, require_admin, hash_pw
 from auth_store import PRIMARY_ADMIN_EMAIL, VALID_ROLES, get_auth_store, normalize_role
 import fawry_bridge
+from export_utils import dataframe_to_compressed_excel
 from security import read_upload_bounded
 
 logger = logging.getLogger(__name__)
@@ -208,14 +209,13 @@ def download_template(current_user = Depends(require_admin)):
         ]
     }
     df_sample = pd.DataFrame(sample_data)
-    
-    template_buffer = io.BytesIO()
-    with pd.ExcelWriter(template_buffer, engine='openpyxl') as writer:
-        df_sample.to_excel(writer, index=False, sheet_name='D365_Template')
-        
+    xlsx_bytes = dataframe_to_compressed_excel(
+        df_sample, sheet_name="D365_Template", include_cell_refs=True
+    )
+
     from fastapi.responses import Response
     return Response(
-        content=template_buffer.getvalue(),
+        content=xlsx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": "attachment; filename=D365_Students_Dimensions_Template.xlsx"}
     )

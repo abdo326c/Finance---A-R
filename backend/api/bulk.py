@@ -12,6 +12,7 @@ from api.auth import get_current_user, require_editor
 import fawry_bridge
 from config import VALID_TERMS, DEFAULT_YEAR, MAX_BULK_ROWS
 from helpers import build_auto_discount_transactions, get_semester_rank, get_retroactive_scholarship_tx
+from export_utils import dataframe_to_compressed_excel
 from security import read_upload_bounded, safe_filename
 
 logger = logging.getLogger(__name__)
@@ -64,12 +65,11 @@ def get_template(b_type: str, current_user = Depends(get_current_user)):
         raise HTTPException(status_code=400, detail="Invalid template type.")
         
     df = pd.DataFrame([TEMPLATES[b_type]])
-    buf = io.BytesIO()
-    df.to_excel(buf, index=False)
-    
+    xlsx_bytes = dataframe_to_compressed_excel(df, sheet_name="Template")
+
     tpl_fname = safe_filename(f"Tpl_{b_type}.xlsx", "Template.xlsx")
     return Response(
-        content=buf.getvalue(),
+        content=xlsx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{tpl_fname}"'}
     )

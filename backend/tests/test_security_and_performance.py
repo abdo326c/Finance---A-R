@@ -926,6 +926,95 @@ class SecurityAndPerformanceTests(unittest.TestCase):
         self.assertEqual(master_953.full_name, "Karim Master")
         self.assertEqual(master_953.college, "IT_CS")
 
+    def test_19_compressed_exports_roundtrip_and_size(self):
+        import zipfile
+        import pandas as pd
+        from export_utils import dataframe_to_compressed_excel
+
+        # 1. Edge-case data roundtrip with both include_cell_refs=False and True
+        edge_df = pd.DataFrame([
+            {
+                "ID": 1001,
+                "Name": "سلمى <أحمد> & 'علي'",
+                "Notes": "  padded text  ",
+                "Ctrl": "bad\x00char",
+                "Flag": True,
+                "Amount": 1250.5,
+                "Whole": 3000.0,
+                "Missing": None,
+            },
+            {
+                "ID": 1002,
+                "Name": "سلمى <أحمد> & 'علي'",
+                "Notes": "unique inline",
+                "Ctrl": None,
+                "Flag": False,
+                "Amount": float("nan"),
+                "Whole": 0.0,
+                "Missing": "ok",
+            },
+        ])
+        for include_refs in (False, True):
+            raw_xlsx = dataframe_to_compressed_excel(
+                edge_df, sheet_name="Test[Sheet]:*1", include_cell_refs=include_refs
+            )
+            with zipfile.ZipFile(io.BytesIO(raw_xlsx), "r") as zf:
+                for info in zf.infolist():
+                    self.assertEqual(info.compress_type, zipfile.ZIP_DEFLATED)
+            parsed = pd.read_excel(io.BytesIO(raw_xlsx))
+            self.assertEqual(len(parsed), 2)
+            self.assertEqual(int(parsed.loc[0, "ID"]), 1001)
+            self.assertEqual(parsed.loc[0, "Name"], "سلمى <أحمد> & 'علي'")
+            self.assertEqual(parsed.loc[0, "Notes"], "  padded text  ")
+            self.assertEqual(parsed.loc[0, "Ctrl"], "badchar")
+            self.assertEqual(bool(parsed.loc[0, "Flag"]), True)
+            self.assertAlmostEqual(float(parsed.loc[0, "Amount"]), 1250.5)
+            self.assertEqual(int(parsed.loc[0, "Whole"]), 3000)
+            self.assertEqual(parsed.loc[1, "Missing"], "ok")
+
+        # 2. Size reduction >50% vs default df.to_excel on a 2,000-row ledger DataFrame
+        ledger_df = pd.DataFrame([
+            {
+                "Student ID": 20260000 + (i % 200),
+                "Student Name": f"Ahmed Mohamed {i % 200}",
+                "College": ["ENG", "BBA", "IT_CS", "BIO_TECH"][i % 4],
+                "Reference": f"TUIT-{i:06d}",
+                "Date": f"2026-02-{(i % 28) + 1:02d}",
+                "Type": "Tuition Invoice",
+                "Term": "Spring",
+                "Year": 2026,
+                "Debit": 45000.0 if i % 2 == 0 else 0.0,
+                "Credit": 0.0 if i % 2 == 0 else 45000.0,
+            }
+            for i in range(2000)
+        ])
+        default_buf = io.BytesIO()
+        ledger_df.to_excel(default_buf, index=False)
+        compact_bytes = dataframe_to_compressed_excel(ledger_df, sheet_name="Ledger")
+        self.assertLess(len(compact_bytes), len(default_buf.getvalue()) * 0.5)
+
+        # 3. Verify real API export endpoints produce valid compressed xlsx/pdf files
+        admin_tok = self._login("admin_tester@nu.edu.eg", "AdminPass123!").json()["access_token"]
+        admin_hdrs = {"Authorization": f"Bearer {admin_tok}"}
+
+        for url in (
+            "/api/explorer/export",
+            "/api/statement/excel?sid=2026902",
+            "/api/bulk/template/Bulk Payments",
+            "/api/admin/fixes/template",
+        ):
+            res = self.client.get(url, headers=admin_hdrs)
+            self.assertEqual(res.status_code, 200, msg=f"{url} returned {res.status_code}")
+            df_out = pd.read_excel(io.BytesIO(res.content))
+            self.assertGreaterEqual(len(df_out), 1)
+            with zipfile.ZipFile(io.BytesIO(res.content), "r") as zf:
+                for info in zf.infolist():
+                    self.assertEqual(info.compress_type, zipfile.ZIP_DEFLATED)
+
+        pdf_res = self.client.get("/api/statement/pdf?sid=2026902", headers=admin_hdrs)
+        self.assertEqual(pdf_res.status_code, 200)
+        self.assertTrue(pdf_res.content.startswith(b"%PDF"))
+
 
 if __name__ == "__main__":
     unittest.main()

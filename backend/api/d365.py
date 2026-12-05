@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from models import get_db, Transaction, Student
 from api.auth import get_current_user
 import fawry_bridge
+from export_utils import dataframe_to_compressed_excel
 from security import safe_filename, sanitize_dataframe_for_excel
 
 router = APIRouter()
@@ -129,12 +130,11 @@ def generate_d365_export(
         raise HTTPException(status_code=404, detail="No valid invoice lines could be generated.")
         
     df = sanitize_dataframe_for_excel(pd.DataFrame(d365_data))
-    buf = io.BytesIO()
-    with pd.ExcelWriter(buf, engine='openpyxl') as writer:
-        df.to_excel(writer, index=False, sheet_name='Customer_free_text_invoice')
-        
-    buf.seek(0)
-    
+    xlsx_bytes = dataframe_to_compressed_excel(
+        df, sheet_name="Customer_free_text_invoice", include_cell_refs=True
+    )
+    buf = io.BytesIO(xlsx_bytes)
+
     fname = safe_filename(f"Customer_free_text_invoice_{datetime.date.today()}.xlsx", "D365_Export.xlsx")
     headers = {
         'Content-Disposition': f'attachment; filename="{fname}"'
