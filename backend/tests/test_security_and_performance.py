@@ -799,6 +799,133 @@ class SecurityAndPerformanceTests(unittest.TestCase):
             200,
         )
 
+    def test_18_registration_duplicate_id_protection(self):
+        import pandas as pd
+
+        fawry_backend = get_auth_store()._backend
+        fawry_backend.execute_write(
+            """
+            INSERT OR REPLACE INTO student_master (student_id, full_name, college, program, email, mobile, national_id, source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'Fawry')
+            """,
+            ["2026952", "Hana Master", "BBA", "Finance", "hana@nu.edu.eg", "01011112222", "30101010000001"],
+        )
+        fawry_backend.execute_write(
+            """
+            INSERT OR REPLACE INTO student_master (student_id, full_name, college, program, email, mobile, national_id, source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'Fawry')
+            """,
+            ["2026953", "Karim Master", "IT_CS", "AI", "karim@nu.edu.eg", "01033334444", "30101010000002"],
+        )
+        fawry_bridge.invalidate_student_cache()
+
+        acct_tok = self._login("accountant_tester@nu.edu.eg", "AcctPass123!").json()["access_token"]
+        hdrs = {"Authorization": f"Bearer {acct_tok}"}
+
+        # 1. Lookup checks: master-only, already-in-A/R, and available new
+        lk_master = self.client.get("/api/registration/lookup/2026952", headers=hdrs)
+        self.assertEqual(lk_master.status_code, 200)
+        self.assertFalse(lk_master.json()["exists_in_ar"])
+        self.assertTrue(lk_master.json()["exists_in_master"])
+        self.assertEqual(lk_master.json()["student"]["name"], "Hana Master")
+        self.assertEqual(lk_master.json()["student"]["college"], "BBA")
+
+        lk_dup = self.client.get("/api/registration/lookup/2026902", headers=hdrs)
+        self.assertEqual(lk_dup.status_code, 200)
+        self.assertTrue(lk_dup.json()["exists_in_ar"])
+
+        lk_new = self.client.get("/api/registration/lookup/2026999", headers=hdrs)
+        self.assertEqual(lk_new.status_code, 200)
+        self.assertFalse(lk_new.json()["exists_in_ar"])
+        self.assertFalse(lk_new.json()["exists_in_master"])
+        self.assertIsNone(lk_new.json()["student"])
+
+        # 2. Manual registration rejects existing Finance A/R ID with 409
+        dup_reg = self.client.post(
+            "/api/registration/",
+            headers=hdrs,
+            json={
+                "id": 2026902,
+                "name": "Duplicate Attempt",
+                "college": "ENG",
+                "price_per_hr": 5000.0,
+            },
+        )
+        self.assertEqual(dup_reg.status_code, 409)
+        self.assertIn("duplicate", dup_reg.json()["detail"].lower())
+
+        # 3. Manual registration links existing master student without overwriting master identity
+        link_res = self.client.post(
+            "/api/registration/",
+            headers=hdrs,
+            json={
+                "id": 2026952,
+                "name": "Should Not Overwrite",
+                "college": "ENG",
+                "price_per_hr": 4200.0,
+                "admit_year": 2026,
+            },
+        )
+        self.assertEqual(link_res.status_code, 200)
+        self.assertTrue(link_res.json().get("linked_existing_master"))
+        master_952 = fawry_bridge.get_student(2026952, force_refresh=True)
+        self.assertEqual(master_952.full_name, "Hana Master")
+        self.assertEqual(master_952.college, "BBA")
+
+        # Re-submitting 2026952 now fails with 409
+        dup_952 = self.client.post(
+            "/api/registration/",
+            headers=hdrs,
+            json={"id": 2026952, "price_per_hr": 4500.0},
+        )
+        self.assertEqual(dup_952.status_code, 409)
+
+        # 4. Bulk Excel registration rejects intra-file duplicates and existing A/R IDs,
+        #    and links master-only IDs with blank Name/College without overwriting master.
+        rows = [
+            {"ID": 2026950, "Name": "Nour Bulk", "College": "ENG", "Price Per Hr": 4100.0, "Admit Year": 2026},
+            {"ID": 2026950, "Name": "Nour Dup In File", "College": "ENG", "Price Per Hr": 9999.0, "Admit Year": 2026},
+            {"ID": 2026902, "Name": "Omar Existing", "College": "ENG", "Price Per Hr": 8888.0, "Admit Year": 2026},
+            {"ID": 2026953, "Name": "", "College": "", "Price Per Hr": 4300.0, "Admit Year": 2026},
+        ]
+        xlsx_buf = io.BytesIO()
+        pd.DataFrame(rows).to_excel(xlsx_buf, index=False)
+        xlsx_buf.seek(0)
+
+        bulk_res = self.client.post(
+            "/api/registration/bulk",
+            headers=hdrs,
+            files={
+                "file": (
+                    "students.xlsx",
+                    xlsx_buf,
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            },
+        )
+        self.assertEqual(bulk_res.status_code, 200)
+        payload = bulk_res.json()
+        self.assertEqual(payload["new_count"], 1)
+        self.assertEqual(payload["linked_count"], 1)
+        self.assertEqual(payload["failed_count"], 2)
+
+        reasons = {int(r["ID"]): r["Error Reason"] for r in payload["failed_rows"]}
+        self.assertIn("duplicate student id inside uploaded file", reasons[2026950].lower())
+        self.assertIn("already exists in finance a/r", reasons[2026902].lower())
+
+        # Verify 2026950 kept first row's price, and 2026953 kept master identity intact
+        with SessionLocal() as db:
+            st_950 = db.get(Student, 2026950)
+            st_953 = db.get(Student, 2026953)
+            self.assertIsNotNone(st_950)
+            self.assertEqual(st_950.price_per_hr, 4100.0)
+            self.assertIsNotNone(st_953)
+            self.assertEqual(st_953.price_per_hr, 4300.0)
+            self.assertIsNone(st_953.name)
+        master_953 = fawry_bridge.get_student(2026953, force_refresh=True)
+        self.assertEqual(master_953.full_name, "Karim Master")
+        self.assertEqual(master_953.college, "IT_CS")
+
 
 if __name__ == "__main__":
     unittest.main()
