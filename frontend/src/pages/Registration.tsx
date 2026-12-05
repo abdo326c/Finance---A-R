@@ -415,6 +415,7 @@ function ManualEntryTab({ colleges, defaultAdmitYear, showFlash }: { colleges: s
 
 const BULK_REG_TYPES = [
   "New Students Registration",
+  "Update Student Level",
   "Bulk Academic Status",
   "Bulk Financial Status",
   "Bulk Siblings",

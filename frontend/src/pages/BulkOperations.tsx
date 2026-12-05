@@ -27,6 +27,7 @@ const BULK_TYPES = [
   "Bulk Other Fees",
   "Credit Hours Adjustments",
   "Update Student Rates",
+  "Update Student Level",
   "General Adjustments",
   "Bulk Scholarships",
   "Bulk Academic Status",

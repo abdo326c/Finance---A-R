@@ -183,6 +183,8 @@ export default function StudentExplorer() {
         mobile: editData.mobile || '',
         guardian_name: editData.guardian_name || '',
         guardian_mobile: editData.guardian_mobile || '',
+        nationality: editData.nationality || '',
+        admit_year: editData.admit_year ? Number(editData.admit_year) : null,
         price_per_hr: Number(editData.price_per_hr) || 0,
         use_custom_rate: Boolean(editData.use_custom_rate),
         is_sponsored: Boolean(editData.is_sponsored),
@@ -570,6 +572,28 @@ export default function StudentExplorer() {
                         <div className="form-group">
                           <label>Program</label>
                           <input type="text" value={editData.program || ''} onChange={e => setEditData({...editData, program: e.target.value})} />
+                        </div>
+                        <div className="form-group">
+                          <label>Nationality</label>
+                          <select
+                            value={editData.nationality || ''}
+                            onChange={e => setEditData({...editData, nationality: e.target.value})}
+                          >
+                            <option value="">-- Unset (Defaults to Egyptian / EGP) --</option>
+                            <option value="Egyptian">Egyptian (EGP)</option>
+                            <option value="Non-Egyptian">Non-Egyptian (USD)</option>
+                            {editData.nationality && editData.nationality !== 'Egyptian' && editData.nationality !== 'Non-Egyptian' && (
+                              <option value={editData.nationality}>{editData.nationality} (USD)</option>
+                            )}
+                          </select>
+                        </div>
+                        <div className="form-group">
+                          <label>Admit Year</label>
+                          <input
+                            type="number"
+                            value={editData.admit_year ?? ''}
+                            onChange={e => setEditData({...editData, admit_year: e.target.value ? parseInt(e.target.value, 10) : null})}
+                          />
                         </div>
                         <div className="form-group">
                           <label>Guardian Name</label>

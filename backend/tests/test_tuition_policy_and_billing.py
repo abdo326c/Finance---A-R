@@ -8,7 +8,7 @@ import tempfile
 import unittest
 import uuid
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import unquote, urlencode
 
 import pandas as pd
 
@@ -122,7 +122,8 @@ class _AsgiClient:
             "http_version": "1.1",
             "method": method.upper(),
             "scheme": "http",
-            "path": path_only,
+            "path": unquote(path_only),
+            "raw_path": path_only.encode("latin1"),
             "raw_path": path_only.encode("ascii"),
             "query_string": query_part.encode("ascii"),
             "headers": raw_headers,
@@ -1296,6 +1297,37 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
         self.assertEqual(prof["student"]["level"], "PG")
         self.assertEqual(prof["student"]["effective_rate"], 3500.0)
 
+        # Updating nationality to Non-Egyptian via Explorer switches rate to USD (250.0)
+        r_nat = self.client.put(
+            "/api/explorer/profile/232000016",
+            headers=editor_hdr,
+            json={
+                "name": "Yomna Ragab Abdo Ahmad",
+                "college": "BBA",
+                "level": "PG",
+                "nationality": "Non-Egyptian",
+                "admit_year": 2023,
+            },
+        )
+        self.assertEqual(r_nat.status_code, 200, r_nat.content)
+        r_prof_usd = self.client.get("/api/explorer/profile/232000016", headers=editor_hdr)
+        self.assertEqual(r_prof_usd.status_code, 200, r_prof_usd.content)
+        self.assertEqual(r_prof_usd.json()["student"]["nationality"], "Non-Egyptian")
+        self.assertEqual(r_prof_usd.json()["student"]["effective_rate"], 250.0)
+
+        # Restore nationality to Egyptian for the remaining EGP billing checks
+        r_nat_back = self.client.put(
+            "/api/explorer/profile/232000016",
+            headers=editor_hdr,
+            json={
+                "name": "Yomna Ragab Abdo Ahmad",
+                "college": "BBA",
+                "level": "PG",
+                "nationality": "Egyptian",
+            },
+        )
+        self.assertEqual(r_nat_back.status_code, 200, r_nat_back.content)
+
         # 2) Operations preview shows inferred level PG and PG rate 3500
         r_prev = self.client.get("/api/operations/preview/232000016?term=Fall&year=2026", headers=editor_hdr)
         self.assertEqual(r_prev.status_code, 200, r_prev.content)
@@ -1341,3 +1373,60 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
             tx = db.query(Transaction).filter_by(student_id=232000016, transaction_type="Bulk Invoices (Tuition)").first()
             self.assertIsNotNone(tx)
             self.assertAlmostEqual(tx.debit, 21000.0)
+
+    def test_11_bulk_update_student_level(self):
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+
+        r_tpl = self.client.get("/api/bulk/template/Update%20Student%20Level", headers=editor_hdr)
+        self.assertEqual(r_tpl.status_code, 200, r_tpl.content)
+
+        with SessionLocal() as db:
+            db.add_all([
+                Student(id=980001, name="Bulk Lvl One", college="BBA", level="UG", nationality="Egyptian"),
+                Student(id=980002, name="Bulk Lvl Two", college="ENG", level=None, nationality="Egyptian"),
+                Student(id=980003, name="Bulk Lvl Three", college="ENG", level="PG", nationality="Egyptian"),
+            ])
+            db.commit()
+
+        fawry_backend = get_auth_store()._backend
+        fawry_backend.execute_write(
+            "INSERT OR REPLACE INTO student_master (student_id, full_name, college, program) VALUES (?, ?, ?, ?)",
+            ["980004", "Bulk Lvl Master Only", "BBA", ""],
+        )
+        fawry_bridge.invalidate_student_cache()
+
+        df = pd.DataFrame([
+            {"Student ID": 980001, "Level": "PG"},
+            {"Student ID": 980002, "Level": "(PG)"},
+            {"Student ID": 980003, "Level": "UG"},
+            {"Student ID": 980004, "Level": "PG"},
+            {"Student ID": 980001, "Level": "BADLVL"},
+            {"Student ID": 999999999, "Level": "PG"},
+        ])
+        buf = io.BytesIO()
+        df.to_excel(buf, index=False)
+        buf.seek(0)
+
+        r_up = self.client.post(
+            "/api/bulk/upload",
+            headers=editor_hdr,
+            data={"b_type": "Update Student Level", "use_active_period": "true"},
+            files={
+                "file": (
+                    "update_levels.xlsx",
+                    buf.getvalue(),
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            },
+        )
+        self.assertEqual(r_up.status_code, 200, r_up.content)
+        js = r_up.json()
+        self.assertEqual(js["success_count"], 4)
+        self.assertEqual(js["failed_count"], 2)
+
+        with SessionLocal() as db:
+            self.assertEqual(db.query(Student).filter_by(id=980001).count(), 1)
+            self.assertEqual(db.get(Student, 980001).level, "PG")
+            self.assertEqual(db.get(Student, 980002).level, "PG")
+            self.assertEqual(db.get(Student, 980003).level, "UG")
+            self.assertEqual(db.get(Student, 980004).level, "PG")
