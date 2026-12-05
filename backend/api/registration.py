@@ -1,7 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 from pydantic import BaseModel
-from typing import Optional
+from typing import Any, Optional
 from datetime import date
 import pandas as pd
 import io
@@ -17,8 +18,8 @@ router = APIRouter()
 
 class RegisterStudentRequest(BaseModel):
     id: int
-    name: str
-    college: str
+    name: Optional[str] = None
+    college: Optional[str] = None
     program: Optional[str] = None
     price_per_hr: float
     email: Optional[str] = None
@@ -28,28 +29,146 @@ class RegisterStudentRequest(BaseModel):
     birth_date: Optional[date] = None
     admit_year: int = DEFAULT_YEAR
 
+
+def _clean_str(val: Any) -> Optional[str]:
+    if val is None or pd.isna(val):
+        return None
+    s = str(val).strip()
+    return s if s else None
+
+
+def _sanitize_row(row_dict: dict[str, Any]) -> dict[str, Any]:
+    clean: dict[str, Any] = {}
+    for k, v in row_dict.items():
+        key = str(k)
+        if v is None or pd.isna(v):
+            clean[key] = None
+        elif isinstance(v, (pd.Timestamp, date)):
+            clean[key] = v.isoformat()
+        elif hasattr(v, "item"):
+            clean[key] = v.item()
+        else:
+            clean[key] = v
+    return clean
+
+
+def _parse_int_id(raw_id: Any) -> Optional[int]:
+    if raw_id is None or pd.isna(raw_id):
+        return None
+    s = str(raw_id).strip()
+    if not s:
+        return None
+    try:
+        val = float(s)
+        if not val.is_integer():
+            return None
+        sid = int(val)
+        return sid if sid > 0 else None
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+@router.get("/lookup/{student_id}")
+def lookup_student_for_registration(
+    student_id: int,
+    current_user=Depends(require_editor),
+    db: Session = Depends(get_db),
+):
+    if student_id <= 0:
+        raise HTTPException(status_code=400, detail="Student ID must be a positive number")
+
+    local_student = db.get(Student, student_id)
+    has_master = fawry_bridge.has_student_master_table()
+    master_student = (
+        fawry_bridge.get_student(student_id, force_refresh=True) if has_master else None
+    )
+
+    student_payload = None
+    if master_student or local_student:
+        student_payload = {
+            "name": (master_student.full_name if master_student else local_student.name) or "",
+            "college": (master_student.college if master_student else local_student.college) or "",
+            "program": (master_student.program if master_student else local_student.program) or "",
+            "email": (master_student.email if master_student else local_student.email) or "",
+            "mobile": (master_student.mobile if master_student else local_student.mobile) or "",
+            "national_id": (master_student.national_id if master_student else local_student.national_id) or "",
+        }
+
+    return {
+        "student_id": student_id,
+        "exists_in_ar": local_student is not None,
+        "exists_in_master": master_student is not None,
+        "student": student_payload,
+    }
+
+
 @router.post("/")
 def register_student(req: RegisterStudentRequest, current_user = Depends(require_editor), db: Session = Depends(get_db)):
-        
-    valid_colleges = get_db_config_list(db, "VALID_COLLEGES", VALID_COLLEGES)
-    if req.college not in valid_colleges:
-        raise HTTPException(status_code=400, detail=f"Invalid college code. Must be one of: {', '.join(valid_colleges)}")
-        
+    if req.id <= 0:
+        raise HTTPException(status_code=400, detail="Student ID must be a positive number")
+    if req.price_per_hr < 0:
+        raise HTTPException(status_code=400, detail="Price per credit hour cannot be negative")
+
     existing = db.get(Student, req.id)
     if existing:
-        raise HTTPException(status_code=400, detail=f"Student ID {req.id} already exists")
+        raise HTTPException(
+            status_code=409,
+            detail=f"Student ID {req.id} already exists in Finance A/R. Duplicate student IDs are not allowed.",
+        )
 
-    if fawry_bridge.has_student_master_table():
-        fawry_bridge.upsert_student_master(
+    valid_colleges = get_db_config_list(db, "VALID_COLLEGES", VALID_COLLEGES)
+    has_master = fawry_bridge.has_student_master_table()
+
+    if has_master:
+        master_student = fawry_bridge.get_student(req.id, force_refresh=True)
+        if master_student:
+            # Already in Student Payments Database: link Finance A/R billing only without overwriting master
+            new_student = Student(
+                id=req.id,
+                price_per_hr=req.price_per_hr,
+                nationality=req.nationality,
+                admit_year=req.admit_year,
+                birth_date=req.birth_date,
+            )
+            db.add(new_student)
+            write_audit(db, current_user.username, "LINK_AR_STUDENT", f"student_id={req.id}", master_student.full_name)
+            try:
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Student ID {req.id} already exists in Finance A/R. Duplicate student IDs are not allowed.",
+                )
+            get_static_lookups.cache_clear()
+            return {
+                "message": f"Billing profile linked for existing student '{master_student.full_name}' (ID {req.id}).",
+                "linked_existing_master": True,
+            }
+
+        clean_name = (req.name or "").strip()
+        clean_college = (req.college or "").strip()
+        if not clean_name:
+            raise HTTPException(status_code=400, detail="Full Name is required for new students")
+        if clean_college not in valid_colleges:
+            raise HTTPException(status_code=400, detail=f"Invalid college code. Must be one of: {', '.join(valid_colleges)}")
+
+        inserted = fawry_bridge.insert_student_master_strict(
             student_id=req.id,
-            full_name=req.name,
-            college=req.college,
+            full_name=clean_name,
+            college=clean_college,
             program=req.program,
             email=req.email,
             mobile=req.mobile,
             national_id=req.national_id,
             source="Finance A/R",
         )
+        if not inserted:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Student ID {req.id} already exists in Student Payments Database. Duplicate student IDs are not allowed.",
+            )
+
         new_student = Student(
             id=req.id,
             price_per_hr=req.price_per_hr,
@@ -57,157 +176,230 @@ def register_student(req: RegisterStudentRequest, current_user = Depends(require
             admit_year=req.admit_year,
             birth_date=req.birth_date,
         )
-    else:
-        new_student = Student(
-            id=req.id,
-            name=req.name,
-            college=req.college,
-            program=req.program,
-            price_per_hr=req.price_per_hr,
-            email=req.email,
-            mobile=req.mobile,
-            national_id=req.national_id,
-            nationality=req.nationality,
-            admit_year=req.admit_year,
-            birth_date=req.birth_date
-        )
-    
+        db.add(new_student)
+        write_audit(db, current_user.username, "REGISTER_STUDENT", f"student_id={req.id}", clean_name)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail=f"Student ID {req.id} already exists in Finance A/R. Duplicate student IDs are not allowed.",
+            )
+        get_static_lookups.cache_clear()
+        return {"message": f"Student '{clean_name}' registered successfully", "linked_existing_master": False}
+
+    clean_name = (req.name or "").strip()
+    clean_college = (req.college or "").strip()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Full Name is required for new students")
+    if clean_college not in valid_colleges:
+        raise HTTPException(status_code=400, detail=f"Invalid college code. Must be one of: {', '.join(valid_colleges)}")
+
+    new_student = Student(
+        id=req.id,
+        name=clean_name,
+        college=clean_college,
+        program=req.program,
+        price_per_hr=req.price_per_hr,
+        email=req.email,
+        mobile=req.mobile,
+        national_id=req.national_id,
+        nationality=req.nationality,
+        admit_year=req.admit_year,
+        birth_date=req.birth_date
+    )
     db.add(new_student)
-    write_audit(db, current_user.username, "REGISTER_STUDENT", f"student_id={req.id}", req.name)
-    db.commit()
+    write_audit(db, current_user.username, "REGISTER_STUDENT", f"student_id={req.id}", clean_name)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=f"Student ID {req.id} already exists in Finance A/R. Duplicate student IDs are not allowed.",
+        )
     get_static_lookups.cache_clear()
-    
-    return {"message": f"Student '{req.name}' registered successfully"}
+
+    return {"message": f"Student '{clean_name}' registered successfully", "linked_existing_master": False}
 
 @router.post("/bulk")
 def bulk_register(file: UploadFile = File(...), current_user = Depends(require_editor), db: Session = Depends(get_db)):
     contents = read_upload_bounded(file, max_bytes=15 * 1024 * 1024, allowed_exts=(".xlsx", ".xls"))
     try:
         df = pd.read_excel(io.BytesIO(contents))
+        df.dropna(how="all", inplace=True)
         df.columns = [str(c).strip() for c in df.columns]
     except Exception as e:
         import logging
         logging.getLogger(__name__).error(f"Failed to read bulk registration Excel file: {e}")
         raise HTTPException(status_code=400, detail="Invalid Excel file format")
-        
+
     valid_colleges = get_db_config_list(db, "VALID_COLLEGES", VALID_COLLEGES)
-    existing_students = {s.id: s for s in db.query(Student).all()}
+    existing_ar_ids = {row[0] for row in db.query(Student.id).all()}
     use_fawry_master = fawry_bridge.has_student_master_table()
-    
+    fawry_dir = fawry_bridge.get_student_directory(force_refresh=True) if use_fawry_master else {}
+
+    seen_in_file: set[int] = set()
     new_students = []
-    updated_count = 0
+    new_count = 0
+    linked_count = 0
     failed = []
-    
-    for i, row in df.iterrows():
-        # Support both 'ID' and 'Student ID' headers
-        raw_id = row.get("Student ID", row.get("ID", 0))
-        sid = int(raw_id) if pd.notna(raw_id) else 0
-        orig = row.to_dict()
-        college = str(row.get("College", "")).strip().upper()
-        
-        if sid <= 0:
-            orig["Error Reason"] = "Invalid ID"
+
+    for _, row in df.iterrows():
+        orig = _sanitize_row(row.to_dict())
+        raw_id = row.get("Student ID") if "Student ID" in df.columns else row.get("ID")
+        sid = _parse_int_id(raw_id)
+
+        if sid is None:
+            orig["Error Reason"] = "Invalid Student ID"
             failed.append(orig)
             continue
-            
-        if college not in valid_colleges:
-            orig["Error Reason"] = f"Invalid college '{college}'"
+
+        if sid in seen_in_file:
+            orig["Error Reason"] = "Duplicate Student ID inside uploaded file"
             failed.append(orig)
             continue
-            
+
+        if sid in existing_ar_ids:
+            orig["Error Reason"] = "Student ID already exists in Finance A/R (duplicates are not allowed)"
+            failed.append(orig)
+            continue
+
+        raw_price = row.get("Price / Hr (EGP)") if "Price / Hr (EGP)" in df.columns else row.get("Price Per Hr")
+        try:
+            if raw_price is None or pd.isna(raw_price) or str(raw_price).strip() == "":
+                price = 0.0
+            else:
+                price = float(str(raw_price).replace(",", "").strip())
+            if price < 0:
+                raise ValueError("negative")
+        except (ValueError, TypeError):
+            orig["Error Reason"] = "Invalid Price Per Hr"
+            failed.append(orig)
+            continue
+
+        raw_admit = row.get("Admit Year")
+        try:
+            admit_year = (
+                int(float(str(raw_admit).strip()))
+                if raw_admit is not None and not pd.isna(raw_admit) and str(raw_admit).strip() != ""
+                else DEFAULT_YEAR
+            )
+        except (ValueError, TypeError):
+            orig["Error Reason"] = f"Invalid Admit Year '{raw_admit}'"
+            failed.append(orig)
+            continue
+
         bd = pd.to_datetime(row.get("Birth Date"), errors="coerce")
-        price = float(row.get("Price / Hr (EGP)", row.get("Price Per Hr", 0.0)))
         is_sponsored_raw = row.get("Is Sponsored", False)
         is_sponsored = str(is_sponsored_raw).strip().lower() in ["true", "yes", "1", "y"] if pd.notna(is_sponsored_raw) else False
-        sponsor = str(row.get("Sponsor Name", "")).strip() if pd.notna(row.get("Sponsor Name")) else None
-        notes = str(row.get("General Notes", "")).strip() if pd.notna(row.get("General Notes")) else None
-        
+        sponsor = _clean_str(row.get("Sponsor Name"))
+        notes = _clean_str(row.get("General Notes"))
+        nationality_val = _clean_str(row.get("Nationality")) or "Egyptian"
+
         sib_raw = row.get("Sibling ID")
-        sib_id = int(sib_raw) if pd.notna(sib_raw) and str(sib_raw).strip() != "" else None
+        sib_id = _parse_int_id(sib_raw)
 
-        name_val = str(row.get("Name", "")).strip() if pd.notna(row.get("Name")) else ""
-        prog_val = str(row.get("Program", "")).strip() if pd.notna(row.get("Program")) else None
-        email_val = str(row.get("Email", "")).strip() if pd.notna(row.get("Email")) else None
-        mobile_val = str(row.get("Mobile", "")).strip() if pd.notna(row.get("Mobile")) else None
-        nid_val = str(row.get("National ID", "")).strip() if pd.notna(row.get("National ID")) else None
+        name_val = _clean_str(row.get("Name")) or ""
+        college = (_clean_str(row.get("College")) or "").upper()
+        prog_val = _clean_str(row.get("Program"))
+        email_val = _clean_str(row.get("Email"))
+        mobile_val = _clean_str(row.get("Mobile"))
+        nid_val = _clean_str(row.get("National ID"))
 
-        if use_fawry_master:
-            fawry_bridge.upsert_student_master(
-                student_id=sid,
-                full_name=name_val or f"Student {sid}",
-                college=college,
-                program=prog_val,
-                email=email_val,
-                mobile=mobile_val,
-                national_id=nid_val,
-                source="Finance A/R",
-            )
+        in_master = use_fawry_master and (sid in fawry_dir)
 
-        if sid in existing_students:
-            st = existing_students[sid]
-            changed = False
-            
-            def set_if_changed(obj, attr, new_val):
-                if getattr(obj, attr) != new_val:
-                    setattr(obj, attr, new_val)
-                    return True
-                return False
-
-            if use_fawry_master:
-                for attr in ("name", "college", "program", "email", "mobile", "national_id"):
-                    changed |= set_if_changed(st, attr, None)
-            else:
-                changed |= set_if_changed(st, "name", str(row.get("Name", st.name)))
-                changed |= set_if_changed(st, "college", college)
-                changed |= set_if_changed(st, "program", str(row.get("Program", st.program)))
-                if pd.notna(row.get("Email")): changed |= set_if_changed(st, "email", str(row.get("Email")))
-                if pd.notna(row.get("Mobile")): changed |= set_if_changed(st, "mobile", str(row.get("Mobile")))
-                if pd.notna(row.get("National ID")): changed |= set_if_changed(st, "national_id", str(row.get("National ID")))
-
-            changed |= set_if_changed(st, "price_per_hr", price)
-            if pd.notna(row.get("Nationality")): changed |= set_if_changed(st, "nationality", str(row.get("Nationality")))
-            if pd.notna(row.get("Admit Year")): changed |= set_if_changed(st, "admit_year", int(row.get("Admit Year")))
-            if pd.notna(bd): changed |= set_if_changed(st, "birth_date", bd.date())
-            
-            changed |= set_if_changed(st, "is_sponsored", is_sponsored)
-            changed |= set_if_changed(st, "sponsor_name", sponsor)
-            changed |= set_if_changed(st, "general_notes", notes)
-            changed |= set_if_changed(st, "sibling_id", sib_id)
-            
-            if changed:
-                updated_count += 1
-        else:
-            # Create new student
+        if in_master:
+            # Already in Student Payments Database: Name & College are optional and master row is never overwritten
             new_student = Student(
                 id=sid,
-                name=None if use_fawry_master else (name_val or "Unknown"),
+                name=None,
+                college=None,
+                program=None,
+                price_per_hr=price,
+                email=None,
+                mobile=None,
+                national_id=None,
+                nationality=nationality_val,
+                admit_year=admit_year,
+                birth_date=bd.date() if pd.notna(bd) else None,
+                is_sponsored=is_sponsored,
+                sponsor_name=sponsor,
+                general_notes=notes,
+                sibling_id=sib_id,
+            )
+            seen_in_file.add(sid)
+            new_students.append(new_student)
+            linked_count += 1
+        else:
+            if college not in valid_colleges:
+                orig["Error Reason"] = f"Invalid college '{college}'"
+                failed.append(orig)
+                continue
+            if not name_val:
+                orig["Error Reason"] = "Missing student Name"
+                failed.append(orig)
+                continue
+
+            if use_fawry_master:
+                inserted = fawry_bridge.insert_student_master_strict(
+                    student_id=sid,
+                    full_name=name_val,
+                    college=college,
+                    program=prog_val,
+                    email=email_val,
+                    mobile=mobile_val,
+                    national_id=nid_val,
+                    source="Finance A/R",
+                )
+                if not inserted:
+                    orig["Error Reason"] = "Student ID already exists in Student Payments Database (duplicates are not allowed)"
+                    failed.append(orig)
+                    continue
+
+            new_student = Student(
+                id=sid,
+                name=None if use_fawry_master else name_val,
                 college=None if use_fawry_master else college,
                 program=None if use_fawry_master else (prog_val or ""),
                 price_per_hr=price,
                 email=None if use_fawry_master else email_val,
                 mobile=None if use_fawry_master else mobile_val,
                 national_id=None if use_fawry_master else nid_val,
-                nationality=str(row.get("Nationality", "Egyptian")) if pd.notna(row.get("Nationality")) else "Egyptian",
-                admit_year=int(row.get("Admit Year", DEFAULT_YEAR)) if pd.notna(row.get("Admit Year")) else DEFAULT_YEAR,
+                nationality=nationality_val,
+                admit_year=admit_year,
                 birth_date=bd.date() if pd.notna(bd) else None,
                 is_sponsored=is_sponsored,
                 sponsor_name=sponsor,
                 general_notes=notes,
-                sibling_id=sib_id
+                sibling_id=sib_id,
             )
+            seen_in_file.add(sid)
             new_students.append(new_student)
-            existing_students[sid] = new_student # Prevent duplicates within the same file from causing errors
-        
-    if new_students or updated_count > 0:
-        if new_students:
-            db.add_all(new_students)
-        write_audit(db, current_user.username, "BULK_UPSERT_STUDENTS", "bulk", f"{len(new_students)} new, {updated_count} updated")
-        db.commit()
+            new_count += 1
+
+    if new_students:
+        db.add_all(new_students)
+        write_audit(
+            db,
+            current_user.username,
+            "BULK_REGISTER_STUDENTS",
+            "bulk",
+            f"{new_count} new, {linked_count} linked from Student Payments Database, {len(failed)} rejected",
+        )
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="Duplicate Student ID encountered while saving batch.")
         get_static_lookups.cache_clear()
-        
+
     return {
-        "message": f"Processed successfully: {len(new_students)} new, {updated_count} updated.",
-        "success_count": len(new_students) + updated_count,
+        "message": f"Processed: {new_count} new registered, {linked_count} linked from Student Payments Database, {len(failed)} rejected.",
+        "success_count": new_count + linked_count,
+        "new_count": new_count,
+        "linked_count": linked_count,
         "failed_count": len(failed),
-        "failed_rows": failed
+        "failed_rows": failed,
     }

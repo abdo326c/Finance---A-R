@@ -125,11 +125,12 @@ def get_student_directory(force_refresh: bool = False) -> dict[int, FawryStudent
         return dict(directory)
 
 
-def get_student(student_id: int) -> Optional[FawryStudent]:
+def get_student(student_id: int, force_refresh: bool = False) -> Optional[FawryStudent]:
     sid = int(student_id)
-    directory = get_student_directory()
-    if sid in directory:
-        return directory[sid]
+    if not force_refresh:
+        directory = get_student_directory()
+        if sid in directory:
+            return directory[sid]
 
     backend = get_auth_store()._backend
     try:
@@ -226,6 +227,49 @@ def upsert_student_master(
         [sid_str, clean_name, clean_nid, clean_email, clean_mobile, clean_college, clean_program, source, now_str],
     )
     invalidate_student_cache()
+
+
+def insert_student_master_strict(
+    student_id: int,
+    full_name: str,
+    college: Optional[str] = None,
+    program: Optional[str] = None,
+    email: Optional[str] = None,
+    mobile: Optional[str] = None,
+    national_id: Optional[str] = None,
+    source: str = "Finance A/R",
+) -> bool:
+    """
+    Strictly insert a brand-new row into student_master.
+    Returns False (without modifying the existing row) if student_id already exists.
+    """
+    backend = get_auth_store()._backend
+    sid_str = str(int(student_id))
+    now_str = _utc_now_str()
+    clean_name = str(full_name or "").strip() or f"Student {sid_str}"
+    clean_college = str(college).strip() if college else None
+    clean_program = str(program).strip() if program else None
+    clean_email = str(email).strip() if email else None
+    clean_mobile = str(mobile).strip() if mobile else None
+    clean_nid = str(national_id).strip() if national_id else None
+
+    sql = """
+        INSERT INTO student_master
+            (student_id, full_name, national_id, email, mobile, college, program, source, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """
+    try:
+        backend.execute_write(
+            sql,
+            [sid_str, clean_name, clean_nid, clean_email, clean_mobile, clean_college, clean_program, source, now_str],
+        )
+    except Exception as exc:
+        err_lower = str(exc).lower()
+        if "unique" in err_lower or "primary key" in err_lower or "constraint" in err_lower:
+            return False
+        raise
+    invalidate_student_cache()
+    return True
 
 
 def bulk_upsert_student_master_missing(records: list[dict[str, Any]]) -> int:
