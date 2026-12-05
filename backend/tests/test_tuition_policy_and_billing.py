@@ -1469,3 +1469,121 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
         self.assertEqual(fs4.full_name, "Bulk Lvl Master Only")
         self.assertEqual(fs4.mobile, "01088888888")
         self.assertEqual(fs4.college, "BBA")
+
+    def test_12_accounting_summary_price_and_remedial_columns(self):
+        admin_hdr = self._auth_header("policy_admin@nu.edu.eg", "AdminPass123!")
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+
+        self.client.put(
+            "/api/lookups/active-period",
+            headers=admin_hdr,
+            json={"academic_year": "2026/2027", "term": "Fall"},
+        )
+        r_pol = self.client.put(
+            "/api/policies/pricing",
+            headers=admin_hdr,
+            json={
+                "academic_year": "2026/2027",
+                "items": [
+                    {
+                        "college": "EEE",
+                        "level": "UG",
+                        "cohort": "ALL",
+                        "price_per_hr": 4400.0,
+                        "price_per_hr_usd": 220.0,
+                    },
+                    {
+                        "college": "BIO_TECH",
+                        "level": "PG",
+                        "cohort": "ALL",
+                        "price_per_hr": 3500.0,
+                        "price_per_hr_usd": 250.0,
+                        "remedial_price_per_hr": 3000.0,
+                        "remedial_price_per_hr_usd": 200.0,
+                    },
+                ],
+            },
+        )
+        self.assertEqual(r_pol.status_code, 200, r_pol.content)
+
+        with SessionLocal() as db:
+            db.add_all([
+                Student(id=990001, name="No Remedial EEE", college="EEE", level="UG", nationality="Egyptian", price_per_hr=0.0),
+                Student(id=990002, name="With Remedial PG", college="BIO_TECH", level="PG", nationality="Egyptian", price_per_hr=0.0),
+                Student(id=990003, name="With Remedial NonEg PG", college="BIO_TECH", level="PG", nationality="Non-Egyptian", price_per_hr=0.0),
+            ])
+            db.commit()
+
+        # Upload billing hours for all three students in Fall 2026
+        df = pd.DataFrame([
+            {"ID": 990001, "Hours": 5, "Remedial_Hours": 0, "Date": "2026-12-05", "Term": "Fall", "Year": 2026},
+            {"ID": 990002, "Hours": 6, "Remedial_Hours": 3, "Date": "2026-12-05", "Term": "Fall", "Year": 2026},
+            {"ID": 990003, "Hours": 6, "Remedial_Hours": 2, "Date": "2026-12-05", "Term": "Fall", "Year": 2026},
+        ])
+        buf = io.BytesIO()
+        df.to_excel(buf, index=False)
+        buf.seek(0)
+        r_up = self.client.post(
+            "/api/bulk/upload",
+            headers=editor_hdr,
+            data={"b_type": "Bulk Invoices (Tuition)", "use_active_period": "false"},
+            files={
+                "file": (
+                    "report_remedial.xlsx",
+                    buf.getvalue(),
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            },
+        )
+        self.assertEqual(r_up.status_code, 200, r_up.content)
+        self.assertEqual(r_up.json()["failed_count"], 0, r_up.json().get("failed_rows"))
+
+        # 1) When filtered to a group with NO remedial hours, Price/Hr is populated and remedial columns stay hidden
+        r_no_rem = self.client.get(
+            "/api/reports/generate?format=Accounting Summary&colleges=EEE&terms=Fall&years=2026",
+            headers=editor_hdr,
+        )
+        self.assertEqual(r_no_rem.status_code, 200, r_no_rem.content)
+        rep_no = r_no_rem.json()
+        self.assertNotIn("Remedial Price/Hr", rep_no["columns"])
+        self.assertNotIn("Remedial Credit Hours", rep_no["columns"])
+        row_eee = next(r for r in rep_no["data"] if r.get("ID") == 990001)
+        self.assertEqual(row_eee["Price/Hr"], 4400.0)
+        self.assertEqual(row_eee["Reg. Hours"], 5.0)
+        self.assertEqual(row_eee["Tuition Billed"], 22000.0)
+
+        # 2) When any student in the report has remedial hours, Remedial Price/Hr and Remedial Credit Hours are included
+        r_rem = self.client.get(
+            "/api/reports/generate?format=Accounting Summary&colleges=BIO_TECH&terms=Fall&years=2026",
+            headers=editor_hdr,
+        )
+        self.assertEqual(r_rem.status_code, 200, r_rem.content)
+        rep_rem = r_rem.json()
+        self.assertIn("Remedial Price/Hr", rep_rem["columns"])
+        self.assertIn("Remedial Credit Hours", rep_rem["columns"])
+        by_id = {r["ID"]: r for r in rep_rem["data"] if r.get("ID") != ""}
+
+        eg_rem = by_id[990002]
+        self.assertEqual(eg_rem["Price/Hr"], 3500.0)
+        self.assertEqual(eg_rem["Reg. Hours"], 6.0)
+        self.assertEqual(eg_rem["Remedial Price/Hr"], 3000.0)
+        self.assertEqual(eg_rem["Remedial Credit Hours"], 3.0)
+        self.assertEqual(eg_rem["Tuition Billed"], 30000.0)
+
+        intl_rem = by_id[990003]
+        self.assertEqual(intl_rem["Currency"], "USD")
+        self.assertEqual(intl_rem["Price/Hr"], 250.0)
+        self.assertEqual(intl_rem["Reg. Hours"], 6.0)
+        self.assertEqual(intl_rem["Remedial Price/Hr"], 200.0)
+        self.assertEqual(intl_rem["Remedial Credit Hours"], 2.0)
+        self.assertEqual(intl_rem["Tuition Billed"], 1900.0)
+
+        # 3) Excel export endpoint succeeds with the same remedial columns
+        r_xlsx = self.client.get(
+            "/api/reports/excel?format=Accounting Summary&colleges=BIO_TECH&terms=Fall&years=2026",
+            headers=editor_hdr,
+        )
+        self.assertEqual(r_xlsx.status_code, 200, r_xlsx.content)
+        df_xlsx = pd.read_excel(io.BytesIO(r_xlsx.content))
+        self.assertIn("Remedial Price/Hr", df_xlsx.columns)
+        self.assertIn("Remedial Credit Hours", df_xlsx.columns)
