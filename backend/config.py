@@ -3,14 +3,46 @@
 # Centralized constants & environment config
 # ─────────────────────────────────────────────
 import os
-from functools import lru_cache
+import threading
+import time
+from functools import wraps
 
 MAX_BULK_ROWS  = 25_000         # guard against huge uploads freezing the app
 TIMEOUT_MIN    = 30             # session idle timeout in minutes
 DB_URL = os.environ.get("DB_URL", "sqlite:///finance.db")
+CONFIG_CACHE_TTL_S = 60          # other Cloud Run instances pick up admin edits within this window
 
 
-@lru_cache(maxsize=1)
+def _ttl_cache(ttl_seconds: float):
+    """Single-value cache that expires, so every instance eventually sees admin edits.
+
+    Exposes .cache_clear() like functools.lru_cache so existing callers keep working.
+    """
+    def decorator(fn):
+        lock = threading.Lock()
+        state = {"value": None, "at": 0.0, "set": False}
+
+        @wraps(fn)
+        def wrapper():
+            now = time.monotonic()
+            with lock:
+                if state["set"] and now - state["at"] < ttl_seconds:
+                    return state["value"]
+            value = fn()
+            with lock:
+                state.update(value=value, at=time.monotonic(), set=True)
+            return value
+
+        def cache_clear():
+            with lock:
+                state.update(value=None, at=0.0, set=False)
+
+        wrapper.cache_clear = cache_clear
+        return wrapper
+    return decorator
+
+
+@_ttl_cache(CONFIG_CACHE_TTL_S)
 def get_dynamic_configs():
     """
     Dynamically loads configuration lists from the database.
@@ -72,7 +104,8 @@ def get_config_value(key: str):
     return get_dynamic_configs().get(key)
 
 
-# Expose dynamic constants so that imports across the app work out-of-the-box
+# Import-time snapshots, kept only as fallbacks for code that also reads the DB.
+# They do NOT update after admin edits; use get_config_value() for live values.
 _cfg = get_dynamic_configs()
 VALID_TERMS    = _cfg["VALID_TERMS"]
 VALID_STATUSES = _cfg["VALID_STATUSES"]

@@ -148,16 +148,31 @@ def with_db_write_retry(fn: Callable[[], T], attempts: int = 6, base_delay_s: fl
     raise last_exc
 
 
+def _trusted_proxy_count() -> int:
+    try:
+        return max(0, int(os.getenv("TRUSTED_PROXY_COUNT", "1")))
+    except ValueError:
+        return 1
+
+
 def get_client_ip(request: Request) -> str:
-    """Resolve client IP from X-Forwarded-For first hop, X-Real-IP, or socket."""
-    xff = request.headers.get("x-forwarded-for", "")
-    if xff:
-        first = xff.split(",")[0].strip()
-        if first:
-            return first
-    real_ip = request.headers.get("x-real-ip", "").strip()
-    if real_ip:
-        return real_ip
+    """Resolve the real client IP without trusting client-supplied header values.
+
+    Each trusted proxy appends the address it received the connection from to the
+    *right* of X-Forwarded-For, so anything to the left of those entries may have
+    been forged by the client. With TRUSTED_PROXY_COUNT=N (default 1, matching
+    Cloud Run's front end) the client IP is the N-th entry from the right.
+    Set TRUSTED_PROXY_COUNT=0 when running with no proxy in front (local dev).
+
+    request.client.host is not used when the header is present because uvicorn's
+    --forwarded-allow-ips='*' rewrites it from the *leftmost* (forgeable) entry.
+    """
+    hops = _trusted_proxy_count()
+    if hops > 0:
+        xff = request.headers.get("x-forwarded-for", "")
+        entries = [e.strip() for e in xff.split(",") if e.strip()]
+        if entries:
+            return entries[-hops] if len(entries) >= hops else entries[0]
     if request.client and request.client.host:
         return request.client.host
     return "unknown"

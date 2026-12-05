@@ -10,7 +10,6 @@ from models import get_db, Transaction, Student
 from api.auth import get_current_user
 from auth_store import has_min_role
 import fawry_bridge
-from config import VALID_TERMS
 from export_utils import dataframe_to_compressed_excel
 from security import escape_pdf_text, safe_filename, sanitize_dataframe_for_excel
 

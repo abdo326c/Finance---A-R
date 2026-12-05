@@ -11,7 +11,7 @@ from models import get_db, Student, write_audit, get_static_lookups
 from api.auth import get_current_user, require_editor
 from api.lookups import get_db_config_list
 import fawry_bridge
-from config import VALID_COLLEGES, VALID_LEVELS, DEFAULT_YEAR
+from config import VALID_COLLEGES, VALID_LEVELS, get_config_value
 from helpers import clean_excel_str, infer_admit_year_from_student_id, infer_student_level, map_college_code, normalize_student_level
 from security import read_upload_bounded
 
@@ -134,7 +134,7 @@ def register_student(req: RegisterStudentRequest, current_user = Depends(require
     resolved_admit_year = (
         int(req.admit_year)
         if req.admit_year is not None and int(req.admit_year) > 0
-        else (infer_admit_year_from_student_id(req.id) or DEFAULT_YEAR)
+        else (infer_admit_year_from_student_id(req.id) or int(get_config_value("DEFAULT_YEAR")))
     )
     valid_colleges = get_db_config_list(db, "VALID_COLLEGES", VALID_COLLEGES)
     has_master = fawry_bridge.has_student_master_table()
@@ -335,7 +335,7 @@ def bulk_register(file: UploadFile = File(...), current_user = Depends(require_e
             if raw_admit is not None and not pd.isna(raw_admit) and str(raw_admit).strip() != "":
                 admit_year = int(float(str(raw_admit).strip()))
             else:
-                admit_year = infer_admit_year_from_student_id(sid) or DEFAULT_YEAR
+                admit_year = infer_admit_year_from_student_id(sid) or int(get_config_value("DEFAULT_YEAR"))
         except (ValueError, TypeError):
             orig["Error Reason"] = f"Invalid Admit Year '{raw_admit}'"
             failed.append(orig)

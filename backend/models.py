@@ -14,9 +14,50 @@ from sqlalchemy.pool import NullPool
 from sqlalchemy.sql import func
 from sqlalchemy.sql.dml import Delete, Insert, Update
 from sqlalchemy.sql.elements import TextClause
+from sqlalchemy.types import TypeDecorator
+from decimal import Decimal, ROUND_HALF_UP
 from functools import lru_cache
+import math
 
 from security import with_db_write_retry
+
+
+_CENT = Decimal("0.01")
+
+
+def round_money(value):
+    """Round a monetary amount to exact cents (half-up, like accountants expect).
+
+    Goes through str() so 2.675 rounds to 2.68 rather than float-artifact 2.67.
+    None/NaN/inf pass through unchanged.
+    """
+    if value is None:
+        return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return value
+    if not math.isfinite(f):
+        return value
+    rounded = float(Decimal(str(f)).quantize(_CENT, rounding=ROUND_HALF_UP))
+    return 0.0 if rounded == 0 else rounded
+
+
+class Money(TypeDecorator):
+    """Float column that is always stored and read back rounded to cents.
+
+    Keeps the underlying REAL storage (no migration; SQLite/libSQL store NUMERIC
+    as REAL anyway) and keeps Python values as float so existing arithmetic keeps
+    working, but stops sub-cent drift from accumulating in ledger rows and sums.
+    """
+    impl = Float
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        return round_money(value)
+
+    def process_result_value(self, value, dialect):
+        return round_money(value)
 
 def _resolve_db_config():
     turso_url = os.environ.get("TURSO_DATABASE_URL", "").strip()
@@ -285,8 +326,8 @@ class Transaction(Base):
     
     hours_change     = Column(Float, default=0.0)
     remedial_hours_change = Column(Float, default=0.0, server_default="0")
-    debit            = Column(Float, default=0)
-    credit           = Column(Float, default=0)
+    debit            = Column(Money, default=0)
+    credit           = Column(Money, default=0)
     entry_date       = Column(Date, nullable=False)
     term             = Column(String, nullable=False)
     academic_year    = Column(Integer, nullable=False)
@@ -306,8 +347,8 @@ class DeletedBatchLog(Base):
     batch_id         = Column(String, nullable=False)
     transaction_type = Column(String)
     record_count     = Column(Integer)
-    total_debit      = Column(Float)
-    total_credit     = Column(Float)
+    total_debit      = Column(Money)
+    total_credit     = Column(Money)
     deleted_by       = Column(String)
     deleted_at       = Column(DateTime, server_default=func.now())
 
@@ -600,7 +641,7 @@ def get_static_lookups():
         
         # حماية بسيطة لو years رجعت فاضية
         if not years:
-            from config import DEFAULT_YEAR
-            years = [DEFAULT_YEAR]
+            from config import get_config_value
+            years = [int(get_config_value("DEFAULT_YEAR"))]
             
         return sch_map, colleges, years

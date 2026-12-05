@@ -1,5 +1,6 @@
 import logging
 import os
+from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
@@ -41,8 +42,18 @@ disable_docs = (
     or os.getenv("ENV", "").lower() == "production"
 )
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    seed_default_users()
+    with SessionLocal() as db:
+        sync_ref_counter(db)
+    yield
+
+
 app = FastAPI(
     title="Finance A/R API",
+    lifespan=lifespan,
     docs_url=None if disable_docs else "/docs",
     redoc_url=None if disable_docs else "/redoc",
     openapi_url=None if disable_docs else "/openapi.json",
@@ -51,7 +62,7 @@ app = FastAPI(
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-app.add_middleware(GZipMiddleware, minimum_size=500, compresslevel=9)
+app.add_middleware(GZipMiddleware, minimum_size=500, compresslevel=6)
 
 # Setup CORS — whitelist actual domains
 raw_origins = os.getenv(
@@ -118,14 +129,6 @@ app.include_router(batches.router, prefix="/api/batches", tags=["batches"])
 app.include_router(admin.router, prefix="/api/admin", tags=["admin"])
 app.include_router(explorer.router, prefix="/api/explorer", tags=["explorer"])
 app.include_router(fawry_sync.router, prefix="/api/fawry-sync", tags=["fawry-sync"])
-
-
-@app.on_event("startup")
-def startup_event():
-    init_db()
-    seed_default_users()
-    with SessionLocal() as db:
-        sync_ref_counter(db)
 
 
 @app.get("/")
