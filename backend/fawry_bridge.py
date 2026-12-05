@@ -529,6 +529,13 @@ def merge_student_view(
     if hasattr(bd, "isoformat"):
         bd = bd.isoformat()
 
+    local_admit = getattr(ls, "admit_year", None) if ls is not None else None
+    if not local_admit or int(local_admit or 0) <= 0:
+        from helpers import infer_admit_year_from_student_id
+        inferred_admit = infer_admit_year_from_student_id(sid)
+    else:
+        inferred_admit = int(local_admit)
+
     return {
         "id": sid,
         "name": _pick(fs.full_name if fs else None, getattr(ls, "name", None) if ls else None) or f"Student {sid}",
@@ -538,7 +545,7 @@ def merge_student_view(
         "mobile": _pick(fs.mobile if fs else None, getattr(ls, "mobile", None) if ls else None),
         "national_id": _pick(fs.national_id if fs else None, getattr(ls, "national_id", None) if ls else None),
         "nationality": getattr(ls, "nationality", None) if ls is not None else None,
-        "admit_year": getattr(ls, "admit_year", None) if ls is not None else None,
+        "admit_year": inferred_admit,
         "birth_date": bd,
         "price_per_hr": float(getattr(ls, "price_per_hr", 0.0) or 0.0) if ls is not None else 0.0,
         "financial_dimension": getattr(ls, "financial_dimension", None) if ls is not None else None,
@@ -557,18 +564,22 @@ def merge_student_view(
 
 def ensure_ar_student_stub(db: Session, student_id: int, default_price: float = 0.0):
     """Return local Finance A/R Student row, auto-creating a billing-only stub if student exists in Fawry."""
+    from helpers import infer_admit_year_from_student_id
     from models import Student
 
     sid = int(student_id)
+    inferred_admit = infer_admit_year_from_student_id(sid)
     local = db.get(Student, sid)
     if local is not None:
+        if (local.admit_year is None or int(local.admit_year or 0) <= 0) and inferred_admit is not None:
+            local.admit_year = inferred_admit
         return local
 
     fs = get_student(sid)
     if fs is None:
         return None
 
-    stub = Student(id=sid, price_per_hr=default_price)
+    stub = Student(id=sid, price_per_hr=default_price, admit_year=inferred_admit)
     db.add(stub)
     db.flush()
     return stub

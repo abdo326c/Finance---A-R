@@ -12,7 +12,7 @@ from api.auth import get_current_user, require_editor
 from api.lookups import get_db_config_list
 import fawry_bridge
 from config import VALID_COLLEGES, VALID_LEVELS, DEFAULT_YEAR
-from helpers import clean_excel_str, map_college_code, normalize_student_level
+from helpers import clean_excel_str, infer_admit_year_from_student_id, map_college_code, normalize_student_level
 from security import read_upload_bounded
 
 router = APIRouter()
@@ -32,7 +32,7 @@ class RegisterStudentRequest(BaseModel):
     national_id: Optional[str] = None
     nationality: str = "Egyptian"
     birth_date: Optional[date] = None
-    admit_year: int = DEFAULT_YEAR
+    admit_year: Optional[int] = None
     guardian_name: Optional[str] = None
     guardian_mobile: Optional[str] = None
 
@@ -129,6 +129,11 @@ def register_student(req: RegisterStudentRequest, current_user = Depends(require
             detail=f"Student ID {req.id} already exists in Finance A/R. Duplicate student IDs are not allowed.",
         )
 
+    resolved_admit_year = (
+        int(req.admit_year)
+        if req.admit_year is not None and int(req.admit_year) > 0
+        else (infer_admit_year_from_student_id(req.id) or DEFAULT_YEAR)
+    )
     valid_colleges = get_db_config_list(db, "VALID_COLLEGES", VALID_COLLEGES)
     has_master = fawry_bridge.has_student_master_table()
 
@@ -146,7 +151,7 @@ def register_student(req: RegisterStudentRequest, current_user = Depends(require
                 guardian_name=clean_excel_str(req.guardian_name),
                 guardian_mobile=clean_excel_str(req.guardian_mobile),
                 nationality=req.nationality,
-                admit_year=req.admit_year,
+                admit_year=resolved_admit_year,
                 birth_date=req.birth_date,
             )
             db.add(new_student)
@@ -198,7 +203,7 @@ def register_student(req: RegisterStudentRequest, current_user = Depends(require
             guardian_name=clean_excel_str(req.guardian_name),
             guardian_mobile=clean_excel_str(req.guardian_mobile),
             nationality=req.nationality,
-            admit_year=req.admit_year,
+            admit_year=resolved_admit_year,
             birth_date=req.birth_date,
         )
         db.add(new_student)
@@ -235,7 +240,7 @@ def register_student(req: RegisterStudentRequest, current_user = Depends(require
         mobile=clean_excel_str(req.mobile),
         national_id=clean_excel_str(req.national_id),
         nationality=req.nationality,
-        admit_year=req.admit_year,
+        admit_year=resolved_admit_year,
         birth_date=req.birth_date,
         guardian_name=clean_excel_str(req.guardian_name),
         guardian_mobile=clean_excel_str(req.guardian_mobile),
@@ -322,11 +327,10 @@ def bulk_register(file: UploadFile = File(...), current_user = Depends(require_e
 
         raw_admit = row.get("Admit Year")
         try:
-            admit_year = (
-                int(float(str(raw_admit).strip()))
-                if raw_admit is not None and not pd.isna(raw_admit) and str(raw_admit).strip() != ""
-                else DEFAULT_YEAR
-            )
+            if raw_admit is not None and not pd.isna(raw_admit) and str(raw_admit).strip() != "":
+                admit_year = int(float(str(raw_admit).strip()))
+            else:
+                admit_year = infer_admit_year_from_student_id(sid) or DEFAULT_YEAR
         except (ValueError, TypeError):
             orig["Error Reason"] = f"Invalid Admit Year '{raw_admit}'"
             failed.append(orig)
