@@ -1,0 +1,537 @@
+"""
+Shared bridge to Fawry Query's Turso database (student_master, closed_periods, transactions).
+Reuses the database backend configured in auth_store (AUTH_TURSO_DATABASE_URL / AUTH_DB_URL).
+"""
+from __future__ import annotations
+
+import logging
+import re
+import threading
+import time
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from typing import Any, Iterable, Optional
+
+from fastapi import HTTPException
+from sqlalchemy.orm import Session
+
+from auth_store import _is_missing_table_error, get_auth_store
+
+logger = logging.getLogger(__name__)
+
+_CACHE_TTL_SECONDS = 120.0
+_CACHE_LOCK = threading.Lock()
+_STUDENT_CACHE: dict[str, Any] = {"ts": 0.0, "data": {}}
+_YYYY_MM_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+
+
+@dataclass
+class FawryStudent:
+    student_id: int
+    student_id_str: str
+    full_name: str
+    arabic_name: Optional[str] = None
+    national_id: Optional[str] = None
+    email: Optional[str] = None
+    personal_email: Optional[str] = None
+    mobile: Optional[str] = None
+    guardian_name: Optional[str] = None
+    guardian_mobile: Optional[str] = None
+    college: Optional[str] = None
+    program: Optional[str] = None
+    source: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+def _utc_now_str() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def invalidate_student_cache() -> None:
+    with _CACHE_LOCK:
+        _STUDENT_CACHE["ts"] = 0.0
+        _STUDENT_CACHE["data"] = {}
+
+
+def _row_to_fawry_student(row: dict[str, Any]) -> Optional[FawryStudent]:
+    sid_str = str(row.get("student_id") or "").strip()
+    if not sid_str or not sid_str.isdigit():
+        return None
+    return FawryStudent(
+        student_id=int(sid_str),
+        student_id_str=sid_str,
+        full_name=str(row.get("full_name") or "").strip(),
+        arabic_name=str(row["arabic_name"]).strip() if row.get("arabic_name") else None,
+        national_id=str(row["national_id"]).strip() if row.get("national_id") else None,
+        email=str(row["email"]).strip() if row.get("email") else None,
+        personal_email=str(row["personal_email"]).strip() if row.get("personal_email") else None,
+        mobile=str(row["mobile"]).strip() if row.get("mobile") else None,
+        guardian_name=str(row["guardian_name"]).strip() if row.get("guardian_name") else None,
+        guardian_mobile=str(row["guardian_mobile"]).strip() if row.get("guardian_mobile") else None,
+        college=str(row["college"]).strip() if row.get("college") else None,
+        program=str(row["program"]).strip() if row.get("program") else None,
+        source=str(row["source"]).strip() if row.get("source") else None,
+        updated_at=str(row["updated_at"]).strip() if row.get("updated_at") else None,
+    )
+
+
+def has_student_master_table() -> bool:
+    backend = get_auth_store()._backend
+    try:
+        backend.query("SELECT 1 FROM student_master LIMIT 1")
+        return True
+    except Exception as exc:
+        if _is_missing_table_error(exc):
+            return False
+        logger.warning("Failed checking student_master availability: %s", exc)
+        return False
+
+
+def is_fawry_connected() -> bool:
+    return get_auth_store().is_remote_turso or has_student_master_table()
+
+
+def get_student_directory(force_refresh: bool = False) -> dict[int, FawryStudent]:
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        if not force_refresh and (now - _STUDENT_CACHE["ts"]) < _CACHE_TTL_SECONDS:
+            return dict(_STUDENT_CACHE["data"])
+
+    backend = get_auth_store()._backend
+    try:
+        rows = backend.query(
+            """
+            SELECT student_id, full_name, arabic_name, national_id, email, personal_email,
+                   mobile, guardian_name, guardian_mobile, college, program, source, updated_at
+            FROM student_master
+            """
+        )
+    except Exception as exc:
+        if _is_missing_table_error(exc):
+            return {}
+        logger.warning("Failed loading Fawry student_master directory: %s", exc)
+        with _CACHE_LOCK:
+            return dict(_STUDENT_CACHE["data"])
+
+    directory: dict[int, FawryStudent] = {}
+    for row in rows:
+        fs = _row_to_fawry_student(row)
+        if fs:
+            directory[fs.student_id] = fs
+
+    with _CACHE_LOCK:
+        _STUDENT_CACHE["ts"] = time.monotonic()
+        _STUDENT_CACHE["data"] = directory
+        return dict(directory)
+
+
+def get_student(student_id: int) -> Optional[FawryStudent]:
+    sid = int(student_id)
+    directory = get_student_directory()
+    if sid in directory:
+        return directory[sid]
+
+    backend = get_auth_store()._backend
+    try:
+        rows = backend.query(
+            """
+            SELECT student_id, full_name, arabic_name, national_id, email, personal_email,
+                   mobile, guardian_name, guardian_mobile, college, program, source, updated_at
+            FROM student_master
+            WHERE TRIM(student_id) = ?
+            LIMIT 1
+            """,
+            [str(sid)],
+        )
+    except Exception as exc:
+        if _is_missing_table_error(exc):
+            return None
+        logger.warning("Failed fetching student %s from student_master: %s", sid, exc)
+        return None
+
+    if not rows:
+        return None
+    fs = _row_to_fawry_student(rows[0])
+    if fs:
+        with _CACHE_LOCK:
+            _STUDENT_CACHE["data"][fs.student_id] = fs
+    return fs
+
+
+def search_students(q: str, limit: int = 20) -> list[FawryStudent]:
+    needle = str(q or "").strip().lower()
+    if not needle:
+        return []
+    directory = get_student_directory()
+    matches: list[FawryStudent] = []
+    for fs in directory.values():
+        if (
+            needle in fs.student_id_str.lower()
+            or needle in (fs.full_name or "").lower()
+            or needle in (fs.arabic_name or "").lower()
+            or needle in (fs.email or "").lower()
+            or needle in (fs.national_id or "").lower()
+        ):
+            matches.append(fs)
+            if len(matches) >= limit:
+                break
+    return matches
+
+
+def upsert_student_master(
+    student_id: int,
+    full_name: str,
+    college: Optional[str] = None,
+    program: Optional[str] = None,
+    email: Optional[str] = None,
+    mobile: Optional[str] = None,
+    national_id: Optional[str] = None,
+    source: str = "Finance A/R",
+    only_if_missing: bool = False,
+) -> None:
+    backend = get_auth_store()._backend
+    sid_str = str(int(student_id))
+    now_str = _utc_now_str()
+    clean_name = str(full_name or "").strip() or f"Student {sid_str}"
+    clean_college = str(college).strip() if college else None
+    clean_program = str(program).strip() if program else None
+    clean_email = str(email).strip() if email else None
+    clean_mobile = str(mobile).strip() if mobile else None
+    clean_nid = str(national_id).strip() if national_id else None
+
+    if only_if_missing:
+        sql = """
+            INSERT INTO student_master
+                (student_id, full_name, national_id, email, mobile, college, program, source, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(student_id) DO NOTHING
+        """
+    else:
+        sql = """
+            INSERT INTO student_master
+                (student_id, full_name, national_id, email, mobile, college, program, source, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(student_id) DO UPDATE SET
+                full_name = COALESCE(NULLIF(excluded.full_name, ''), student_master.full_name),
+                college = COALESCE(NULLIF(excluded.college, ''), student_master.college),
+                program = COALESCE(excluded.program, student_master.program),
+                email = COALESCE(excluded.email, student_master.email),
+                mobile = COALESCE(excluded.mobile, student_master.mobile),
+                national_id = COALESCE(excluded.national_id, student_master.national_id),
+                updated_at = excluded.updated_at
+        """
+
+    backend.execute_write(
+        sql,
+        [sid_str, clean_name, clean_nid, clean_email, clean_mobile, clean_college, clean_program, source, now_str],
+    )
+    invalidate_student_cache()
+
+
+def bulk_upsert_student_master_missing(records: list[dict[str, Any]]) -> int:
+    if not records:
+        return 0
+    backend = get_auth_store()._backend
+    now_str = _utc_now_str()
+    sql = """
+        INSERT INTO student_master
+            (student_id, full_name, national_id, email, mobile, college, program, source, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(student_id) DO NOTHING
+    """
+    inserted = 0
+    for i in range(0, len(records), 100):
+        chunk = records[i : i + 100]
+        stmts = [
+            (
+                sql,
+                [
+                    str(int(r["student_id"])),
+                    str(r.get("full_name") or "").strip() or f"Student {r['student_id']}",
+                    str(r["national_id"]).strip() if r.get("national_id") else None,
+                    str(r["email"]).strip() if r.get("email") else None,
+                    str(r["mobile"]).strip() if r.get("mobile") else None,
+                    str(r["college"]).strip() if r.get("college") else None,
+                    str(r["program"]).strip() if r.get("program") else None,
+                    str(r.get("source") or "Finance A/R"),
+                    now_str,
+                ],
+            )
+            for r in chunk
+        ]
+        results = backend.execute_batch_tx(stmts)
+        inserted += sum(int(aff or 0) for _, aff in results)
+    invalidate_student_cache()
+    return inserted
+
+
+def merge_student_view(
+    student_id: int,
+    local_student: Any = None,
+    fawry_dir: Optional[dict[int, FawryStudent]] = None,
+) -> dict[str, Any]:
+    sid = int(student_id)
+    fs = fawry_dir.get(sid) if fawry_dir is not None else get_student(sid)
+    ls = local_student
+
+    def _pick(fawry_val: Optional[str], local_val: Optional[str]) -> Optional[str]:
+        if fawry_val is not None and str(fawry_val).strip():
+            return str(fawry_val).strip()
+        if local_val is not None and str(local_val).strip():
+            return str(local_val).strip()
+        return None
+
+    bd = getattr(ls, "birth_date", None) if ls is not None else None
+    if hasattr(bd, "isoformat"):
+        bd = bd.isoformat()
+
+    return {
+        "id": sid,
+        "name": _pick(fs.full_name if fs else None, getattr(ls, "name", None) if ls else None) or f"Student {sid}",
+        "college": _pick(fs.college if fs else None, getattr(ls, "college", None) if ls else None),
+        "program": _pick(fs.program if fs else None, getattr(ls, "program", None) if ls else None),
+        "email": _pick(fs.email if fs else None, getattr(ls, "email", None) if ls else None),
+        "mobile": _pick(fs.mobile if fs else None, getattr(ls, "mobile", None) if ls else None),
+        "national_id": _pick(fs.national_id if fs else None, getattr(ls, "national_id", None) if ls else None),
+        "nationality": getattr(ls, "nationality", None) if ls is not None else None,
+        "admit_year": getattr(ls, "admit_year", None) if ls is not None else None,
+        "birth_date": bd,
+        "price_per_hr": float(getattr(ls, "price_per_hr", 0.0) or 0.0) if ls is not None else 0.0,
+        "financial_dimension": getattr(ls, "financial_dimension", None) if ls is not None else None,
+        "is_sponsored": bool(getattr(ls, "is_sponsored", False)) if ls is not None else False,
+        "sponsor_name": getattr(ls, "sponsor_name", None) if ls is not None else None,
+        "sibling_id": getattr(ls, "sibling_id", None) if ls is not None else None,
+        "general_notes": getattr(ls, "general_notes", None) if ls is not None else None,
+        # Fawry Query master extras
+        "arabic_name": fs.arabic_name if fs else None,
+        "personal_email": fs.personal_email if fs else None,
+        "guardian_name": fs.guardian_name if fs else None,
+        "guardian_mobile": fs.guardian_mobile if fs else None,
+        "identity_source": "fawry_master" if fs else "local_ar",
+    }
+
+
+def ensure_ar_student_stub(db: Session, student_id: int, default_price: float = 0.0):
+    """Return local Finance A/R Student row, auto-creating a billing-only stub if student exists in Fawry."""
+    from models import Student
+
+    sid = int(student_id)
+    local = db.get(Student, sid)
+    if local is not None:
+        return local
+
+    fs = get_student(sid)
+    if fs is None:
+        return None
+
+    stub = Student(id=sid, price_per_hr=default_price)
+    db.add(stub)
+    db.flush()
+    return stub
+
+
+# ── Shared Accounting Period Locks ───────────────────────────────────────────
+
+def get_closed_periods() -> list[dict[str, Any]]:
+    backend = get_auth_store()._backend
+    try:
+        rows = backend.query(
+            """
+            SELECT period_month, is_closed, closed_by, closed_at, notes
+            FROM closed_periods
+            WHERE is_closed = 1
+            ORDER BY period_month DESC
+            """
+        )
+        return [
+            {
+                "period_month": str(r["period_month"]),
+                "closed_by": r.get("closed_by"),
+                "closed_at": r.get("closed_at"),
+                "notes": r.get("notes"),
+            }
+            for r in rows
+        ]
+    except Exception as exc:
+        if _is_missing_table_error(exc):
+            return []
+        logger.warning("Failed reading closed_periods: %s", exc)
+        return []
+
+
+def _extract_period_month(val: Any) -> Optional[str]:
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return val.strftime("%Y-%m")
+    if isinstance(val, date):
+        return val.strftime("%Y-%m")
+    s = str(val).strip()[:7]
+    if _YYYY_MM_RE.match(s):
+        return s
+    return None
+
+
+def assert_periods_unlocked(dates: Iterable[Any]) -> None:
+    months = sorted({m for d in dates if (m := _extract_period_month(d))})
+    if not months:
+        return
+
+    backend = get_auth_store()._backend
+    placeholders = ", ".join("?" for _ in months)
+    try:
+        rows = backend.query(
+            f"SELECT period_month FROM closed_periods WHERE is_closed = 1 AND period_month IN ({placeholders})",
+            months,
+        )
+    except Exception as exc:
+        if _is_missing_table_error(exc):
+            return
+        raise
+
+    if rows:
+        locked = ", ".join(sorted(str(r["period_month"]) for r in rows))
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                f"Accounting period {locked} is closed in Fawry Query. "
+                "Reopen the period in Fawry Query Admin before posting or modifying transactions."
+            ),
+        )
+
+
+# ── Fawry Query Live Payment Reads ───────────────────────────────────────────
+
+def fetch_fawry_payments(
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    settled_only: bool = True,
+    mapping: Optional[str] = "Tuition",
+    limit: int = 500,
+) -> list[dict[str, Any]]:
+    backend = get_auth_store()._backend
+    clauses = [
+        "COALESCE(id_status, '') = 'Valid'",
+        "UPPER(COALESCE(payment_status, 'PAID')) = 'PAID'",
+        "student_id IS NOT NULL",
+        "TRIM(student_id) != ''",
+    ]
+    args: list[Any] = []
+    if settled_only:
+        clauses.append("COALESCE(is_settled, 0) = 1")
+    if mapping and mapping.strip().lower() != "all":
+        clauses.append("LOWER(TRIM(COALESCE(mapping, ''))) = LOWER(?)")
+        args.append(mapping.strip())
+    if start_date:
+        clauses.append("substr(payment_date, 1, 10) >= ?")
+        args.append(start_date[:10])
+    if end_date:
+        clauses.append("substr(payment_date, 1, 10) <= ?")
+        args.append(end_date[:10])
+
+    safe_limit = max(1, min(int(limit), 2000))
+    args.append(safe_limit)
+    sql = f"""
+        SELECT id, reference_number, payment_date, student_id, total_amount, net_amount,
+               item_name, item_price, mapping, second_mapping, bank, is_settled,
+               erp_batch_number, student_level
+        FROM transactions
+        WHERE {' AND '.join(clauses)}
+        ORDER BY payment_date DESC, id DESC
+        LIMIT ?
+    """
+    try:
+        return backend.query(sql, args)
+    except Exception as exc:
+        if _is_missing_table_error(exc):
+            return []
+        raise
+
+
+def fetch_fawry_payments_by_refs(refs: list[str]) -> list[dict[str, Any]]:
+    unique_refs = list(dict.fromkeys(str(r).strip() for r in refs if str(r).strip()))
+    if not unique_refs:
+        return []
+    backend = get_auth_store()._backend
+    all_rows: list[dict[str, Any]] = []
+    for i in range(0, len(unique_refs), 200):
+        chunk = unique_refs[i : i + 200]
+        placeholders = ", ".join("?" for _ in chunk)
+        sql = f"""
+            SELECT id, reference_number, payment_date, student_id, total_amount, net_amount,
+                   item_name, item_price, mapping, second_mapping, bank, is_settled,
+                   erp_batch_number, student_level
+            FROM transactions
+            WHERE reference_number IN ({placeholders})
+              AND COALESCE(id_status, '') = 'Valid'
+              AND UPPER(COALESCE(payment_status, 'PAID')) = 'PAID'
+        """
+        try:
+            all_rows.extend(backend.query(sql, chunk))
+        except Exception as exc:
+            if _is_missing_table_error(exc):
+                return []
+            raise
+    return all_rows
+
+
+def init_local_fawry_tables_for_tests() -> None:
+    """Create local Fawry tables in test SQLite DB (only when using a separate AUTH_DB_URL)."""
+    store = get_auth_store()
+    if store.is_remote_turso:
+        return
+    backend = store._backend
+    ddl_stmts = [
+        """
+        CREATE TABLE IF NOT EXISTS student_master (
+          student_id      TEXT PRIMARY KEY,
+          full_name       TEXT,
+          arabic_name     TEXT,
+          national_id     TEXT,
+          email           TEXT,
+          personal_email  TEXT,
+          mobile          TEXT,
+          guardian_name   TEXT,
+          guardian_mobile TEXT,
+          college         TEXT,
+          program         TEXT,
+          source          TEXT,
+          updated_at      TEXT DEFAULT (datetime('now'))
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS closed_periods (
+          period_month TEXT PRIMARY KEY,
+          is_closed    INTEGER NOT NULL DEFAULT 0,
+          closed_by    TEXT,
+          closed_at    TEXT,
+          reopened_by  TEXT,
+          reopened_at  TEXT,
+          notes        TEXT,
+          updated_at   TEXT DEFAULT (datetime('now'))
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS transactions (
+          id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+          reference_number    TEXT NOT NULL,
+          payment_date        TEXT,
+          student_id          TEXT,
+          total_amount        REAL,
+          net_amount          REAL,
+          payment_status      TEXT DEFAULT 'PAID',
+          item_name           TEXT,
+          item_price          REAL,
+          mapping             TEXT,
+          second_mapping      TEXT,
+          bank                TEXT,
+          check_column        TEXT,
+          id_status           TEXT,
+          erp_batch_number    TEXT,
+          is_settled          INTEGER DEFAULT 0,
+          student_level       TEXT
+        )
+        """,
+    ]
+    for ddl in ddl_stmts:
+        backend.execute_write(ddl)

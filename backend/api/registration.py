@@ -9,6 +9,7 @@ import io
 from models import get_db, Student, write_audit, get_static_lookups
 from api.auth import get_current_user, require_editor
 from api.lookups import get_db_config_list
+import fawry_bridge
 from config import VALID_COLLEGES, DEFAULT_YEAR
 from security import read_upload_bounded
 
@@ -37,20 +38,39 @@ def register_student(req: RegisterStudentRequest, current_user = Depends(require
     existing = db.get(Student, req.id)
     if existing:
         raise HTTPException(status_code=400, detail=f"Student ID {req.id} already exists")
-        
-    new_student = Student(
-        id=req.id,
-        name=req.name,
-        college=req.college,
-        program=req.program,
-        price_per_hr=req.price_per_hr,
-        email=req.email,
-        mobile=req.mobile,
-        national_id=req.national_id,
-        nationality=req.nationality,
-        admit_year=req.admit_year,
-        birth_date=req.birth_date
-    )
+
+    if fawry_bridge.has_student_master_table():
+        fawry_bridge.upsert_student_master(
+            student_id=req.id,
+            full_name=req.name,
+            college=req.college,
+            program=req.program,
+            email=req.email,
+            mobile=req.mobile,
+            national_id=req.national_id,
+            source="Finance A/R",
+        )
+        new_student = Student(
+            id=req.id,
+            price_per_hr=req.price_per_hr,
+            nationality=req.nationality,
+            admit_year=req.admit_year,
+            birth_date=req.birth_date,
+        )
+    else:
+        new_student = Student(
+            id=req.id,
+            name=req.name,
+            college=req.college,
+            program=req.program,
+            price_per_hr=req.price_per_hr,
+            email=req.email,
+            mobile=req.mobile,
+            national_id=req.national_id,
+            nationality=req.nationality,
+            admit_year=req.admit_year,
+            birth_date=req.birth_date
+        )
     
     db.add(new_student)
     write_audit(db, current_user.username, "REGISTER_STUDENT", f"student_id={req.id}", req.name)
@@ -72,6 +92,7 @@ def bulk_register(file: UploadFile = File(...), current_user = Depends(require_e
         
     valid_colleges = get_db_config_list(db, "VALID_COLLEGES", VALID_COLLEGES)
     existing_students = {s.id: s for s in db.query(Student).all()}
+    use_fawry_master = fawry_bridge.has_student_master_table()
     
     new_students = []
     updated_count = 0
@@ -103,7 +124,25 @@ def bulk_register(file: UploadFile = File(...), current_user = Depends(require_e
         
         sib_raw = row.get("Sibling ID")
         sib_id = int(sib_raw) if pd.notna(sib_raw) and str(sib_raw).strip() != "" else None
-        
+
+        name_val = str(row.get("Name", "")).strip() if pd.notna(row.get("Name")) else ""
+        prog_val = str(row.get("Program", "")).strip() if pd.notna(row.get("Program")) else None
+        email_val = str(row.get("Email", "")).strip() if pd.notna(row.get("Email")) else None
+        mobile_val = str(row.get("Mobile", "")).strip() if pd.notna(row.get("Mobile")) else None
+        nid_val = str(row.get("National ID", "")).strip() if pd.notna(row.get("National ID")) else None
+
+        if use_fawry_master:
+            fawry_bridge.upsert_student_master(
+                student_id=sid,
+                full_name=name_val or f"Student {sid}",
+                college=college,
+                program=prog_val,
+                email=email_val,
+                mobile=mobile_val,
+                national_id=nid_val,
+                source="Finance A/R",
+            )
+
         if sid in existing_students:
             st = existing_students[sid]
             changed = False
@@ -114,14 +153,18 @@ def bulk_register(file: UploadFile = File(...), current_user = Depends(require_e
                     return True
                 return False
 
-            changed |= set_if_changed(st, "name", str(row.get("Name", st.name)))
-            changed |= set_if_changed(st, "college", college)
-            changed |= set_if_changed(st, "program", str(row.get("Program", st.program)))
+            if use_fawry_master:
+                for attr in ("name", "college", "program", "email", "mobile", "national_id"):
+                    changed |= set_if_changed(st, attr, None)
+            else:
+                changed |= set_if_changed(st, "name", str(row.get("Name", st.name)))
+                changed |= set_if_changed(st, "college", college)
+                changed |= set_if_changed(st, "program", str(row.get("Program", st.program)))
+                if pd.notna(row.get("Email")): changed |= set_if_changed(st, "email", str(row.get("Email")))
+                if pd.notna(row.get("Mobile")): changed |= set_if_changed(st, "mobile", str(row.get("Mobile")))
+                if pd.notna(row.get("National ID")): changed |= set_if_changed(st, "national_id", str(row.get("National ID")))
+
             changed |= set_if_changed(st, "price_per_hr", price)
-            
-            if pd.notna(row.get("Email")): changed |= set_if_changed(st, "email", str(row.get("Email")))
-            if pd.notna(row.get("Mobile")): changed |= set_if_changed(st, "mobile", str(row.get("Mobile")))
-            if pd.notna(row.get("National ID")): changed |= set_if_changed(st, "national_id", str(row.get("National ID")))
             if pd.notna(row.get("Nationality")): changed |= set_if_changed(st, "nationality", str(row.get("Nationality")))
             if pd.notna(row.get("Admit Year")): changed |= set_if_changed(st, "admit_year", int(row.get("Admit Year")))
             if pd.notna(bd): changed |= set_if_changed(st, "birth_date", bd.date())
@@ -137,13 +180,13 @@ def bulk_register(file: UploadFile = File(...), current_user = Depends(require_e
             # Create new student
             new_student = Student(
                 id=sid,
-                name=str(row.get("Name", "Unknown")),
-                college=college,
-                program=str(row.get("Program", "")),
+                name=None if use_fawry_master else (name_val or "Unknown"),
+                college=None if use_fawry_master else college,
+                program=None if use_fawry_master else (prog_val or ""),
                 price_per_hr=price,
-                email=str(row.get("Email", "")) if pd.notna(row.get("Email")) else None,
-                mobile=str(row.get("Mobile", "")) if pd.notna(row.get("Mobile")) else None,
-                national_id=str(row.get("National ID", "")) if pd.notna(row.get("National ID")) else None,
+                email=None if use_fawry_master else email_val,
+                mobile=None if use_fawry_master else mobile_val,
+                national_id=None if use_fawry_master else nid_val,
                 nationality=str(row.get("Nationality", "Egyptian")) if pd.notna(row.get("Nationality")) else "Egyptian",
                 admit_year=int(row.get("Admit Year", DEFAULT_YEAR)) if pd.notna(row.get("Admit Year")) else DEFAULT_YEAR,
                 birth_date=bd.date() if pd.notna(bd) else None,

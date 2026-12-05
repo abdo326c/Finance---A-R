@@ -9,8 +9,9 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 
-from models import get_db, Student, StudentStatus, StudentScholarship, ScholarshipType, Transaction, FinancialStatusHistory, write_audit
+from models import get_db, Student, StudentStatus, StudentScholarship, ScholarshipType, Transaction, FinancialStatusHistory, write_audit, get_static_lookups
 from api.auth import get_current_user, require_editor
+import fawry_bridge
 from security import escape_pdf_text, safe_filename, sanitize_dataframe_for_excel
 
 logger = logging.getLogger(__name__)
@@ -42,38 +43,30 @@ class FinancialStatusUpdate(BaseModel):
 
 @router.get("/profile/{student_id}")
 def get_student_profile(student_id: int, current_user = Depends(get_current_user), db: Session = Depends(get_db)):
-    student = db.get(Student, student_id)
-    if not student:
+    local_student = db.get(Student, student_id)
+    fawry_student = fawry_bridge.get_student(student_id)
+    if not local_student and not fawry_student:
         raise HTTPException(status_code=404, detail="Student not found")
-        
+
+    merged = fawry_bridge.merge_student_view(
+        student_id,
+        local_student,
+        {student_id: fawry_student} if fawry_student else {},
+    )
+
     # Status history (single query provides both latest status and full history)
-    statuses = db.query(StudentStatus).filter_by(student_id=student.id).order_by(StudentStatus.academic_year.desc(), StudentStatus.id.desc()).all()
+    statuses = db.query(StudentStatus).filter_by(student_id=student_id).order_by(StudentStatus.academic_year.desc(), StudentStatus.id.desc()).all()
     status_val = statuses[0].status if statuses else "Active"
     
     # Financial history
-    fin_history = db.query(FinancialStatusHistory).filter_by(student_id=student.id).order_by(FinancialStatusHistory.created_at.desc()).all()
+    fin_history = db.query(FinancialStatusHistory).filter_by(student_id=student_id).order_by(FinancialStatusHistory.created_at.desc()).all()
     current_fin_status = fin_history[0].status if fin_history else "Good Standing"
     
     # Scholarships
-    sch_rows = db.query(StudentScholarship, ScholarshipType).join(ScholarshipType).filter(StudentScholarship.student_id == student.id).order_by(StudentScholarship.academic_year.desc()).all()
+    sch_rows = db.query(StudentScholarship, ScholarshipType).join(ScholarshipType).filter(StudentScholarship.student_id == student_id).order_by(StudentScholarship.academic_year.desc()).all()
     
     return {
-        "student": {
-            "id": student.id,
-            "name": student.name,
-            "college": student.college,
-            "program": student.program,
-            "email": student.email,
-            "mobile": student.mobile,
-            "national_id": student.national_id,
-            "nationality": student.nationality,
-            "admit_year": student.admit_year,
-            "price_per_hr": student.price_per_hr,
-            "is_sponsored": student.is_sponsored,
-            "sponsor_name": student.sponsor_name,
-            "sibling_id": student.sibling_id,
-            "general_notes": student.general_notes
-        },
+        "student": merged,
         "status": status_val,
         "financial_status": current_fin_status,
         "status_history": [{"term": s.term, "year": s.academic_year, "status": s.status} for s in statuses],
@@ -83,15 +76,34 @@ def get_student_profile(student_id: int, current_user = Depends(get_current_user
 
 @router.put("/profile/{student_id}")
 def update_student_profile(student_id: int, data: MasterDataUpdate, current_user = Depends(require_editor), db: Session = Depends(get_db)):
-    student = db.get(Student, student_id)
+    student = fawry_bridge.ensure_ar_student_stub(db, student_id)
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
-        
-    student.name = data.name
-    student.college = data.college
-    student.program = data.program
-    student.email = data.email
-    student.mobile = data.mobile
+
+    if fawry_bridge.has_student_master_table():
+        fawry_bridge.upsert_student_master(
+            student_id=student_id,
+            full_name=data.name,
+            college=data.college,
+            program=data.program,
+            email=data.email,
+            mobile=data.mobile,
+            source="Finance A/R",
+        )
+        # Keep identity fields deduplicated out of Finance A/R DB
+        student.name = None
+        student.college = None
+        student.program = None
+        student.email = None
+        student.mobile = None
+        student.national_id = None
+    else:
+        student.name = data.name
+        student.college = data.college
+        student.program = data.program
+        student.email = data.email
+        student.mobile = data.mobile
+
     student.price_per_hr = data.price_per_hr or 0.0
     student.is_sponsored = bool(data.is_sponsored)
     student.sponsor_name = data.sponsor_name if data.is_sponsored else None
@@ -105,10 +117,14 @@ def update_student_profile(student_id: int, data: MasterDataUpdate, current_user
     
     write_audit(db, current_user.username, "EDIT_STUDENT", f"student_id={student.id}", "Master data & Notes updated")
     db.commit()
+    get_static_lookups.cache_clear()
     return {"message": "Student data updated successfully"}
 
 @router.post("/status/{student_id}")
 def update_student_status(student_id: int, data: StatusUpdate, current_user = Depends(require_editor), db: Session = Depends(get_db)):
+    student = fawry_bridge.ensure_ar_student_stub(db, student_id)
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found")
     existing = db.query(StudentStatus).filter_by(student_id=student_id, term=data.term, academic_year=data.year).first()
     if existing:
         existing.status = data.status
@@ -121,13 +137,20 @@ def update_student_status(student_id: int, data: StatusUpdate, current_user = De
 
 @router.get("/clearance/{student_id}")
 def issue_clearance(student_id: int, current_user = Depends(get_current_user), db: Session = Depends(get_db)):
-    student = db.get(Student, student_id)
-    if not student:
+    local_student = db.get(Student, student_id)
+    fawry_student = fawry_bridge.get_student(student_id)
+    if not local_student and not fawry_student:
         raise HTTPException(status_code=404, detail="Student not found")
+
+    merged = fawry_bridge.merge_student_view(
+        student_id,
+        local_student,
+        {student_id: fawry_student} if fawry_student else {},
+    )
         
     net_bal = float(
         db.query(func.coalesce(func.sum(Transaction.debit - Transaction.credit), 0.0))
-        .filter(Transaction.student_id == student.id)
+        .filter(Transaction.student_id == student_id)
         .scalar()
         or 0.0
     )
@@ -155,16 +178,16 @@ def issue_clearance(student_id: int, current_user = Depends(get_current_user), d
         story.append(Paragraph("<b>FINANCIAL CLEARANCE CERTIFICATE</b>", ParagraphStyle('Sub', parent=title_style, fontSize=16, spaceAfter=30)))
         story.append(Spacer(1, 15))
         
-        serial_no = f"NU-CL-{student.id}-{datetime.date.today().strftime('%Y%m%d')}"
+        serial_no = f"NU-CL-{student_id}-{datetime.date.today().strftime('%Y%m%d')}"
         story.append(Paragraph(f"<b>Certificate No:</b> {serial_no}", meta_style))
         story.append(Paragraph(f"<b>Date of Issue:</b> {datetime.date.today().strftime('%d %B %Y')}", meta_style))
         story.append(Spacer(1, 20))
         
         body_text = (
             f"This is to officially certify that the student listed below has fully settled all financial accounts, tuition fees, and administrative charges with the Finance Department at Nile University."
-            f"<br/><br/><b>Student Name:</b> {escape_pdf_text(student.name)}"
-            f"<br/><b>Student ID:</b> {student.id}"
-            f"<br/><b>College / Department:</b> {escape_pdf_text(student.college)} - {escape_pdf_text(student.program or '---')}"
+            f"<br/><br/><b>Student Name:</b> {escape_pdf_text(merged['name'])}"
+            f"<br/><b>Student ID:</b> {student_id}"
+            f"<br/><b>College / Department:</b> {escape_pdf_text(merged['college'] or '---')} - {escape_pdf_text(merged['program'] or '---')}"
             f"<br/><b>Current Status:</b> Account Fully Settled and Cleared (Balance: {abs(net_bal):,.2f} EGP credit / balanced)."
             f"<br/><br/>Accordingly, the student is hereby granted full financial clearance, and is cleared of any outstanding liabilities towards the University Accounts Receivable as of this date."
         )
@@ -193,10 +216,10 @@ def issue_clearance(student_id: int, current_user = Depends(get_current_user), d
         doc.build(story)
         pdf_bytes = buffer.getvalue()
         
-        write_audit(db, current_user.username, "ISSUE_CLEARANCE", f"student_id={student.id}", "Generated Financial Clearance PDF")
+        write_audit(db, current_user.username, "ISSUE_CLEARANCE", f"student_id={student_id}", "Generated Financial Clearance PDF")
         db.commit()
         
-        fname = safe_filename(f"Clearance_{student.id}.pdf", "Clearance.pdf")
+        fname = safe_filename(f"Clearance_{student_id}.pdf", "Clearance.pdf")
         return Response(content=pdf_bytes, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{fname}"'})
     except Exception:
         logger.exception("Failed to generate clearance PDF for student %s", student_id)
@@ -204,18 +227,36 @@ def issue_clearance(student_id: int, current_user = Depends(get_current_user), d
 
 @router.get("/export")
 def export_all_students(current_user = Depends(get_current_user), db: Session = Depends(get_db)):
-    students = db.query(Student).all()
-    if not students:
+    local_by_id = {s.id: s for s in db.query(Student).all()}
+    fawry_dir = fawry_bridge.get_student_directory()
+    all_ids = sorted(set(local_by_id.keys()) | set(fawry_dir.keys()))
+    if not all_ids:
         raise HTTPException(status_code=404, detail="No students found")
-        
-    df = pd.DataFrame([{
-        "Student ID": s.id, "Name": s.name, "College": s.college, "Program": s.program,
-        "Email": s.email, "Mobile": s.mobile, "National ID": s.national_id,
-        "Nationality": s.nationality, "Admit Year": s.admit_year,
-        "Price / Hr (EGP)": s.price_per_hr, "Is Sponsored": s.is_sponsored,
-        "Sponsor Name": s.sponsor_name, "Sibling ID": s.sibling_id,
-        "General Notes": s.general_notes
-    } for s in students])
+
+    rows = []
+    for sid in all_ids:
+        m = fawry_bridge.merge_student_view(sid, local_by_id.get(sid), fawry_dir)
+        rows.append({
+            "Student ID": m["id"],
+            "Name": m["name"],
+            "Arabic Name": m["arabic_name"],
+            "College": m["college"],
+            "Program": m["program"],
+            "Email": m["email"],
+            "Mobile": m["mobile"],
+            "National ID": m["national_id"],
+            "Guardian Name": m["guardian_name"],
+            "Guardian Mobile": m["guardian_mobile"],
+            "Nationality": m["nationality"],
+            "Admit Year": m["admit_year"],
+            "Price / Hr (EGP)": m["price_per_hr"],
+            "Is Sponsored": m["is_sponsored"],
+            "Sponsor Name": m["sponsor_name"],
+            "Sibling ID": m["sibling_id"],
+            "General Notes": m["general_notes"],
+        })
+
+    df = pd.DataFrame(rows)
     
     df = sanitize_dataframe_for_excel(df)
     buf = io.BytesIO()
@@ -229,7 +270,7 @@ def export_all_students(current_user = Depends(get_current_user), db: Session = 
 
 @router.post("/financial_status/{student_id}")
 def update_financial_status(student_id: int, req: FinancialStatusUpdate, current_user = Depends(require_editor), db: Session = Depends(get_db)):
-    student = db.get(Student, student_id)
+    student = fawry_bridge.ensure_ar_student_stub(db, student_id)
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
         

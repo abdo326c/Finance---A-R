@@ -7,6 +7,7 @@ from sqlalchemy import text, bindparam
 
 from models import get_db
 from api.auth import get_current_user
+import fawry_bridge
 from security import safe_filename, sanitize_dataframe_for_excel
 
 router = APIRouter()
@@ -25,6 +26,47 @@ def fetch_df(db: Session, sql, params):
         return pd.DataFrame()
     return pd.DataFrame(rows, columns=list(result.keys()))
 
+def _overlay_and_filter_report_df(
+    df: pd.DataFrame,
+    cols: List[str],
+    id_col: str,
+    name_col: Optional[str] = "Student Name",
+    college_col: Optional[str] = "College",
+    program_col: Optional[str] = None,
+    email_col: Optional[str] = None,
+) -> pd.DataFrame:
+    if df.empty or id_col not in df.columns:
+        return df
+    fawry_dir = fawry_bridge.get_student_directory()
+    if fawry_dir:
+        sids = pd.to_numeric(df[id_col], errors="coerce")
+        if name_col and name_col in df.columns:
+            df[name_col] = [
+                (fawry_dir[int(sid)].full_name or cur) if pd.notna(sid) and int(sid) in fawry_dir else cur
+                for sid, cur in zip(sids, df[name_col])
+            ]
+        if college_col and college_col in df.columns:
+            df[college_col] = [
+                (fawry_dir[int(sid)].college or cur) if pd.notna(sid) and int(sid) in fawry_dir else cur
+                for sid, cur in zip(sids, df[college_col])
+            ]
+        if program_col and program_col in df.columns:
+            df[program_col] = [
+                (fawry_dir[int(sid)].program if fawry_dir[int(sid)].program is not None else cur)
+                if pd.notna(sid) and int(sid) in fawry_dir
+                else cur
+                for sid, cur in zip(sids, df[program_col])
+            ]
+        if email_col and email_col in df.columns:
+            df[email_col] = [
+                (fawry_dir[int(sid)].email or cur) if pd.notna(sid) and int(sid) in fawry_dir else cur
+                for sid, cur in zip(sids, df[email_col])
+            ]
+    if cols and college_col and college_col in df.columns:
+        df = df[df[college_col].isin(cols)].reset_index(drop=True)
+    return df
+
+
 def generate_report_df(
     db: Session,
     rep_format: str,
@@ -37,7 +79,6 @@ def generate_report_df(
 ) -> pd.DataFrame:
     
     common = {
-        "c_cnt": len(cols),   "cls":  tuple(cols) if cols else ("",),
         "t_cnt": len(terms),  "trms": tuple(terms) if terms else ("",),
         "y_cnt": len(years),  "yrs":  tuple(years) if years else (-1,),
         "s_cnt": len(stats),  "stats":tuple(stats) if stats else ("",),
@@ -50,27 +91,28 @@ def generate_report_df(
                        ROW_NUMBER() OVER (PARTITION BY student_id ORDER BY id DESC) AS rn
                 FROM student_statuses
             )
-            SELECT s.id AS "Student ID", s.name AS "Student Name",
+            SELECT ss.student_id AS "Student ID", s.name AS "Student Name",
                 s.college AS "College", s.program AS "Program",
                 ss.term AS "Term", ss.academic_year AS "Year", ss.status AS "Academic Status"
             FROM student_statuses ss 
-            JOIN students s ON ss.student_id=s.id
-            LEFT JOIN latest_status ls ON ls.student_id = s.id AND ls.rn = 1
-            WHERE (:c_cnt=0 OR s.college IN :cls)
-                AND (:t_cnt=0 OR ss.term IN :trms)
+            LEFT JOIN students s ON ss.student_id=s.id
+            LEFT JOIN latest_status ls ON ls.student_id = ss.student_id AND ls.rn = 1
+            WHERE (:t_cnt=0 OR ss.term IN :trms)
                 AND (:y_cnt=0 OR ss.academic_year IN :yrs)
                 AND (
                     (:s_cnt=0 AND COALESCE(ls.status,'Not Set') != 'Test')
                     OR (:s_cnt>0 AND ss.status IN :stats)
                 )
-            ORDER BY ss.academic_year DESC, ss.term, s.college, s.id
+            ORDER BY ss.academic_year DESC, ss.term, ss.student_id
         """).bindparams(
-            bindparam('cls', expanding=True),
             bindparam('trms', expanding=True),
             bindparam('yrs', expanding=True),
             bindparam('stats', expanding=True)
         )
-        return fetch_df(db, sql, common)
+        df = fetch_df(db, sql, common)
+        return _overlay_and_filter_report_df(
+            df, cols, id_col="Student ID", name_col="Student Name", college_col="College", program_col="Program"
+        )
 
     elif rep_format == "Accounting Summary":
         sql = text("""
@@ -78,11 +120,16 @@ def generate_report_df(
                 SELECT student_id, status,
                        ROW_NUMBER() OVER (PARTITION BY student_id ORDER BY id DESC) AS rn
                 FROM student_statuses
+            ),
+            ar_ids AS (
+                SELECT id AS student_id FROM students
+                UNION
+                SELECT DISTINCT student_id FROM transactions WHERE student_id IS NOT NULL
             )
-            SELECT s.id AS "ID", s.name AS "Student Name", s.college AS "College",
+            SELECT a.student_id AS "ID", s.name AS "Student Name", s.college AS "College",
                 s.email AS "Email",
                 COALESCE(ls.status,'Not Set') AS "Current Status",
-                s.price_per_hr AS "Price/Hr",
+                COALESCE(s.price_per_hr, 0) AS "Price/Hr",
                 COALESCE(SUM(t.hours_change),0) AS "Reg. Hours",
                 COALESCE(SUM(CASE WHEN t.transaction_type IN ('Invoice','Bulk Invoices (Tuition)') THEN t.debit ELSE 0 END),0) AS "Tuition Billed",
                 COALESCE(SUM(CASE WHEN t.transaction_type IN ('Other Fees','Bulk Other Fees') THEN t.debit ELSE 0 END),0) AS "Other Fees",
@@ -90,26 +137,28 @@ def generate_report_df(
                 COALESCE(SUM(CASE WHEN t.transaction_type IN ('Payment Receipt','Bulk Payments') THEN t.credit-t.debit ELSE 0 END),0) AS "Payments",
                 COALESCE(SUM(CASE WHEN t.transaction_type IN ('Credit Hours Adjustment','Credit Hours Adjustments','General Adjustment','General Adjustments') THEN t.debit-t.credit ELSE 0 END),0) AS "Adjustments",
                 COALESCE(SUM(t.debit)-SUM(t.credit),0) AS "Balance"
-            FROM students s 
-            LEFT JOIN latest_status ls ON ls.student_id=s.id AND ls.rn = 1
-            LEFT JOIN transactions t ON s.id=t.student_id
+            FROM ar_ids a
+            LEFT JOIN students s ON s.id = a.student_id
+            LEFT JOIN latest_status ls ON ls.student_id=a.student_id AND ls.rn = 1
+            LEFT JOIN transactions t ON a.student_id=t.student_id
                 AND (:t_cnt=0 OR t.term IN :trms)
                 AND (:y_cnt=0 OR t.academic_year IN :yrs)
-            WHERE (:c_cnt=0 OR s.college IN :cls)
-                AND (
+            WHERE (
                     (:s_cnt=0 AND COALESCE(ls.status,'Not Set') != 'Test')
                     OR (:s_cnt>0 AND COALESCE(ls.status,'Not Set') IN :stats)
                 )
-            GROUP BY s.id,s.name,s.college,s.email,s.price_per_hr,ls.status
+            GROUP BY a.student_id,s.name,s.college,s.email,s.price_per_hr,ls.status
             HAVING COUNT(t.id) > 0 OR (:t_cnt=0 AND :y_cnt=0 AND COALESCE(SUM(t.debit)-SUM(t.credit),0) != 0)
-            ORDER BY s.id
+            ORDER BY a.student_id
         """).bindparams(
-            bindparam('cls', expanding=True),
             bindparam('trms', expanding=True),
             bindparam('yrs', expanding=True),
             bindparam('stats', expanding=True)
         )
         df = fetch_df(db, sql, common)
+        df = _overlay_and_filter_report_df(
+            df, cols, id_col="ID", name_col="Student Name", college_col="College", email_col="Email"
+        )
         if not df.empty:
             num_cols = ["Price/Hr","Reg. Hours","Tuition Billed","Other Fees",
                         "Discounts","Payments","Adjustments","Balance"]
@@ -137,7 +186,7 @@ def generate_report_df(
                        ROW_NUMBER() OVER (PARTITION BY student_id ORDER BY id DESC) AS rn
                 FROM student_statuses
             )
-            SELECT s.id AS "ID", s.name AS "Student Name", s.college AS "College",
+            SELECT t.student_id AS "ID", s.name AS "Student Name", s.college AS "College",
                 COALESCE(ls.status,'Not Set') AS "Current Status",
                 COALESCE(SUM(t.hours_change),0) AS "CH Changed",
                 COALESCE(SUM(CASE WHEN t.transaction_type IN ('Invoice','Bulk Invoices (Tuition)') THEN t.debit ELSE 0 END),0) AS "Tuition Billed",
@@ -147,26 +196,25 @@ def generate_report_df(
                 COALESCE(SUM(CASE WHEN t.transaction_type IN ('Credit Hours Adjustment','Credit Hours Adjustments','General Adjustment','General Adjustments') THEN t.debit-t.credit ELSE 0 END),0) AS "Adjustments",
                 COALESCE(SUM(t.debit)-SUM(t.credit),0) AS "Net Period Change"
             FROM transactions t 
-            JOIN students s ON t.student_id=s.id
-            LEFT JOIN latest_status ls ON ls.student_id=s.id AND ls.rn = 1
-            WHERE (:c_cnt=0 OR s.college IN :cls)
-                AND (:t_cnt=0 OR t.term IN :trms)
+            LEFT JOIN students s ON t.student_id=s.id
+            LEFT JOIN latest_status ls ON ls.student_id=t.student_id AND ls.rn = 1
+            WHERE (:t_cnt=0 OR t.term IN :trms)
                 AND (:y_cnt=0 OR t.academic_year IN :yrs)
                 AND (
                     (:s_cnt=0 AND COALESCE(ls.status,'Not Set') != 'Test')
                     OR (:s_cnt>0 AND COALESCE(ls.status,'Not Set') IN :stats)
                 )
                 AND t.entry_date BETWEEN :s_date AND :e_date
-            GROUP BY s.id,s.name,s.college,ls.status
+            GROUP BY t.student_id,s.name,s.college,ls.status
             HAVING COALESCE(SUM(t.debit),0)>0 OR COALESCE(SUM(t.credit),0)>0
-            ORDER BY s.id
+            ORDER BY t.student_id
         """).bindparams(
-            bindparam('cls', expanding=True),
             bindparam('trms', expanding=True),
             bindparam('yrs', expanding=True),
             bindparam('stats', expanding=True)
         )
         df = fetch_df(db, sql, params)
+        df = _overlay_and_filter_report_df(df, cols, id_col="ID", name_col="Student Name", college_col="College")
         if not df.empty:
             num_cols = ["CH Changed","Tuition Billed","Other Fees","New Discounts",
                         "Payments Received","Adjustments","Net Period Change"]
@@ -199,10 +247,9 @@ def generate_report_df(
                 t.reference_no AS "Ref No", t.entry_date AS "Date", t.term AS "Term", t.academic_year AS "Year",
                 t.description AS "Description", t.hours_change AS "Hours", t.debit AS "Debit", t.credit AS "Credit"
             FROM transactions t 
-            JOIN students s ON t.student_id=s.id
-            LEFT JOIN latest_status ls ON ls.student_id=s.id AND ls.rn = 1
-            WHERE (:c_cnt=0 OR s.college IN :cls)
-                AND (:t_cnt=0 OR t.term IN :trms)
+            LEFT JOIN students s ON t.student_id=s.id
+            LEFT JOIN latest_status ls ON ls.student_id=t.student_id AND ls.rn = 1
+            WHERE (:t_cnt=0 OR t.term IN :trms)
                 AND (:y_cnt=0 OR t.academic_year IN :yrs)
                 AND (
                     (:s_cnt=0 AND COALESCE(ls.status,'Not Set') != 'Test')
@@ -211,12 +258,12 @@ def generate_report_df(
                 AND (:has_dates=0 OR (t.entry_date BETWEEN :s_date AND :e_date))
             ORDER BY t.student_id, t.entry_date DESC
         """).bindparams(
-            bindparam('cls', expanding=True),
             bindparam('trms', expanding=True),
             bindparam('yrs', expanding=True),
             bindparam('stats', expanding=True)
         )
-        return fetch_df(db, sql, params)
+        df = fetch_df(db, sql, params)
+        return _overlay_and_filter_report_df(df, cols, id_col="Student ID", name_col="Student Name", college_col="College")
         
     else:
         raise ValueError("Invalid format")

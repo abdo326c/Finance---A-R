@@ -9,6 +9,7 @@ from sqlalchemy import text, func
 from models import get_db, Transaction, Student
 from api.auth import get_current_user
 from auth_store import has_min_role
+import fawry_bridge
 from config import VALID_TERMS
 from security import escape_pdf_text, safe_filename, sanitize_dataframe_for_excel
 
@@ -141,7 +142,7 @@ def _build_statement_base_query(
     terms: Optional[List[str]] = None,
     years: Optional[List[int]] = None,
 ):
-    q = db.query(Transaction, Student).join(Student, Transaction.student_id == Student.id)
+    q = db.query(Transaction, Student).outerjoin(Student, Transaction.student_id == Student.id)
     if sid:
         q = q.filter(Transaction.student_id == sid)
     if sys:
@@ -197,11 +198,13 @@ def search_statement(
     
     results = []
     is_staff = has_min_role(current_user.role, "operator")
+    fawry_dir = fawry_bridge.get_student_directory()
     for t, s in rows:
+        merged = fawry_bridge.merge_student_view(t.student_id, s, fawry_dir)
         row = {
-            "Student ID": s.id, "Name": s.name, "College": s.college,
-            "Is Sponsored": s.is_sponsored, "Sponsor Name": s.sponsor_name, 
-            "Sibling ID": s.sibling_id, "General Notes": s.general_notes,
+            "Student ID": merged["id"], "Name": merged["name"], "College": merged["college"],
+            "Is Sponsored": merged["is_sponsored"], "Sponsor Name": merged["sponsor_name"], 
+            "Sibling ID": merged["sibling_id"], "General Notes": merged["general_notes"],
             "Ref No": t.reference_no, "Date": t.entry_date.isoformat() if hasattr(t.entry_date, 'isoformat') else str(t.entry_date),
             "Term": t.term, "Year": t.academic_year,
             "Type": t.transaction_type, "Description": t.description,
@@ -247,8 +250,9 @@ def download_statement_pdf(
     total_d = sum(t.debit for t, _ in rows)
     total_c = sum(t.credit for t, _ in rows)
     net = total_d - total_c
-    student_name = rows[0][1].name
-    student_college = rows[0][1].college
+    merged_first = fawry_bridge.merge_student_view(sid, rows[0][1])
+    student_name = merged_first["name"]
+    student_college = merged_first["college"] or "---"
     
     pdf_bytes = create_landscape_pdf(sid, student_name, student_college, rows, net, total_d, total_c)
     
@@ -277,12 +281,14 @@ def download_statement_excel(
         raise HTTPException(status_code=404, detail="No transactions found")
         
     is_staff = has_min_role(current_user.role, "operator")
+    fawry_dir = fawry_bridge.get_student_directory()
     data = []
     for t, s in rows:
+        merged = fawry_bridge.merge_student_view(t.student_id, s, fawry_dir)
         row = {
-            "Student ID": s.id, "Name": s.name, "College": s.college,
-            "Is Sponsored": s.is_sponsored, "Sponsor Name": s.sponsor_name, 
-            "Sibling ID": s.sibling_id, "General Notes": s.general_notes,
+            "Student ID": merged["id"], "Name": merged["name"], "College": merged["college"],
+            "Is Sponsored": merged["is_sponsored"], "Sponsor Name": merged["sponsor_name"], 
+            "Sibling ID": merged["sibling_id"], "General Notes": merged["general_notes"],
             "Ref No": t.reference_no, "Date": t.entry_date, "Term": t.term, "Year": t.academic_year,
             "Type": t.transaction_type, "Description": t.description,
             "Debit": t.debit, "Credit": t.credit,

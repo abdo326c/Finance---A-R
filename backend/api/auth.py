@@ -110,6 +110,12 @@ if not SECRET_KEY:
     )
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 8  # 8 hours for production
+SSO_PURPOSE = "nu-finance-sso-handoff"
+SSO_TTL_SECONDS = 45
+
+
+def get_sso_secret() -> str:
+    return os.environ.get("SSO_HANDOFF_SECRET", "").strip() or SECRET_KEY
 
 router = APIRouter()
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="api/auth/token")
@@ -205,6 +211,8 @@ def get_current_user(token: str = Depends(oauth2_scheme)) -> AuthUser:
     )
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        if payload.get("purpose") == SSO_PURPOSE:
+            raise credentials_exception
         username: Optional[str] = payload.get("sub")
         role: Optional[str] = payload.get("role")
         uid_raw = payload.get("uid")
@@ -401,6 +409,90 @@ def change_password(request: Request, req: ChangePasswordRequest, db: Session = 
     return {
         "message": "Password changed successfully",
         "access_token": fresh_token,
+        "token_type": "bearer",
+        "user_role": user.role,
+        "username": user.email,
+    }
+
+
+class SsoExchangeRequest(BaseModel):
+    ticket: str
+
+
+@router.post("/sso/issue")
+def issue_sso_ticket(current_user: AuthUser = Depends(get_current_user)):
+    now = datetime.now(timezone.utc)
+    payload = {
+        "purpose": SSO_PURPOSE,
+        "sub": str(current_user.id),
+        "email": current_user.email,
+        "tv": int(current_user.token_version or 0),
+        "from": "ar",
+        "to": "fawry",
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(seconds=SSO_TTL_SECONDS)).timestamp()),
+    }
+    ticket = jwt.encode(payload, get_sso_secret(), algorithm=ALGORITHM)
+    return {
+        "ticket": ticket,
+        "target_url": os.environ.get("FAWRY_APP_URL", "").strip().rstrip("/"),
+    }
+
+
+@router.post("/sso/exchange", response_model=Token)
+@limiter.limit("20/minute")
+def exchange_sso_ticket(request: Request, req: SsoExchangeRequest):
+    invalid_exc = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid or expired SSO handoff ticket.",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    try:
+        payload = jwt.decode(req.ticket.strip(), get_sso_secret(), algorithms=[ALGORITHM])
+    except (JWTError, ValueError, TypeError):
+        raise invalid_exc
+
+    if payload.get("purpose") != SSO_PURPOSE or payload.get("to") != "ar":
+        raise invalid_exc
+
+    email = str(payload.get("email") or "").strip().lower()
+    sub = str(payload.get("sub") or "")
+    try:
+        tv = int(payload.get("tv") or 0)
+    except (TypeError, ValueError):
+        raise invalid_exc
+    if not email or not sub:
+        raise invalid_exc
+
+    auth_store = get_auth_store()
+    login = auth_store.get_login_by_email(email)
+    if not login or str(login.id) != sub or int(login.token_version or 0) != tv:
+        raise invalid_exc
+
+    user = auth_store.resolve_auth_user(login)
+    if not user.is_active:
+        if user.role == "deactivated":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Your account has been deactivated. Contact an administrator.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account does not have an assigned role yet. Contact an administrator.",
+        )
+    if role_level(user.role) == 0:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account does not have an assigned role yet. Contact an administrator.",
+        )
+
+    auth_store.update_login_success(login.id)
+    access_token = create_access_token(
+        data={"sub": user.email, "role": user.role, "uid": str(user.id), "tv": user.token_version},
+        expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
+    )
+    return {
+        "access_token": access_token,
         "token_type": "bearer",
         "user_role": user.role,
         "username": user.email,

@@ -20,6 +20,7 @@ from api import (  # noqa: E402
     d365,
     dashboard,
     explorer,
+    fawry_sync,
     lookups,
     operations,
     policies,
@@ -115,6 +116,7 @@ app.include_router(bulk.router, prefix="/api/bulk", tags=["bulk"])
 app.include_router(batches.router, prefix="/api/batches", tags=["batches"])
 app.include_router(admin.router, prefix="/api/admin", tags=["admin"])
 app.include_router(explorer.router, prefix="/api/explorer", tags=["explorer"])
+app.include_router(fawry_sync.router, prefix="/api/fawry-sync", tags=["fawry-sync"])
 
 
 @app.on_event("startup")
