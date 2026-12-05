@@ -6,6 +6,7 @@
 #   • cap enforcement
 # ─────────────────────────────────────────────
 import re
+from sqlalchemy import insert
 from sqlalchemy.sql import func
 from models import (
     Student, StudentScholarship, ScholarshipType,
@@ -817,3 +818,56 @@ def build_scholarship_recalc_transactions(
                 results.append(("SCH", tx))
 
     return results
+
+
+def bulk_insert_transactions(db, tx_objs: list[Transaction], chunk_size: int = 50) -> None:
+    """
+    Insert Transaction ORM instances using multi-row Core INSERT chunks.
+    Keeps each statement safely under SQLite/libSQL's 999 bind-parameter limit
+    (50 rows * 16 columns = 800 parameters) while avoiding per-row network round-trips.
+    """
+    if not tx_objs:
+        return
+    rows = [
+        {
+            "reference_no": tx.reference_no,
+            "batch_id": tx.batch_id,
+            "student_id": tx.student_id,
+            "scholarship_type_id": tx.scholarship_type_id,
+            "transaction_type": tx.transaction_type,
+            "description": tx.description,
+            "internal_note": tx.internal_note,
+            "pc_charge_credit_number": tx.pc_charge_credit_number,
+            "pc_receipt_number": tx.pc_receipt_number,
+            "hours_change": float(tx.hours_change or 0.0),
+            "remedial_hours_change": float(getattr(tx, "remedial_hours_change", 0.0) or 0.0),
+            "debit": float(tx.debit or 0.0),
+            "credit": float(tx.credit or 0.0),
+            "entry_date": tx.entry_date,
+            "term": tx.term,
+            "academic_year": tx.academic_year,
+        }
+        for tx in tx_objs
+    ]
+    for idx in range(0, len(rows), chunk_size):
+        db.execute(insert(Transaction).values(rows[idx : idx + chunk_size]))
+
+
+def bulk_insert_student_stubs(db, stub_rows: list[dict], chunk_size: int = 100) -> None:
+    """
+    Insert lightweight Student AR billing stubs using multi-row Core INSERT chunks.
+    """
+    if not stub_rows:
+        return
+    payload = [
+        {
+            "id": int(r["id"]),
+            "price_per_hr": float(r.get("price_per_hr") or 0.0),
+            "admit_year": r.get("admit_year"),
+            "is_sponsored": bool(r.get("is_sponsored", False)),
+            "use_custom_rate": bool(r.get("use_custom_rate", False)),
+        }
+        for r in stub_rows
+    ]
+    for idx in range(0, len(payload), chunk_size):
+        db.execute(insert(Student).values(payload[idx : idx + chunk_size]))

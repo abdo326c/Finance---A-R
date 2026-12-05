@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { FileText, Download, Trash2, Eye, Upload, DollarSign, Copy, RefreshCw, Plus, Save, CheckCircle } from 'lucide-react';
 import './Policies.css';
-import { api } from '../utils/api';
+import { api, BULK_TIMEOUT_MS } from '../utils/api';
 import { useToast } from '../context/useToast';
 import { useLookups } from '../context/useLookups';
 import { isAdmin as checkIsAdmin } from '../utils/auth';
@@ -155,7 +155,8 @@ export default function Policies() {
 
     try {
       await api.post('/api/policies/upload', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' }
+        headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: BULK_TIMEOUT_MS,
       });
       toast.success('Document uploaded successfully!');
       setUploadTitle('');
@@ -687,7 +688,7 @@ function TuitionPricePolicyTab({
       const res = await api.post<RecalcResult>('/api/policies/pricing/recalculate-term', {
         academic_year: activeAcademicYear,
         term: activeTerm,
-      });
+      }, { timeout: BULK_TIMEOUT_MS });
       setRecalcResult(res.data);
       toast.success(res.data.message);
     } catch (err: unknown) {

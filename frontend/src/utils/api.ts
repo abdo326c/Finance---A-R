@@ -25,6 +25,8 @@ function buildCacheKey(url: string, config?: AxiosRequestConfig): string {
   return `${url}::${params}`;
 }
 
+export const BULK_TIMEOUT_MS = 300_000;
+
 export const api = axios.create({
   baseURL: API_BASE_URL,
   timeout: 30_000,

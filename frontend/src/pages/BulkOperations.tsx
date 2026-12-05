@@ -3,7 +3,7 @@ import { UploadCloud, Download, AlertTriangle, CheckCircle, FileSpreadsheet, Ser
 import './BulkOperations.css';
 import PowerCampusSync from '../components/PowerCampusSync';
 import FawryLiveSync from '../components/FawryLiveSync';
-import { api } from '../utils/api';
+import { api, BULK_TIMEOUT_MS } from '../utils/api';
 import { useToast } from '../context/useToast';
 import { useLookups } from '../context/useLookups';
 import { downloadRowsAsExcel } from '../utils/exportExcel';
@@ -79,7 +79,8 @@ export default function BulkOperations() {
 
     try {
       const response = await api.post('/api/bulk/upload', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' }
+        headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: BULK_TIMEOUT_MS,
       });
       setResult(response.data);
       if (response.data.failed_count > 0) {

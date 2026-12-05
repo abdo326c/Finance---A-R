@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import Papa from 'papaparse';
 import { UploadCloud, CheckCircle, AlertTriangle, Download } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { api } from '../utils/api';
+import { api, BULK_TIMEOUT_MS } from '../utils/api';
 import { useToast } from '../context/useToast';
 import { getApiErrorMessage } from '../utils/apiError';
 
@@ -138,7 +138,8 @@ export default function PowerCampusSync() {
 
     try {
       const response = await api.post('/api/bulk/power-campus/preview', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' }
+        headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: BULK_TIMEOUT_MS,
       });
       setPreviewData(response.data);
     } catch (err: unknown) {
@@ -192,7 +193,7 @@ export default function PowerCampusSync() {
     try {
       const response = await api.post('/api/bulk/power-campus/commit', {
         rows: previewData.valid_rows
-      });
+      }, { timeout: BULK_TIMEOUT_MS });
       setCommitStatus(response.data);
       setPreviewData(null);
       setFile(null);

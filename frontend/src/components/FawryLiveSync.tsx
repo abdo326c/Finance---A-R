@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { RefreshCw, CheckCircle2, Lock, AlertCircle, Send } from 'lucide-react';
-import { api } from '../utils/api';
+import { api, BULK_TIMEOUT_MS } from '../utils/api';
 import { useLookups } from '../context/useLookups';
 import { useToast } from '../context/useToast';
 import { isAccountantOrAdmin } from '../utils/auth';
@@ -77,7 +77,7 @@ export default function FawryLiveSync() {
         pending: PendingPayment[];
         already_synced_count: number;
         total_pending_amount: number;
-      }>('/api/fawry-sync/preview', { params });
+      }>('/api/fawry-sync/preview', { params, timeout: BULK_TIMEOUT_MS });
 
       const rows = prevRes.data.pending || [];
       setPending(rows);
@@ -137,7 +137,7 @@ export default function FawryLiveSync() {
         term,
         year,
         reference_numbers: Array.from(selectedRefs),
-      });
+      }, { timeout: BULK_TIMEOUT_MS });
 
       const autoFees = res.data.auto_other_fees_count ?? 0;
       toast.success(

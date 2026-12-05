@@ -15,6 +15,8 @@ from helpers import (
     TUITION_TX_TYPES,
     build_auto_discount_transactions,
     build_scholarship_recalc_transactions,
+    bulk_insert_student_stubs,
+    bulk_insert_transactions,
     get_active_academic_period,
     get_retroactive_scholarship_tx,
     get_semester_rank,
@@ -144,27 +146,26 @@ def process_bulk_upload(
         for i in range(0, len(student_ids_in_file), chunk_size):
             chunk = student_ids_in_file[i:i+chunk_size]
             for s in db.query(Student).filter(Student.id.in_(chunk)).all():
-                if s.admit_year is None or int(s.admit_year or 0) <= 0:
-                    inferred_ay = infer_admit_year_from_student_id(s.id)
-                    if inferred_ay is not None:
-                        s.admit_year = inferred_ay
                 all_students[s.id] = s.price_per_hr
                 student_objs[s.id] = s
-        missing_fawry_stubs = [
-            Student(
-                id=int(sid),
-                price_per_hr=0.0,
-                admit_year=infer_admit_year_from_student_id(int(sid)),
-            )
+        missing_fawry_stub_rows = [
+            {
+                "id": int(sid),
+                "price_per_hr": 0.0,
+                "admit_year": infer_admit_year_from_student_id(int(sid)),
+            }
             for sid in student_ids_in_file
             if int(sid) not in all_students and int(sid) in fawry_dir
         ]
-        if missing_fawry_stubs:
-            db.add_all(missing_fawry_stubs)
-            db.flush()
-            for stub in missing_fawry_stubs:
-                all_students[stub.id] = 0.0
-                student_objs[stub.id] = stub
+        if missing_fawry_stub_rows:
+            bulk_insert_student_stubs(db, missing_fawry_stub_rows)
+            for row_d in missing_fawry_stub_rows:
+                all_students[row_d["id"]] = 0.0
+                student_objs[row_d["id"]] = Student(
+                    id=row_d["id"],
+                    price_per_hr=0.0,
+                    admit_year=row_d["admit_year"],
+                )
     else:
         all_students = {}
         student_objs = {}
@@ -522,8 +523,7 @@ def process_bulk_upload(
                 if new_schs:
                     db.add_all(new_schs)
                 if txns:
-                    for idx_c in range(0, len(txns), 500):
-                        db.bulk_save_objects(txns[idx_c:idx_c + 500])
+                    bulk_insert_transactions(db, txns)
                 write_audit(db, current_user.username, "BULK_SCHOLARSHIP_ASSIGN", batch_id, f"{success} scholarships assigned")
                 db.commit()
                 get_static_lookups.cache_clear()
@@ -837,8 +837,7 @@ def process_bulk_upload(
                 for idx, (pfx, tx) in enumerate(pending_txs):
                     tx.reference_no = f"{pfx}-{(start + idx):06d}"
                     objs.append(tx)
-                for idx_c in range(0, len(objs), 500):
-                    db.bulk_save_objects(objs[idx_c:idx_c + 500])
+                bulk_insert_transactions(db, objs)
                 write_audit(
                     db,
                     current_user.username,
@@ -1080,8 +1079,7 @@ def process_bulk_upload(
         if txns:
             fawry_bridge.assert_periods_unlocked([tx.entry_date for tx in txns])
             try:
-                for idx_c in range(0, len(txns), 500):
-                    db.bulk_save_objects(txns[idx_c:idx_c + 500])
+                bulk_insert_transactions(db, txns)
                 write_audit(db, current_user.username, "BULK_TX", batch_id, f"{b_type} | {success} rows | batch={batch_id}")
                 db.commit()
                 get_static_lookups.cache_clear()
@@ -1474,8 +1472,7 @@ def commit_power_campus(
                 )
 
     try:
-        for idx_c in range(0, len(txns), 500):
-            db.bulk_save_objects(txns[idx_c:idx_c + 500])
+        bulk_insert_transactions(db, txns)
         if scholarships_to_add:
             for idx_c in range(0, len(scholarships_to_add), 500):
                 db.bulk_save_objects(scholarships_to_add[idx_c:idx_c + 500])

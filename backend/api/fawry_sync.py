@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from api.auth import get_current_user, require_accountant, require_editor
 import fawry_bridge
-from helpers import is_other_fees_mapping
+from helpers import bulk_insert_transactions, is_other_fees_mapping
 from models import Transaction, get_db, get_static_lookups, next_ref_block, write_audit
 
 logger = logging.getLogger(__name__)
@@ -249,7 +249,7 @@ def post_fawry_payments(
         ref_seq += 1
         total_amount += amount
 
-    db.bulk_save_objects(txns)
+    bulk_insert_transactions(db, txns)
     write_audit(
         db,
         current_user.username,

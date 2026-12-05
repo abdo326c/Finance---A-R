@@ -15,6 +15,7 @@ from helpers import (
     TUITION_TX_TYPES,
     academic_year_label_to_tx_year,
     build_scholarship_recalc_transactions,
+    bulk_insert_transactions,
     default_cohorts_for_academic_year,
     get_active_academic_period,
     load_policy_map_for_year,
@@ -543,8 +544,7 @@ def recalculate_term_from_policy(
         for idx, (pfx, tx) in enumerate(pending_txs):
             tx.reference_no = f"{pfx}-{(start_ref + idx):06d}"
             objs.append(tx)
-        for idx_c in range(0, len(objs), 500):
-            db.bulk_save_objects(objs[idx_c:idx_c + 500])
+        bulk_insert_transactions(db, objs)
 
         write_audit(
             db,
