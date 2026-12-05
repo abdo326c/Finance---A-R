@@ -85,7 +85,7 @@ export default function FawryLiveSync() {
       setTotalPendingAmount(prevRes.data.total_pending_amount || 0);
       setSelectedRefs(new Set(rows.map(r => r.reference_number)));
     } catch (err: unknown) {
-      toast.error(getApiErrorMessage(err, 'Failed to load Fawry Query payments.'));
+      toast.error(getApiErrorMessage(err, 'Failed to load Student Payments Database payments.'));
     } finally {
       setLoadingPreview(false);
     }
@@ -156,7 +156,7 @@ export default function FawryLiveSync() {
           <div className="alert-body">
             <AlertCircle size={18} />
             <div>
-              <strong>Fawry Query Database Not Connected</strong>
+              <strong>Student Payments Database Not Connected</strong>
               <div>Configure <code>AUTH_TURSO_DATABASE_URL</code> and <code>AUTH_TURSO_AUTH_TOKEN</code> on the backend to enable one-click payment sync.</div>
             </div>
           </div>
@@ -185,7 +185,7 @@ export default function FawryLiveSync() {
 
       <div className="card stack-md">
         <div className="card-header" style={{ marginBottom: 0 }}>
-          <h3 className="card-title">Pull Valid Payments from Fawry Query</h3>
+          <h3 className="card-title">Pull Valid Payments from Student Payments Database</h3>
           <button type="button" className="btn-secondary btn-sm" onClick={loadStatusAndPreview} disabled={loadingPreview}>
             <RefreshCw size={14} className={loadingPreview ? 'spin' : ''} /> Refresh Preview
           </button>

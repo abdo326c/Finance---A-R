@@ -336,7 +336,7 @@ export default function StudentExplorer() {
                     try {
                       await switchToFawryApp(profile.student.id);
                     } catch (err: unknown) {
-                      toast.error(getApiErrorMessage(err, 'Unable to open student in Fawry Query.'));
+                      toast.error(getApiErrorMessage(err, 'Unable to open student in Student Payments Database.'));
                     }
                   }}
                 >
