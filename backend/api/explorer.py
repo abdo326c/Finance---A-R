@@ -250,18 +250,18 @@ def issue_clearance(student_id: int, current_user = Depends(get_current_user), d
         meta_style = ParagraphStyle('ClearanceMeta', parent=styles['Normal'], fontSize=11, leading=16, spaceAfter=8)
         footer_style = ParagraphStyle('ClearanceFooter', parent=styles['Normal'], fontSize=9, textColor=colors.grey, alignment=1)
         
-        story.append(Paragraph("Nile University", title_style))
+        story.append(Paragraph("Finance Department", title_style))
         story.append(Paragraph("<b>FINANCIAL CLEARANCE CERTIFICATE</b>", ParagraphStyle('Sub', parent=title_style, fontSize=16, spaceAfter=30)))
         story.append(Spacer(1, 15))
         
-        serial_no = f"NU-CL-{student_id}-{datetime.date.today().strftime('%Y%m%d')}"
+        serial_no = f"CL-{student_id}-{datetime.date.today().strftime('%Y%m%d')}"
         story.append(Paragraph(f"<b>Certificate No:</b> {serial_no}", meta_style))
         story.append(Paragraph(f"<b>Date of Issue:</b> {datetime.date.today().strftime('%d %B %Y')}", meta_style))
         story.append(Spacer(1, 20))
         
         student_level = merged.get("level")
         body_text = (
-            f"This is to officially certify that the student listed below has fully settled all financial accounts, tuition fees, and administrative charges with the Finance Department at Nile University."
+            f"This is to officially certify that the student listed below has fully settled all financial accounts, tuition fees, and administrative charges with the Finance Department."
             f"<br/><br/><b>Student Name:</b> {escape_pdf_text(merged['name'])}"
             f"<br/><b>Student ID:</b> {student_id}"
             f"<br/><b>College / Department:</b> {escape_pdf_text(merged['college'] or '---')}{f' ({escape_pdf_text(student_level)})' if student_level else ''} - {escape_pdf_text(merged['program'] or '---')}"
@@ -276,7 +276,6 @@ def issue_clearance(student_id: int, current_user = Depends(get_current_user), d
             ["Prepared By:", "Approved By:"],
             ["________________________", "________________________"],
             ["Accounts Receivable Team", "Director of Finance"],
-            ["Nile University", "Nile University"]
         ]
         sig_table = Table(sig_data, colWidths=[250, 250])
         sig_table.setStyle(TableStyle([
@@ -288,7 +287,7 @@ def issue_clearance(student_id: int, current_user = Depends(get_current_user), d
         ]))
         story.append(sig_table)
         story.append(Spacer(1, 50))
-        story.append(Paragraph("<i>This is an official document issued by Nile University Finance Office. Any alteration voids this certificate.</i>", footer_style))
+        story.append(Paragraph("<i>This is an official document issued by the Finance Office. Any alteration voids this certificate.</i>", footer_style))
         
         doc.build(story)
         pdf_bytes = buffer.getvalue()

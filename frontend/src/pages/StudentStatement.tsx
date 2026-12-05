@@ -195,28 +195,42 @@ export default function StudentStatement() {
 
         {transactions.length > 0 && (
           <div className="animate-fade-in">
+            {sid && (
+              <div className="soa-summary-grid">
+                <div className="soa-stat-card soa-stat-debit">
+                  <div className="soa-stat-head">
+                    <span className="soa-stat-label">Total Debits</span>
+                  </div>
+                  <span className="soa-stat-value">{formatCurrency(metrics.total_debit)}</span>
+                  <span className="soa-stat-sub">Invoices, fees &amp; debit adjustments</span>
+                </div>
+                <div className="soa-stat-card soa-stat-credit">
+                  <div className="soa-stat-head">
+                    <span className="soa-stat-label">Total Credits</span>
+                  </div>
+                  <span className="soa-stat-value">{formatCurrency(metrics.total_credit)}</span>
+                  <span className="soa-stat-sub">Payments, scholarships &amp; credits</span>
+                </div>
+                <div className={`soa-stat-card ${metrics.net_balance > 0.01 ? 'soa-stat-balance-due' : 'soa-stat-balance-clear'}`}>
+                  <div className="soa-stat-head">
+                    <span className="soa-stat-label">
+                      {metrics.net_balance > 0.01 ? 'Net Balance Due' : metrics.net_balance < -0.01 ? 'Net Credit Balance' : 'Account Settled'}
+                    </span>
+                    <span className="soa-stat-pill">
+                      {metrics.net_balance > 0.01 ? 'Amount Payable' : metrics.net_balance < -0.01 ? 'Credit on Account' : 'Settled'}
+                    </span>
+                  </div>
+                  <span className="soa-stat-value">{formatCurrency(Math.abs(metrics.net_balance))}</span>
+                  <span className="soa-stat-sub">Total Debits minus Total Credits</span>
+                </div>
+              </div>
+            )}
             <div className="ledger-telemetry">
               <div className="telemetry-metrics">
                 <div className="telemetry-metric">
                   <span className="telemetry-label">Transactions</span>
                   <span className="telemetry-value numeric">{transactions.length}</span>
                 </div>
-                {sid && (
-                  <>
-                    <div className="telemetry-metric">
-                      <span className="telemetry-label">Total Debit</span>
-                      <span className="telemetry-value numeric text-danger">{formatCurrency(metrics.total_debit)}</span>
-                    </div>
-                    <div className="telemetry-metric">
-                      <span className="telemetry-label">Total Credit</span>
-                      <span className="telemetry-value numeric text-success">{formatCurrency(metrics.total_credit)}</span>
-                    </div>
-                    <div className="telemetry-metric">
-                      <span className="telemetry-label">Net Balance Due</span>
-                      <span className="telemetry-value numeric text-primary">{formatCurrency(metrics.net_balance)}</span>
-                    </div>
-                  </>
-                )}
               </div>
               {sid && (
                 <div className="row-gap">
@@ -275,6 +289,15 @@ export default function StudentStatement() {
                     </tr>
                   ))}
                 </tbody>
+                {sid && (
+                  <tfoot>
+                    <tr className="soa-table-totals">
+                      <td colSpan={5} style={{ textAlign: 'right' }}>TOTALS</td>
+                      <td className="num-col numeric text-danger">{formatCurrency(metrics.total_debit)}</td>
+                      <td className="num-col numeric text-success">{formatCurrency(metrics.total_credit)}</td>
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             </div>
           </div>
