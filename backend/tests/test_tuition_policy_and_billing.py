@@ -12,14 +12,21 @@ from urllib.parse import urlencode
 
 import pandas as pd
 
-# Configure isolated temp SQLite database BEFORE importing backend modules (if not already set by another test module)
+# Configure isolated temp SQLite databases BEFORE importing backend modules (if not already set by another test module)
 _OWN_TEMP_DB_PATH = None
+_OWN_TEMP_FAWRY_DB_PATH = None
 if "models" not in sys.modules:
     _TEMP_DB = tempfile.NamedTemporaryFile(prefix="fin_ar_policy_test_", suffix=".db", delete=False)
     _OWN_TEMP_DB_PATH = _TEMP_DB.name
     _TEMP_DB.close()
+    _TEMP_FAWRY_DB = tempfile.NamedTemporaryFile(prefix="fawry_policy_test_", suffix=".db", delete=False)
+    _OWN_TEMP_FAWRY_DB_PATH = _TEMP_FAWRY_DB.name
+    _TEMP_FAWRY_DB.close()
     os.environ["TURSO_DATABASE_URL"] = ""
     os.environ["TURSO_AUTH_TOKEN"] = ""
+    os.environ["AUTH_TURSO_DATABASE_URL"] = ""
+    os.environ["AUTH_TURSO_AUTH_TOKEN"] = ""
+    os.environ["AUTH_DB_URL"] = f"sqlite:///{_OWN_TEMP_FAWRY_DB_PATH}"
     os.environ["DB_URL"] = f"sqlite:///{_OWN_TEMP_DB_PATH}"
     os.environ["JWT_SECRET"] = "test-secret-key-for-policy-billing-tests-only"
 
@@ -30,7 +37,9 @@ if BACKEND_DIR not in sys.path:
 from sqlalchemy import func  # noqa: E402
 
 import main  # noqa: E402
+import fawry_bridge  # noqa: E402
 from api.auth import hash_pw  # noqa: E402
+from auth_store import get_auth_store, reset_auth_store  # noqa: E402
 from config import get_dynamic_configs  # noqa: E402
 from helpers import (  # noqa: E402
     TUITION_TX_TYPES,
@@ -42,7 +51,6 @@ from models import (  # noqa: E402
     SessionLocal,
     Student,
     StudentScholarship,
-    SystemUser,
     Transaction,
     engine,
     get_static_lookups,
@@ -164,24 +172,20 @@ def _excel_bytes(rows: list[dict]) -> io.BytesIO:
 class TuitionPolicyAndBillingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        reset_auth_store()
+        fawry_bridge.invalidate_student_cache()
         init_db()
+        fawry_bridge.init_local_fawry_tables_for_tests()
         get_dynamic_configs.cache_clear()
         get_static_lookups.cache_clear()
+        auth_store = get_auth_store()
+        for uname, pw, role in (
+            ("policy_admin@nu.edu.eg", "AdminPass123!", "admin"),
+            ("policy_editor@nu.edu.eg", "EditorPass123!", "operator"),
+        ):
+            if not auth_store.get_login_by_email(uname):
+                auth_store.create_user(uname, hash_pw(pw), role, "test_seed")
         with SessionLocal() as db:
-            for uname, pw, role in (
-                ("policy_admin", "AdminPass123!", "Admin"),
-                ("policy_editor", "EditorPass123!", "Editor"),
-            ):
-                if not db.query(SystemUser).filter_by(username=uname).first():
-                    db.add(
-                        SystemUser(
-                            username=uname,
-                            password_hash=hash_pw(pw),
-                            role=role,
-                            is_active=True,
-                            token_version=0,
-                        )
-                    )
             for sname in ("Merit Scholarship", "Sibling Discount", "Full Grant"):
                 if not db.query(ScholarshipType).filter_by(name=sname).first():
                     db.add(ScholarshipType(name=sname))
@@ -191,12 +195,23 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        try:
+            get_auth_store()._backend._engine.dispose()
+        except Exception:
+            pass
         engine.dispose()
-        if _OWN_TEMP_DB_PATH:
-            try:
-                os.remove(_OWN_TEMP_DB_PATH)
-            except OSError:
-                pass
+        for p in (_OWN_TEMP_DB_PATH, _OWN_TEMP_FAWRY_DB_PATH):
+            if p:
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+
+    def setUp(self):
+        try:
+            main.app.state.limiter.reset()
+        except Exception:
+            pass
 
     def _auth_header(self, username: str, password: str) -> dict:
         if username not in self._cached_headers:
@@ -244,8 +259,8 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
         self.assertEqual(tx_year_to_academic_year_label("Spring", 2026), "2025/2026")
         self.assertEqual(tx_year_to_academic_year_label("Summer", 2026), "2025/2026")
 
-        admin_hdr = self._auth_header("policy_admin", "AdminPass123!")
-        editor_hdr = self._auth_header("policy_editor", "EditorPass123!")
+        admin_hdr = self._auth_header("policy_admin@nu.edu.eg", "AdminPass123!")
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
 
         # Non-admin cannot change active period
         r_forbid = self.client.put(
@@ -292,8 +307,8 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
         self.assertEqual(r_set2.json()["tx_year"], 2026)
 
     def test_02_price_policy_crud_copy_and_rate_precedence(self):
-        admin_hdr = self._auth_header("policy_admin", "AdminPass123!")
-        editor_hdr = self._auth_header("policy_editor", "EditorPass123!")
+        admin_hdr = self._auth_header("policy_admin@nu.edu.eg", "AdminPass123!")
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
 
         r_set = self.client.put(
             "/api/lookups/active-period",
@@ -398,8 +413,8 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
         self.assertEqual(billed, 50000.0)
 
     def test_03_billing_hours_recalculation_and_scholarship_deltas(self):
-        admin_hdr = self._auth_header("policy_admin", "AdminPass123!")
-        editor_hdr = self._auth_header("policy_editor", "EditorPass123!")
+        admin_hdr = self._auth_header("policy_admin@nu.edu.eg", "AdminPass123!")
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
 
         self.client.put(
             "/api/lookups/active-period",

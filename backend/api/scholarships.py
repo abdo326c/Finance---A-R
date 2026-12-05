@@ -13,6 +13,8 @@ from helpers import (
     get_retroactive_scholarship_tx, enforce_scholarship_cap, _pct
 )
 from api.auth import get_current_user, require_editor
+from auth_store import is_admin_role
+import fawry_bridge
 from config import VALID_TERMS, DEFAULT_YEAR
 
 router = APIRouter()
@@ -72,7 +74,7 @@ def get_student_scholarships_api(student_id: int, term: str, year: int, current_
 
 @router.post("/", response_model=dict)
 def add_scholarship(req: AddScholarshipRequest, current_user = Depends(require_editor), db: Session = Depends(get_db)):
-    student = db.get(Student, req.student_id)
+    student = fawry_bridge.ensure_ar_student_stub(db, req.student_id)
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
         
@@ -128,6 +130,7 @@ def add_scholarship(req: AddScholarshipRequest, current_user = Depends(require_e
             internal_note=req.internal_note
         )
         if r_tx:
+            fawry_bridge.assert_periods_unlocked([r_tx.entry_date])
             db.add(r_tx)
             
     write_audit(db, current_user.username, "ADD_SCHOLARSHIP", f"student_id={req.student_id}", f"{st_type.name} {req.percentage}% {req.term} {req.academic_year}")
@@ -151,7 +154,7 @@ def update_scholarship(sch_id: int, req: UpdateScholarshipRequest, current_user 
         db.commit()
         
         if not req.is_active and req.reverse_past:
-            if current_user.role != "Admin":
+            if not is_admin_role(current_user.role):
                 raise HTTPException(status_code=403, detail="Admin role required to reverse past discounts")
             seq = next_ref_block(db, 1)
             r_tx = get_retroactive_scholarship_tx(
@@ -160,6 +163,7 @@ def update_scholarship(sch_id: int, req: UpdateScholarshipRequest, current_user 
                 internal_note=ss.internal_note
             )
             if r_tx:
+                fawry_bridge.assert_periods_unlocked([r_tx.entry_date])
                 db.add(r_tx)
                 db.commit()
                 
@@ -175,6 +179,7 @@ def update_scholarship(sch_id: int, req: UpdateScholarshipRequest, current_user 
                     internal_note=ss.internal_note
                 )
                 if r_tx:
+                    fawry_bridge.assert_periods_unlocked([r_tx.entry_date])
                     db.add(r_tx)
                     db.commit()
                     
@@ -258,6 +263,7 @@ def sync_scholarships(req: SyncRequest, current_user = Depends(require_editor), 
             curr += 1
             
     if retro:
+        fawry_bridge.assert_periods_unlocked([tx.entry_date for tx in retro])
         chunk_size = 500
         for i in range(0, len(retro), chunk_size):
             db.bulk_save_objects(retro[i:i + chunk_size])
@@ -284,18 +290,30 @@ def get_report_data(current_user = Depends(get_current_user), db: Session = Depe
             WHERE reference_no LIKE 'SCH-%' AND scholarship_type_id IS NOT NULL
             GROUP BY student_id, term, academic_year, scholarship_type_id
         )
-        SELECT s.id AS "student_id", s.name AS "student_name", s.college AS "college",
+        SELECT ss.student_id AS "student_id", s.name AS "student_name", s.college AS "college",
             ss.term AS "term", ss.academic_year AS "year", st.name AS "scholarship_name",
             ss.percentage AS "configured_pct",
             CASE WHEN ss.is_active THEN 'Active' ELSE 'Inactive' END AS "status",
             COALESCE(ta.tuition_billed, 0) AS "tuition_billed",
             COALESCE(da.actual_discount, 0) AS "actual_discount"
         FROM student_scholarships ss
-        JOIN students s ON ss.student_id = s.id
+        LEFT JOIN students s ON ss.student_id = s.id
         JOIN scholarship_types st ON ss.scholarship_type_id = st.id
         LEFT JOIN tuition_agg ta ON ta.student_id = ss.student_id AND ta.term = ss.term AND ta.academic_year = ss.academic_year
         LEFT JOIN disc_agg da ON da.student_id = ss.student_id AND da.term = ss.term AND da.academic_year = ss.academic_year AND da.scholarship_type_id = ss.scholarship_type_id
-        ORDER BY ss.academic_year DESC, ss.term, s.id
+        ORDER BY ss.academic_year DESC, ss.term, ss.student_id
     """)
     rows = db.execute(sql).mappings().all()
-    return [dict(r) for r in rows]
+    fawry_dir = fawry_bridge.get_student_directory()
+    out = []
+    for r in rows:
+        d = dict(r)
+        sid = int(d["student_id"])
+        fs = fawry_dir.get(sid)
+        if fs:
+            if fs.full_name:
+                d["student_name"] = fs.full_name
+            if fs.college:
+                d["college"] = fs.college
+        out.append(d)
+    return out

@@ -8,6 +8,8 @@ from sqlalchemy.orm import Session
 
 from models import get_db, Transaction, Student
 from api.auth import get_current_user
+import fawry_bridge
+from export_utils import dataframe_to_compressed_excel
 from security import safe_filename, sanitize_dataframe_for_excel
 
 router = APIRouter()
@@ -49,7 +51,7 @@ def generate_d365_export(
     except ValueError:
         raise HTTPException(status_code=400, detail="The part after the hyphen must be a number.")
         
-    query = db.query(Transaction, Student).join(Student, Transaction.student_id == Student.id)
+    query = db.query(Transaction, Student).outerjoin(Student, Transaction.student_id == Student.id)
     query = query.filter(Transaction.term == term, Transaction.academic_year == year)
     
     if tx_type_filter == "Tuition Invoices Only":
@@ -68,6 +70,7 @@ def generate_d365_export(
     if not results:
         raise HTTPException(status_code=404, detail="No matching transactions found.")
         
+    fawry_dir = fawry_bridge.get_student_directory()
     d365_data = []
     for idx, (tx, student) in enumerate(results, start=1):
         is_discount = tx.transaction_type in ['Discount', 'Bulk Scholarships']
@@ -95,11 +98,12 @@ def generate_d365_export(
             
         fti_counter += 1
         current_fti = f"{prefix}-{str(fti_counter).zfill(num_length)}"
-        student_id_str = str(student.id).zfill(9)
-        
-        dim_val = getattr(student, 'financial_dimension', None)
+        student_id_str = str(tx.student_id).zfill(9)
+
+        merged = fawry_bridge.merge_student_view(tx.student_id, student, fawry_dir)
+        dim_val = merged.get("financial_dimension")
         if not dim_val or str(dim_val).lower() == 'nan':
-            dim_val = f"Academic||||||||{student.college}|{student.program if student.program else ''}|{student_id_str}|{tx.term}|"
+            dim_val = f"Academic||||||||{merged.get('college') or ''}|{merged.get('program') or ''}|{student_id_str}|{tx.term}|"
             
         d365_row = {
             "FREETEXTNUMBER": current_fti,
@@ -126,12 +130,11 @@ def generate_d365_export(
         raise HTTPException(status_code=404, detail="No valid invoice lines could be generated.")
         
     df = sanitize_dataframe_for_excel(pd.DataFrame(d365_data))
-    buf = io.BytesIO()
-    with pd.ExcelWriter(buf, engine='openpyxl') as writer:
-        df.to_excel(writer, index=False, sheet_name='Customer_free_text_invoice')
-        
-    buf.seek(0)
-    
+    xlsx_bytes = dataframe_to_compressed_excel(
+        df, sheet_name="Customer_free_text_invoice", include_cell_refs=True
+    )
+    buf = io.BytesIO(xlsx_bytes)
+
     fname = safe_filename(f"Customer_free_text_invoice_{datetime.date.today()}.xlsx", "D365_Export.xlsx")
     headers = {
         'Content-Disposition': f'attachment; filename="{fname}"'

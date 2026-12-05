@@ -10,6 +10,7 @@ from sqlalchemy import String, cast, or_
 from sqlalchemy.orm import Session
 
 from api.auth import get_current_user, require_admin
+import fawry_bridge
 from config import VALID_COLLEGES, VALID_LEVELS, VALID_STATUSES, VALID_TERMS, get_dynamic_configs
 from helpers import (
     academic_year_label_to_tx_year,
@@ -200,6 +201,15 @@ def delete_scholarship_type(id: int, current_user=Depends(require_admin), db: Se
 
 @router.get("/students/search")
 def search_students(q: str, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+    by_id: dict[int, dict] = {}
+
+    for fs in fawry_bridge.search_students(q, limit=20):
+        by_id[fs.student_id] = {
+            "id": fs.student_id,
+            "name": fs.full_name or f"Student {fs.student_id}",
+            "email": fs.email or f"student{fs.student_id}@nu.edu.eg",
+        }
+
     query = db.query(Student).filter(
         or_(
             cast(Student.id, String).ilike(f"%{q}%"),
@@ -209,17 +219,25 @@ def search_students(q: str, current_user=Depends(get_current_user), db: Session 
             Student.personal_email.ilike(f"%{q}%"),
         )
     )
-    students = with_db_retry(lambda: query.limit(20).all())
-    return [
-        {
-            "id": s.id,
-            "name": s.name,
-            "level": s.level,
-            "college": s.college,
-            "email": s.email or s.personal_email or f"student{s.id}@nu.edu.eg",
-        }
-        for s in students
-    ]
+    local_students = with_db_retry(lambda: query.limit(20).all())
+    fawry_dir = fawry_bridge.get_student_directory()
+    local_by_id = {s.id: s for s in local_students}
+    for sid_k, entry in by_id.items():
+        local_s = local_by_id.get(sid_k)
+        entry["level"] = local_s.level if local_s else None
+        entry["college"] = (fawry_dir[sid_k].college if sid_k in fawry_dir and fawry_dir[sid_k].college else None) or (local_s.college if local_s else None)
+    for s in local_students:
+        if s.id not in by_id:
+            merged = fawry_bridge.merge_student_view(s.id, s, fawry_dir)
+            by_id[s.id] = {
+                "id": s.id,
+                "name": merged["name"],
+                "level": s.level,
+                "college": merged["college"],
+                "email": merged["email"] or f"student{s.id}@nu.edu.eg",
+            }
+
+    return list(by_id.values())[:20]
 
 
 @router.get("/scholarship_mappings")

@@ -7,7 +7,8 @@ import { ThemeProvider } from './context/ThemeContext';
 import { ToastProvider } from './context/ToastContext';
 import { LookupsProvider } from './context/LookupsContext';
 import { api } from './utils/api';
-import { clearAuthStorage, getToken, isTokenExpired, logoutSession } from './utils/auth';
+import { clearAuthStorage, getToken, isTokenExpired, logoutSession, normalizeRole } from './utils/auth';
+import { exchangeIncomingSsoTicket } from './utils/sso';
 
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const StudentStatement = lazy(() => import('./pages/StudentStatement'));
@@ -54,7 +55,7 @@ const AppLayout = ({ children }: { children: React.ReactNode }) => {
     api
       .get<{ username: string; role: string }>('/api/auth/me')
       .then((res) => {
-        if (res.data?.role) localStorage.setItem('user_role', res.data.role);
+        if (res.data?.role) localStorage.setItem('user_role', normalizeRole(res.data.role));
         if (res.data?.username) localStorage.setItem('username', res.data.username);
       })
       .catch(() => {
@@ -127,6 +128,25 @@ const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
 };
 
 function App() {
+  const [ssoChecking, setSsoChecking] = useState(() =>
+    typeof window !== 'undefined' && window.location.hash.includes('sso=')
+  );
+
+  useEffect(() => {
+    if (!ssoChecking) return;
+    void exchangeIncomingSsoTicket().finally(() => {
+      setSsoChecking(false);
+    });
+  }, [ssoChecking]);
+
+  if (ssoChecking) {
+    return (
+      <ThemeProvider>
+        <PageLoader />
+      </ThemeProvider>
+    );
+  }
+
   return (
     <ThemeProvider>
       <ToastProvider>

@@ -132,7 +132,7 @@ def with_db_retry(fn: Callable[[], T], attempts: int = 4, base_delay_s: float = 
     raise last_exc
 
 
-def with_db_write_retry(fn: Callable[[], T], attempts: int = 4, base_delay_s: float = 0.06) -> T:
+def with_db_write_retry(fn: Callable[[], T], attempts: int = 6, base_delay_s: float = 0.12) -> T:
     """Retry write operations only on SQLite lock errors (never transport/timeout)."""
     last_exc: BaseException | None = None
     for i in range(attempts):

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session, defer
 
 from api.auth import get_current_user, require_admin, require_editor
 from api.lookups import get_db_config_list
+import fawry_bridge
 from config import VALID_COLLEGES, VALID_LEVELS, VALID_TERMS
 from helpers import (
     TUITION_TX_TYPES,
@@ -447,6 +448,7 @@ def recalculate_term_from_policy(
             scholarship_adjustments_count += len(sch_txs)
 
     if pending_txs:
+        fawry_bridge.assert_periods_unlocked([today])
         start_ref = next_ref_block(db, len(pending_txs))
         objs = []
         for idx, (pfx, tx) in enumerate(pending_txs):

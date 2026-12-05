@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { UploadCloud, Download, AlertTriangle, CheckCircle, FileSpreadsheet, Server, Calendar, Info } from 'lucide-react';
+import { UploadCloud, Download, AlertTriangle, CheckCircle, FileSpreadsheet, Server, Calendar, Info, RefreshCw } from 'lucide-react';
 import './BulkOperations.css';
 import PowerCampusSync from '../components/PowerCampusSync';
+import FawryLiveSync from '../components/FawryLiveSync';
 import { api } from '../utils/api';
 import { useToast } from '../context/useToast';
 import { useLookups } from '../context/useLookups';
@@ -43,7 +44,7 @@ export default function BulkOperations() {
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<BulkResult | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
-  const [activeTab, setActiveTab] = useState<'standard' | 'power-campus'>('standard');
+  const [activeTab, setActiveTab] = useState<'standard' | 'power-campus' | 'fawry-sync'>('standard');
 
   const handleDownloadTemplate = async () => {
     try {
@@ -105,6 +106,13 @@ export default function BulkOperations() {
       <div className="tabs">
         <button
           type="button"
+          className={`tab-btn ${activeTab === 'fawry-sync' ? 'active' : ''}`}
+          onClick={() => setActiveTab('fawry-sync')}
+        >
+          <RefreshCw size={15} /> Fawry Live Sync
+        </button>
+        <button
+          type="button"
           className={`tab-btn ${activeTab === 'power-campus' ? 'active' : ''}`}
           onClick={() => setActiveTab('power-campus')}
         >
@@ -119,7 +127,9 @@ export default function BulkOperations() {
         </button>
       </div>
 
-      {activeTab === 'power-campus' ? (
+      {activeTab === 'fawry-sync' ? (
+        <FawryLiveSync />
+      ) : activeTab === 'power-campus' ? (
         <PowerCampusSync />
       ) : (
         <div className="stack-lg">

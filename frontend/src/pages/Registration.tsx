@@ -1,5 +1,6 @@
-import React, { useState, useCallback } from 'react';
-import { UserPlus, Upload, FileSpreadsheet, Download, AlertTriangle } from 'lucide-react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { UserPlus, Upload, FileSpreadsheet, Download, AlertTriangle, CheckCircle2, Info, ExternalLink } from 'lucide-react';
 import './Registration.css';
 import { api } from '../utils/api';
 import { useLookups } from '../context/useLookups';
@@ -39,7 +40,22 @@ export default function Registration() {
   );
 }
 
+interface LookupResult {
+  student_id: number;
+  exists_in_ar: boolean;
+  exists_in_master: boolean;
+  student: {
+    name: string;
+    college: string;
+    program: string;
+    email: string;
+    mobile: string;
+    national_id: string;
+  } | null;
+}
+
 function ManualEntryTab({ colleges, defaultAdmitYear, showFlash }: { colleges: string[], defaultAdmitYear: number, showFlash: (m: string, t: 'success'|'error') => void }) {
+  const navigate = useNavigate();
   const [formData, setFormData] = useState({
     id: '',
     name: '',
@@ -60,25 +76,102 @@ function ManualEntryTab({ colleges, defaultAdmitYear, showFlash }: { colleges: s
     guardian_mobile: ''
   });
   const [submitting, setSubmitting] = useState(false);
+  const [checkingId, setCheckingId] = useState(false);
+  const [lookupResult, setLookupResult] = useState<LookupResult | null>(null);
+  const wasAutoFilledRef = useRef(false);
 
   const selectedCollege = formData.college || colleges[0] || '';
+  const trimmedId = formData.id.trim();
+  const matchedLookup = lookupResult && String(lookupResult.student_id) === trimmedId ? lookupResult : null;
+  const isDuplicateAr = Boolean(matchedLookup?.exists_in_ar);
+  const isExistingMaster = Boolean(matchedLookup?.exists_in_master && !matchedLookup.exists_in_ar);
+  const isAvailableNew = Boolean(matchedLookup && !matchedLookup.exists_in_ar && !matchedLookup.exists_in_master);
+
+  useEffect(() => {
+    const numericId = Number(trimmedId);
+    if (!trimmedId || !Number.isInteger(numericId) || numericId <= 0) {
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setCheckingId(true);
+      try {
+        const res = await api.get<LookupResult>(`/api/registration/lookup/${numericId}`, {
+          signal: controller.signal,
+        });
+        const data = res.data;
+        setLookupResult(data);
+        if (data.exists_in_master && !data.exists_in_ar && data.student) {
+          wasAutoFilledRef.current = true;
+          const st = data.student;
+          setFormData(prev => ({
+            ...prev,
+            name: st.name || prev.name,
+            college: st.college || prev.college,
+            program: st.program || '',
+            email: st.email || '',
+            mobile: st.mobile || '',
+            national_id: st.national_id || '',
+          }));
+        } else {
+          wasAutoFilledRef.current = false;
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          setLookupResult(null);
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setCheckingId(false);
+        }
+      }
+    }, 350);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [trimmedId]);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
+    if (name === 'id') {
+      setLookupResult(null);
+      setCheckingId(false);
+      if (wasAutoFilledRef.current) {
+        wasAutoFilledRef.current = false;
+        setFormData(prev => ({
+          ...prev,
+          id: value,
+          name: '',
+          college: '',
+          program: '',
+          email: '',
+          mobile: '',
+          national_id: '',
+        }));
+        return;
+      }
+    }
     setFormData(prev => ({ ...prev, [name]: value }));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isDuplicateAr) {
+      showFlash(`Student ID ${trimmedId} already exists in Finance A/R. Duplicate student IDs are not allowed.`, 'error');
+      return;
+    }
     setSubmitting(true);
-    
+
     try {
-      await api.post('/api/registration', {
+      const res = await api.post<{ message?: string }>('/api/registration/', {
         id: Number(formData.id),
-        name: formData.name,
+        name: formData.name || null,
         level: formData.level || 'UG',
         arabic_name: formData.arabic_name || null,
-        college: selectedCollege,
+        college: selectedCollege || null,
         program: formData.program || null,
         price_per_hr: formData.price_per_hr ? Number(formData.price_per_hr) : 0,
         use_custom_rate: formData.use_custom_rate,
@@ -92,10 +185,12 @@ function ManualEntryTab({ colleges, defaultAdmitYear, showFlash }: { colleges: s
         guardian_name: formData.guardian_name || null,
         guardian_mobile: formData.guardian_mobile || null
       });
-      
-      showFlash(`Student ${formData.name} registered successfully!`, 'success');
+
+      showFlash(res.data?.message || `Student ${formData.name || trimmedId} registered successfully!`, 'success');
+      wasAutoFilledRef.current = false;
+      setLookupResult(null);
       setFormData({
-        id: '', name: '', level: 'UG', arabic_name: '', college: colleges[0] || '', program: '', price_per_hr: '', use_custom_rate: false,
+        id: '', name: '', level: 'UG', arabic_name: '', college: '', program: '', price_per_hr: '', use_custom_rate: false,
         email: '', personal_email: '', mobile: '', national_id: '', nationality: 'Egyptian', birth_date: '',
         admit_year: String(defaultAdmitYear || new Date().getFullYear()), guardian_name: '', guardian_mobile: ''
       });
@@ -106,16 +201,74 @@ function ManualEntryTab({ colleges, defaultAdmitYear, showFlash }: { colleges: s
     }
   };
 
+  const collegeOptions = isExistingMaster && formData.college && !colleges.includes(formData.college)
+    ? [formData.college, ...colleges]
+    : colleges;
+
   return (
     <form className="stack-md" onSubmit={handleSubmit}>
+      {checkingId && trimmedId && (
+        <div className="reg-lookup-banner reg-lookup-info">
+          <span className="spinner-small" />
+          <span>Checking Student ID {trimmedId}...</span>
+        </div>
+      )}
+
+      {!checkingId && isDuplicateAr && (
+        <div className="reg-lookup-banner reg-lookup-danger" role="alert">
+          <div className="reg-lookup-text">
+            <AlertTriangle size={16} />
+            <span>
+              <strong>Duplicate Blocked:</strong> Student ID <strong>{trimmedId}</strong>
+              {matchedLookup?.student?.name ? ` (${matchedLookup.student.name})` : ''} already exists in Finance A/R — duplicate IDs are not allowed.
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn-secondary btn-sm"
+            onClick={() => navigate(`/explorer?sid=${encodeURIComponent(trimmedId)}`)}
+          >
+            <ExternalLink size={13} /> Open in Student Explorer
+          </button>
+        </div>
+      )}
+
+      {!checkingId && isExistingMaster && (
+        <div className="reg-lookup-banner reg-lookup-info" role="status">
+          <div className="reg-lookup-text">
+            <Info size={16} />
+            <span>
+              <strong>Found in Student Payments Database:</strong> identity fields auto-filled (no duplicate will be created). Enter <strong>Price / Credit Hour</strong> and <strong>Admit Year</strong> to link their Finance A/R billing profile.
+            </span>
+          </div>
+        </div>
+      )}
+
+      {!checkingId && isAvailableNew && (
+        <div className="reg-lookup-banner reg-lookup-ok" role="status">
+          <div className="reg-lookup-text">
+            <CheckCircle2 size={16} />
+            <span>Student ID <strong>{trimmedId}</strong> is available for registration.</span>
+          </div>
+        </div>
+      )}
+
       <div className="form-grid cols-3">
         <div className="form-group">
           <label>Student ID *</label>
-          <input type="number" name="id" required placeholder="e.g. 26100123" value={formData.id} onChange={handleChange} />
+          <input type="number" name="id" required min="1" placeholder="e.g. 26100123" value={formData.id} onChange={handleChange} />
         </div>
         <div className="form-group">
-          <label>Full Name *</label>
-          <input type="text" name="name" required value={formData.name} onChange={handleChange} />
+          <label>Full Name {isExistingMaster ? '(from Master)' : '*'}</label>
+          <input
+            type="text"
+            name="name"
+            required={!isExistingMaster}
+            readOnly={isExistingMaster}
+            className={isExistingMaster ? 'reg-readonly-input' : ''}
+            value={formData.name}
+            onChange={handleChange}
+          />
         </div>
         <div className="form-group">
           <label>Academic Level *</label>
@@ -129,15 +282,29 @@ function ManualEntryTab({ colleges, defaultAdmitYear, showFlash }: { colleges: s
           <input type="text" name="arabic_name" dir="rtl" value={formData.arabic_name} onChange={handleChange} />
         </div>
         <div className="form-group">
-          <label>College *</label>
-          <select name="college" required value={selectedCollege} onChange={handleChange}>
+          <label>College {isExistingMaster ? '(from Master)' : '*'}</label>
+          <select
+            name="college"
+            required={!isExistingMaster}
+            disabled={isExistingMaster}
+            className={isExistingMaster ? 'reg-readonly-input' : ''}
+            value={isExistingMaster ? formData.college : selectedCollege}
+            onChange={handleChange}
+          >
             <option value="">Select College</option>
-            {colleges.map(c => <option key={c} value={c}>{c}</option>)}
+            {collegeOptions.map(c => <option key={c} value={c}>{c}</option>)}
           </select>
         </div>
         <div className="form-group">
           <label>Program</label>
-          <input type="text" name="program" value={formData.program} onChange={handleChange} />
+          <input
+            type="text"
+            name="program"
+            readOnly={isExistingMaster}
+            className={isExistingMaster ? 'reg-readonly-input' : ''}
+            value={formData.program}
+            onChange={handleChange}
+          />
         </div>
         <div className="form-group">
           <label>Custom / Fallback Price / Hr (EGP)</label>
@@ -153,7 +320,14 @@ function ManualEntryTab({ colleges, defaultAdmitYear, showFlash }: { colleges: s
         </div>
         <div className="form-group">
           <label>University Email</label>
-          <input type="email" name="email" value={formData.email} onChange={handleChange} />
+          <input
+            type="email"
+            name="email"
+            readOnly={isExistingMaster}
+            className={isExistingMaster ? 'reg-readonly-input' : ''}
+            value={formData.email}
+            onChange={handleChange}
+          />
         </div>
         <div className="form-group">
           <label>Personal Email</label>
@@ -161,11 +335,25 @@ function ManualEntryTab({ colleges, defaultAdmitYear, showFlash }: { colleges: s
         </div>
         <div className="form-group">
           <label>Mobile</label>
-          <input type="text" name="mobile" value={formData.mobile} onChange={handleChange} />
+          <input
+            type="text"
+            name="mobile"
+            readOnly={isExistingMaster}
+            className={isExistingMaster ? 'reg-readonly-input' : ''}
+            value={formData.mobile}
+            onChange={handleChange}
+          />
         </div>
         <div className="form-group">
           <label>National ID</label>
-          <input type="text" name="national_id" value={formData.national_id} onChange={handleChange} />
+          <input
+            type="text"
+            name="national_id"
+            readOnly={isExistingMaster}
+            className={isExistingMaster ? 'reg-readonly-input' : ''}
+            value={formData.national_id}
+            onChange={handleChange}
+          />
         </div>
         <div className="form-group">
           <label>Nationality</label>
@@ -190,8 +378,8 @@ function ManualEntryTab({ colleges, defaultAdmitYear, showFlash }: { colleges: s
       </div>
 
       <div className="form-actions">
-        <button type="submit" className="btn-primary" disabled={submitting}>
-          {submitting ? <span className="spinner-small" /> : <UserPlus size={16} />} Register Student
+        <button type="submit" className="btn-primary" disabled={submitting || checkingId || isDuplicateAr}>
+          {submitting ? <span className="spinner-small" /> : <UserPlus size={16} />} {isExistingMaster ? 'Link Billing Profile' : 'Register Student'}
         </button>
       </div>
     </form>
@@ -214,19 +402,30 @@ function BulkUploadTab({ showFlash }: { showFlash: (m: string, t: 'success'|'err
 
   const handleDownloadTemplate = async () => {
     if (bType === "New Students Registration") {
-      // Generate dummy CSV template for student registration
-      const headers = ["ID", "Level", "Name", "Arabic Name", "College", "Program", "Price Per Hr", "Email", "Personal Email", "Mobile", "National ID", "Nationality", "Admit Year", "Birth Date", "Guardian Name", "Guardian Mobile"];
-      const example = ["26100123", "UG", "Ahmed Ali", "أحمد علي", "ENG", "Computer Eng", "4600.0", "ahmed@nu.edu.eg", "ahmed.personal@gmail.com", "01000000000", "29901010000000", "Egyptian", new Date().getFullYear().toString(), "2005-01-01", "Ali Hassan", "01011111111"];
-      
-      const csv = [headers.join(','), example.map(x => `"${x}"`).join(',')].join('\n');
-      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.setAttribute("download", "Template_Students.csv");
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      downloadRowsAsExcel(
+        [
+          {
+            ID: 26100123,
+            Level: 'UG',
+            Name: 'Ahmed Ali',
+            'Arabic Name': 'أحمد علي',
+            College: 'ENG',
+            Program: 'Computer Eng',
+            'Price Per Hr': 4600,
+            Email: 'ahmed@nu.edu.eg',
+            'Personal Email': 'ahmed.personal@gmail.com',
+            Mobile: '01000000000',
+            'National ID': '29901010000000',
+            Nationality: 'Egyptian',
+            'Admit Year': new Date().getFullYear(),
+            'Birth Date': '2005-01-01',
+            'Guardian Name': 'Ali Hassan',
+            'Guardian Mobile': '01011111111',
+          },
+        ],
+        'Template_Students.xlsx',
+        'Students'
+      );
     } else {
       // Download from bulk templates endpoint
       try {
@@ -299,7 +498,11 @@ function BulkUploadTab({ showFlash }: { showFlash: (m: string, t: 'success'|'err
       </div>
 
       <div className="reg-template-box">
-        <p>Download the template and fill it with data. Supports PG/UG level labels and PowerCampus Master Export columns.</p>
+        <p>
+          {bType === "New Students Registration"
+            ? 'Download the Excel template and fill it with data. Supports PG/UG level labels. Duplicate Student IDs (already in Finance A/R or repeated in the Excel file) are rejected automatically. For students already in Student Payments Database, Name and College are optional.'
+            : 'Download the template and fill it with data. Ensure codes match system lookups.'}
+        </p>
         <button type="button" className="btn-secondary" onClick={handleDownloadTemplate}>
           <FileSpreadsheet size={16} /> Download Template
         </button>
