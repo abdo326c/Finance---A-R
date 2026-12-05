@@ -18,6 +18,9 @@ _TEMP_DB.close()
 
 os.environ["TURSO_DATABASE_URL"] = ""
 os.environ["TURSO_AUTH_TOKEN"] = ""
+os.environ["AUTH_TURSO_DATABASE_URL"] = ""
+os.environ["AUTH_TURSO_AUTH_TOKEN"] = ""
+os.environ["AUTH_DB_URL"] = ""
 os.environ["DB_URL"] = f"sqlite:///{_TEMP_DB_PATH}"
 os.environ["JWT_SECRET"] = "test-secret-key-for-security-unit-tests-only"
 
@@ -25,11 +28,14 @@ BACKEND_DIR = str(Path(__file__).resolve().parents[1])
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
+import bcrypt  # noqa: E402
+from unittest.mock import MagicMock, patch  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 
 import main  # noqa: E402
-from api.auth import hash_pw  # noqa: E402
-from models import SessionLocal, Student, StudentStatus, SystemUser, Transaction, engine, init_db  # noqa: E402
+from api.auth import hash_pw, verify_pw  # noqa: E402
+from auth_store import PRIMARY_ADMIN_EMAIL, _TursoHttpAuthStore, get_auth_store, reset_auth_store  # noqa: E402
+from models import SessionLocal, Student, StudentStatus, Transaction, engine, init_db  # noqa: E402
 from security import escape_pdf_text, safe_filename, sanitize_excel_cell  # noqa: E402
 
 
@@ -136,36 +142,17 @@ class _AsgiClient:
 class SecurityAndPerformanceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        reset_auth_store()
         init_db()
-        with SessionLocal() as db:
-            db.add(
-                SystemUser(
-                    username="admin_tester",
-                    password_hash=hash_pw("AdminPass123!"),
-                    role="Admin",
-                    is_active=True,
-                    token_version=0,
-                )
-            )
-            db.add(
-                SystemUser(
-                    username="staff_tester",
-                    password_hash=hash_pw("StaffPass123!"),
-                    role="Editor",
-                    is_active=True,
-                    token_version=0,
-                )
-            )
-            db.add(
-                SystemUser(
-                    username="lockout_tester",
-                    password_hash=hash_pw("LockPass123!"),
-                    role="Viewer",
-                    is_active=True,
-                    token_version=0,
-                )
-            )
-            db.commit()
+        auth_store = get_auth_store()
+        auth_store.create_user(PRIMARY_ADMIN_EMAIL, hash_pw("PrimaryPass123!"), "admin", "test_seed")
+        auth_store.create_user("admin_tester@nu.edu.eg", hash_pw("AdminPass123!"), "admin", "test_seed")
+        auth_store.create_user("accountant_tester@nu.edu.eg", hash_pw("AcctPass123!"), "accountant", "test_seed")
+        auth_store.create_user("operator_tester@nu.edu.eg", hash_pw("StaffPass123!"), "operator", "test_seed")
+        auth_store.create_user("viewer_tester@nu.edu.eg", hash_pw("ViewerPass123!"), "viewer", "test_seed")
+        auth_store.create_user("lockout_tester@nu.edu.eg", hash_pw("LockPass123!"), "viewer", "test_seed")
+        legacy_hash = bcrypt.hashpw(b"LegacyPass123!", bcrypt.gensalt()).decode("utf-8").replace("$2b$", "$2a$", 1)
+        auth_store.create_user("legacy_bcrypt@nu.edu.eg", legacy_hash, "operator", "test_seed")
         cls.client = _AsgiClient(main.app)
 
     @classmethod
@@ -196,16 +183,16 @@ class SecurityAndPerformanceTests(unittest.TestCase):
 
     def test_02_login_lockout_and_retry_after(self):
         for i in range(5):
-            r = self._login("lockout_tester", "WrongPass!")
+            r = self._login("lockout_tester@nu.edu.eg", "WrongPass!")
             self.assertEqual(r.status_code, 401, f"Expected 401 on failure {i+1}")
 
-        blocked = self._login("lockout_tester", "LockPass123!")
+        blocked = self._login("lockout_tester@nu.edu.eg", "LockPass123!")
         self.assertEqual(blocked.status_code, 429)
         self.assertIn("retry-after", blocked.headers)
         self.assertGreater(int(blocked.headers["retry-after"]), 0)
 
     def test_03_logout_revokes_token_immediately(self):
-        login_res = self._login("staff_tester", "StaffPass123!")
+        login_res = self._login("operator_tester@nu.edu.eg", "StaffPass123!")
         self.assertEqual(login_res.status_code, 200)
         token = login_res.json()["access_token"]
         headers = {"Authorization": f"Bearer {token}"}
@@ -221,14 +208,14 @@ class SecurityAndPerformanceTests(unittest.TestCase):
         self.assertEqual(me_after.status_code, 401)
 
     def test_04_change_password_enforces_length_revokes_old_and_returns_fresh(self):
-        login_res = self._login("staff_tester", "StaffPass123!")
+        login_res = self._login("operator_tester@nu.edu.eg", "StaffPass123!")
         self.assertEqual(login_res.status_code, 200)
         old_token = login_res.json()["access_token"]
 
         short_res = self.client.post(
             "/api/auth/change-password",
             json={
-                "username": "staff_tester",
+                "username": "operator_tester@nu.edu.eg",
                 "current_password": "StaffPass123!",
                 "new_password": "short",
             },
@@ -238,7 +225,7 @@ class SecurityAndPerformanceTests(unittest.TestCase):
         ok_res = self.client.post(
             "/api/auth/change-password",
             json={
-                "username": "staff_tester",
+                "username": "operator_tester@nu.edu.eg",
                 "current_password": "StaffPass123!",
                 "new_password": "NewStaffPass456!",
             },
@@ -256,25 +243,25 @@ class SecurityAndPerformanceTests(unittest.TestCase):
         )
 
     def test_05_admin_update_revokes_target_and_blocks_self_demotion(self):
-        admin_tok = self._login("admin_tester", "AdminPass123!").json()["access_token"]
-        staff_tok = self._login("staff_tester", "NewStaffPass456!").json()["access_token"]
+        admin_tok = self._login("admin_tester@nu.edu.eg", "AdminPass123!").json()["access_token"]
+        staff_tok = self._login("operator_tester@nu.edu.eg", "NewStaffPass456!").json()["access_token"]
 
         admin_hdrs = {"Authorization": f"Bearer {admin_tok}"}
         users = self.client.get("/api/admin/users", headers=admin_hdrs).json()
-        admin_id = next(u["id"] for u in users if u["username"] == "admin_tester")
-        staff_id = next(u["id"] for u in users if u["username"] == "staff_tester")
+        admin_id = next(u["id"] for u in users if u["username"] == "admin_tester@nu.edu.eg")
+        staff_id = next(u["id"] for u in users if u["username"] == "operator_tester@nu.edu.eg")
 
         self_demote = self.client.put(
             f"/api/admin/users/{admin_id}",
             headers=admin_hdrs,
-            json={"role": "Viewer", "is_active": True},
+            json={"role": "viewer", "is_active": True},
         )
         self.assertEqual(self_demote.status_code, 400)
 
         upd_staff = self.client.put(
             f"/api/admin/users/{staff_id}",
             headers=admin_hdrs,
-            json={"role": "Viewer", "is_active": True},
+            json={"role": "viewer", "is_active": True},
         )
         self.assertEqual(upd_staff.status_code, 200)
 
@@ -284,7 +271,7 @@ class SecurityAndPerformanceTests(unittest.TestCase):
         )
 
     def test_06_policy_upload_bounds_extensions_and_header_sanitization(self):
-        admin_tok = self._login("admin_tester", "AdminPass123!").json()["access_token"]
+        admin_tok = self._login("admin_tester@nu.edu.eg", "AdminPass123!").json()["access_token"]
         admin_hdrs = {"Authorization": f"Bearer {admin_tok}"}
 
         bad_ext = self.client.post(
@@ -367,7 +354,7 @@ class SecurityAndPerformanceTests(unittest.TestCase):
             )
             db.commit()
 
-        admin_tok = self._login("admin_tester", "AdminPass123!").json()["access_token"]
+        admin_tok = self._login("admin_tester@nu.edu.eg", "AdminPass123!").json()["access_token"]
         res = self.client.get(
             "/api/dashboard/metrics",
             headers={"Authorization": f"Bearer {admin_tok}"},
@@ -405,6 +392,175 @@ class SecurityAndPerformanceTests(unittest.TestCase):
             "ix_audit_user_action",
         }
         self.assertTrue(expected_indexes.issubset(indexes), f"Missing indexes: {expected_indexes - indexes}")
+
+    def test_09_all_four_roles_rbac(self):
+        viewer_tok = self._login("viewer_tester@nu.edu.eg", "ViewerPass123!").json()["access_token"]
+        acct_tok = self._login("accountant_tester@nu.edu.eg", "AcctPass123!").json()["access_token"]
+        admin_tok = self._login("admin_tester@nu.edu.eg", "AdminPass123!").json()["access_token"]
+
+        # Viewer is blocked from both write endpoints and admin endpoints
+        self.assertEqual(
+            self.client.post(
+                "/api/scholarships/",
+                headers={"Authorization": f"Bearer {viewer_tok}"},
+                json={"student_id": 2026001, "scholarship_type_id": 1, "percentage": 10.0, "term": "Spring", "academic_year": 2026},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.get("/api/admin/users", headers={"Authorization": f"Bearer {viewer_tok}"}).status_code,
+            403,
+        )
+
+        # Accountant is allowed past editor dependency (not 403), blocked on admin endpoints (403)
+        acct_write = self.client.put(
+            "/api/explorer/2026001/master",
+            headers={"Authorization": f"Bearer {acct_tok}"},
+            json={"sponsor_name": "Updated"},
+        )
+        self.assertNotEqual(acct_write.status_code, 403)
+        self.assertEqual(
+            self.client.get("/api/admin/users", headers={"Authorization": f"Bearer {acct_tok}"}).status_code,
+            403,
+        )
+
+        # Admin is allowed on admin endpoints
+        self.assertEqual(
+            self.client.get("/api/admin/users", headers={"Authorization": f"Bearer {admin_tok}"}).status_code,
+            200,
+        )
+
+    def test_10_legacy_bcrypt_verifies_and_upgrades_to_scrypt(self):
+        login_res = self._login("legacy_bcrypt@nu.edu.eg", "LegacyPass123!")
+        self.assertEqual(login_res.status_code, 200)
+        self.assertEqual(login_res.json()["user_role"], "operator")
+
+        upgraded = get_auth_store().get_login_by_email("legacy_bcrypt@nu.edu.eg")
+        self.assertIsNotNone(upgraded)
+        self.assertTrue(upgraded.password_hash.startswith("scrypt:"))
+        self.assertTrue(verify_pw("LegacyPass123!", upgraded.password_hash))
+
+        second_login = self._login("legacy_bcrypt@nu.edu.eg", "LegacyPass123!")
+        self.assertEqual(second_login.status_code, 200)
+
+    def test_11_primary_admin_protection_and_user_creation(self):
+        admin_tok = self._login("admin_tester@nu.edu.eg", "AdminPass123!").json()["access_token"]
+        admin_hdrs = {"Authorization": f"Bearer {admin_tok}"}
+        users = self.client.get("/api/admin/users", headers=admin_hdrs).json()
+        primary_user = next(u for u in users if u["username"] == PRIMARY_ADMIN_EMAIL)
+        self.assertTrue(primary_user["is_primary_admin"])
+
+        # Another admin cannot demote, deactivate, or reset password of primary admin
+        self.assertEqual(
+            self.client.put(
+                f"/api/admin/users/{primary_user['id']}",
+                headers=admin_hdrs,
+                json={"role": "viewer", "is_active": True},
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.put(
+                f"/api/admin/users/{primary_user['id']}",
+                headers=admin_hdrs,
+                json={"role": "admin", "is_active": False},
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.put(
+                f"/api/admin/users/{primary_user['id']}",
+                headers=admin_hdrs,
+                json={"role": "admin", "is_active": True, "password": "HackPassword99!"},
+            ).status_code,
+            403,
+        )
+
+        # Primary admin can sign in and create a new operator user
+        primary_tok = self._login(PRIMARY_ADMIN_EMAIL, "PrimaryPass123!").json()["access_token"]
+        create_res = self.client.post(
+            "/api/admin/users",
+            headers={"Authorization": f"Bearer {primary_tok}"},
+            json={"username": "new_op@nu.edu.eg", "password": "NewOpPass123!", "role": "operator"},
+        )
+        self.assertEqual(create_res.status_code, 200)
+        new_op_login = self._login("new_op@nu.edu.eg", "NewOpPass123!")
+        self.assertEqual(new_op_login.status_code, 200)
+        self.assertEqual(new_op_login.json()["user_role"], "operator")
+
+    def test_12_deactivation_revokes_session_immediately(self):
+        admin_tok = self._login("admin_tester@nu.edu.eg", "AdminPass123!").json()["access_token"]
+        admin_hdrs = {"Authorization": f"Bearer {admin_tok}"}
+        op_tok = self._login("new_op@nu.edu.eg", "NewOpPass123!").json()["access_token"]
+
+        users = self.client.get("/api/admin/users", headers=admin_hdrs).json()
+        op_id = next(u["id"] for u in users if u["username"] == "new_op@nu.edu.eg")
+
+        deact = self.client.put(
+            f"/api/admin/users/{op_id}",
+            headers=admin_hdrs,
+            json={"role": "operator", "is_active": False},
+        )
+        self.assertEqual(deact.status_code, 200)
+        self.assertEqual(
+            self.client.get("/api/auth/me", headers={"Authorization": f"Bearer {op_tok}"}).status_code,
+            401,
+        )
+        self.assertEqual(self._login("new_op@nu.edu.eg", "NewOpPass123!").status_code, 403)
+
+    def test_13_turso_http_pipeline_serializer_and_parser(self):
+        store = _TursoHttpAuthStore("libsql://test-db-org.turso.io", "fake-token")
+        mock_resp = MagicMock()
+        mock_resp.raise_for_status.return_value = None
+        mock_resp.json.return_value = {
+            "results": [
+                {
+                    "type": "ok",
+                    "response": {
+                        "type": "execute",
+                        "result": {
+                            "cols": [
+                                {"name": "id"},
+                                {"name": "email"},
+                                {"name": "password_hash"},
+                                {"name": "tv"},
+                                {"name": "last_sign_in_at"},
+                                {"name": "role"},
+                                {"name": "is_active"},
+                            ],
+                            "rows": [
+                                [
+                                    {"type": "text", "value": "uuid-123"},
+                                    {"type": "text", "value": "user@nu.edu.eg"},
+                                    {"type": "text", "value": "scrypt:abc:def"},
+                                    {"type": "integer", "value": "2"},
+                                    {"type": "null"},
+                                    {"type": "text", "value": "accountant"},
+                                    {"type": "integer", "value": "1"},
+                                ]
+                            ],
+                            "affected_row_count": 0,
+                        },
+                    },
+                },
+                {"type": "close"},
+            ]
+        }
+        with patch.object(store.session, "post", return_value=mock_resp) as mock_post:
+            from auth_store import AuthStore
+
+            wrapped = AuthStore(store)
+            rec = wrapped.get_login_by_email("USER@nu.edu.eg")
+            self.assertIsNotNone(rec)
+            self.assertEqual(rec.id, "uuid-123")
+            self.assertEqual(rec.email, "user@nu.edu.eg")
+            self.assertEqual(rec.token_version, 2)
+            self.assertEqual(rec.role, "accountant")
+            self.assertTrue(rec.is_active)
+            called_url = mock_post.call_args[0][0]
+            self.assertEqual(called_url, "https://test-db-org.turso.io/v2/pipeline")
+            sent_json = mock_post.call_args[1]["json"]
+            self.assertEqual(sent_json["requests"][0]["stmt"]["args"], [{"type": "text", "value": "user@nu.edu.eg"}])
 
 
 if __name__ == "__main__":

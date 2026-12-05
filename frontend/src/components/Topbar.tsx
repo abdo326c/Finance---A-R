@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { useTheme } from '../context/useTheme';
 import { useToast } from '../context/useToast';
-import { getUserRole, logoutSession } from '../utils/auth';
+import { formatRoleLabel, getUserRole, isEditorOrAdmin, logoutSession } from '../utils/auth';
 import { api } from '../utils/api';
 import { getApiErrorMessage } from '../utils/apiError';
 import './Topbar.css';
@@ -62,7 +62,7 @@ export default function Topbar({
   const { toast } = useToast();
   const [role] = useState(() => getUserRole());
   const username = localStorage.getItem('username') || 'User';
-  const canWrite = role === 'Admin' || role === 'Editor';
+  const canWrite = isEditorOrAdmin();
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -85,7 +85,7 @@ export default function Topbar({
   const visibleRoutes = useMemo(
     () =>
       ROUTES.filter((r) => {
-        if (r.adminOnly && role !== 'Admin') return false;
+        if (r.adminOnly && role !== 'admin') return false;
         if (r.writeOnly && !canWrite) return false;
         return true;
       }),
@@ -256,7 +256,7 @@ export default function Topbar({
               <User size={13} />
             </div>
             <span className="user-email-text" title={username}>{username}</span>
-            <span className="role-pill">{role}</span>
+            <span className="role-pill">{formatRoleLabel(role)}</span>
             <span className="topbar-user-divider" aria-hidden="true" />
             <button
               type="button"

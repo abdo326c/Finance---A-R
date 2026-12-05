@@ -13,6 +13,7 @@ from helpers import (
     get_retroactive_scholarship_tx, enforce_scholarship_cap, _pct
 )
 from api.auth import get_current_user, require_editor
+from auth_store import is_admin_role
 from config import VALID_TERMS, DEFAULT_YEAR
 
 router = APIRouter()
@@ -151,7 +152,7 @@ def update_scholarship(sch_id: int, req: UpdateScholarshipRequest, current_user 
         db.commit()
         
         if not req.is_active and req.reverse_past:
-            if current_user.role != "Admin":
+            if not is_admin_role(current_user.role):
                 raise HTTPException(status_code=403, detail="Admin role required to reverse past discounts")
             seq = next_ref_block(db, 1)
             r_tx = get_retroactive_scholarship_tx(

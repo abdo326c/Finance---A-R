@@ -333,39 +333,33 @@ def init_db():
     """Explicitly create schema tables/indexes and apply additive column migrations."""
     Base.metadata.create_all(engine)
     run_migrations()
+    from auth_store import get_auth_store
+    get_auth_store().init_schema()
 
 # ── Seed default users (first run only) ───────
 def seed_default_users():
+    from auth_store import PRIMARY_ADMIN_EMAIL, get_auth_store
     from api.auth import hash_pw
-    import os
+
+    auth_store = get_auth_store()
+    if auth_store.is_remote_turso:
+        return
+
+    if not auth_store.has_any_users():
+        admin_pw = os.getenv("SEED_ADMIN_PW")
+        if not admin_pw:
+            print('WARNING: SEED_ADMIN_PW not set — skipping user seed.')
+            print('Set this env var on first deploy, then restart the service.')
+        else:
+            auth_store.create_user(PRIMARY_ADMIN_EMAIL, hash_pw(admin_pw), "admin", "system")
+            editor_pw = os.getenv("SEED_EDITOR_PW")
+            if editor_pw:
+                auth_store.create_user("abdo_finance@nu.edu.eg", hash_pw(editor_pw), "operator", "system")
+
     db = SessionLocal()
     try:
-        if not db.query(SystemUser).first():
-            admin_pw = os.getenv("SEED_ADMIN_PW")
-            if not admin_pw:
-                print('WARNING: SEED_ADMIN_PW not set — skipping user seed.')
-                print('Set this env var on first deploy, then restart the service.')
-                return
-                
-            editor_pw = os.getenv("SEED_EDITOR_PW")
-            if not editor_pw:
-                print('WARNING: SEED_EDITOR_PW not set — skipping user seed.')
-                return
-                
-            db.add(SystemUser(
-                username="fin_admin",
-                password_hash=hash_pw(admin_pw),
-                role="Admin",
-                is_active=True,
-            ))
-            db.add(SystemUser(
-                username="abdo_finance",
-                password_hash=hash_pw(editor_pw),
-                role="Editor",
-                is_active=True,
-            ))
-            if db.get(RefCounter, 1) is None:
-                db.add(RefCounter(id=1, seq=0))
+        if db.get(RefCounter, 1) is None:
+            db.add(RefCounter(id=1, seq=0))
             db.commit()
     finally:
         db.close()

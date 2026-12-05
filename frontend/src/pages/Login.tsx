@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import './Login.css';
 import { API_BASE_URL } from '../utils/api';
+import { normalizeRole } from '../utils/auth';
 import { useLookups } from '../context/useLookups';
 
 export default function Login() {
@@ -81,7 +82,7 @@ export default function Login() {
 
       const data = await response.json();
       localStorage.setItem('token', data.access_token);
-      localStorage.setItem('user_role', data.user_role);
+      localStorage.setItem('user_role', normalizeRole(data.user_role));
       localStorage.setItem('username', data.username);
       void refreshLookups();
 
@@ -128,15 +129,15 @@ export default function Login() {
 
             <form onSubmit={handleLogin} className="auth-form">
               <div className="form-group">
-                <label htmlFor="username">Username</label>
+                <label htmlFor="username">Email</label>
                 <input
                   id="username"
-                  type="text"
-                  placeholder="e.g. admin"
+                  type="email"
+                  placeholder="e.g. name@nu.edu.eg"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   required
-                  autoComplete="username"
+                  autoComplete="email"
                 />
               </div>
 

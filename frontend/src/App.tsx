@@ -7,7 +7,7 @@ import { ThemeProvider } from './context/ThemeContext';
 import { ToastProvider } from './context/ToastContext';
 import { LookupsProvider } from './context/LookupsContext';
 import { api } from './utils/api';
-import { clearAuthStorage, getToken, isTokenExpired, logoutSession } from './utils/auth';
+import { clearAuthStorage, getToken, isTokenExpired, logoutSession, normalizeRole } from './utils/auth';
 
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const StudentStatement = lazy(() => import('./pages/StudentStatement'));
@@ -54,7 +54,7 @@ const AppLayout = ({ children }: { children: React.ReactNode }) => {
     api
       .get<{ username: string; role: string }>('/api/auth/me')
       .then((res) => {
-        if (res.data?.role) localStorage.setItem('user_role', res.data.role);
+        if (res.data?.role) localStorage.setItem('user_role', normalizeRole(res.data.role));
         if (res.data?.username) localStorage.setItem('username', res.data.username);
       })
       .catch(() => {

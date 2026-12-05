@@ -9,13 +9,14 @@ from fastapi import Query
 import pandas as pd
 import io
 
-from models import get_db, SystemUser, Student, StudentScholarship, AuditLog, write_audit
+from models import get_db, Student, StudentScholarship, AuditLog, write_audit
 from api.auth import get_current_user, require_admin, hash_pw
+from auth_store import PRIMARY_ADMIN_EMAIL, VALID_ROLES, get_auth_store, normalize_role
 from security import read_upload_bounded
 
 logger = logging.getLogger(__name__)
 
-VALID_USER_ROLES = {"Admin", "Editor", "Viewer"}
+VALID_USER_ROLES = set(VALID_ROLES)
 
 router = APIRouter()
 
@@ -30,53 +31,58 @@ class UserUpdate(BaseModel):
     password: Optional[str] = None
 
 @router.get("/users")
-def get_users(current_user = Depends(require_admin), db: Session = Depends(get_db)):
-    users = db.query(SystemUser).order_by(SystemUser.id).all()
-    return [{"id": u.id, "username": u.username, "role": u.role, "is_active": u.is_active} for u in users]
+def get_users(current_user = Depends(require_admin)):
+    return get_auth_store().list_users()
 
 @router.post("/users")
 def create_user(data: UserCreate, current_user = Depends(require_admin), db: Session = Depends(get_db)):
-    if data.role not in VALID_USER_ROLES:
+    norm_email = data.username.strip().lower()
+    if not norm_email or "@" not in norm_email:
+        raise HTTPException(status_code=400, detail="Valid email is required")
+
+    norm_role = normalize_role(data.role)
+    if norm_role not in VALID_USER_ROLES:
         raise HTTPException(status_code=400, detail=f"Invalid role. Must be one of: {', '.join(sorted(VALID_USER_ROLES))}")
     if len(data.password or "") < 8:
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
-    if not data.username.strip():
-        raise HTTPException(status_code=400, detail="Username is required")
 
-    if db.query(SystemUser).filter(func.lower(SystemUser.username) == data.username.lower().strip()).first():
-        raise HTTPException(status_code=400, detail="Username already exists")
-        
-    new_user = SystemUser(
-        username=data.username.strip(),
-        password_hash=hash_pw(data.password),
-        role=data.role,
-        is_active=True,
-        token_version=0,
-    )
-    db.add(new_user)
-    write_audit(db, current_user.username, "CREATE_USER", f"username={data.username}", "Created new user")
+    if norm_email == PRIMARY_ADMIN_EMAIL and current_user.email.lower().strip() != PRIMARY_ADMIN_EMAIL:
+        raise HTTPException(status_code=403, detail="Only the primary admin can modify the primary admin account.")
+
+    auth_store = get_auth_store()
+    if auth_store.get_login_by_email(norm_email):
+        raise HTTPException(status_code=400, detail="Email already exists")
+
+    auth_store.create_user(norm_email, hash_pw(data.password), norm_role, current_user.email)
+    write_audit(db, current_user.username, "CREATE_USER", f"username={norm_email}", f"Created new user with role={norm_role}")
     db.commit()
     return {"message": "User created successfully"}
 
 @router.put("/users/{user_id}")
-def update_user(user_id: int, data: UserUpdate, current_user = Depends(require_admin), db: Session = Depends(get_db)):
-    if data.role not in VALID_USER_ROLES:
+def update_user(user_id: str, data: UserUpdate, current_user = Depends(require_admin), db: Session = Depends(get_db)):
+    norm_role = normalize_role(data.role)
+    if norm_role not in VALID_USER_ROLES:
         raise HTTPException(status_code=400, detail=f"Invalid role. Must be one of: {', '.join(sorted(VALID_USER_ROLES))}")
-        
-    user = db.get(SystemUser, user_id)
-    if not user:
+
+    auth_store = get_auth_store()
+    record = auth_store.get_user_by_id_or_email(user_id)
+    if not record:
         raise HTTPException(status_code=404, detail="User not found")
 
-    if user.id == current_user.id and (not data.is_active or data.role != "Admin"):
+    target_email = record.email.lower().strip()
+    is_primary = target_email == PRIMARY_ADMIN_EMAIL
+    if is_primary:
+        if data.password is not None and data.password != "" and current_user.email.lower().strip() != PRIMARY_ADMIN_EMAIL:
+            raise HTTPException(status_code=403, detail="Only the primary admin can change the primary admin account password.")
+        if not data.is_active or norm_role != "admin":
+            raise HTTPException(status_code=400, detail="Primary Admin account cannot be deactivated or demoted.")
+
+    if target_email == current_user.email.lower().strip() and (not data.is_active or norm_role != "admin"):
         raise HTTPException(status_code=400, detail="You cannot deactivate or demote your own admin account.")
 
-    if user.role == "Admin" and (data.role != "Admin" or not data.is_active):
-        other_admins = db.query(SystemUser).filter(
-            SystemUser.role == "Admin",
-            SystemUser.is_active == True,
-            SystemUser.id != user.id,
-        ).count()
-        if other_admins == 0:
+    resolved_current = auth_store.resolve_auth_user(record)
+    if resolved_current.role == "admin" and resolved_current.is_active and (norm_role != "admin" or not data.is_active):
+        if auth_store.count_other_active_admins(target_email) == 0:
             raise HTTPException(status_code=400, detail="Cannot remove or deactivate the last active admin.")
 
     if data.password is not None and data.password != "":
@@ -84,20 +90,22 @@ def update_user(user_id: int, data: UserUpdate, current_user = Depends(require_a
             raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
 
     should_revoke = (
-        data.role != user.role
-        or bool(data.is_active) != bool(user.is_active)
+        norm_role != resolved_current.role
+        or bool(data.is_active) != bool(resolved_current.is_active)
         or bool(data.password)
     )
 
-    user.role = data.role
-    user.is_active = data.is_active
-    if data.password:
-        user.password_hash = hash_pw(data.password)
-        user.password_changed_at = datetime.now(timezone.utc)
-    if should_revoke:
-        user.token_version = int(getattr(user, "token_version", 0) or 0) + 1
-        
-    write_audit(db, current_user.username, "UPDATE_USER", f"user_id={user_id}", "Updated user details")
+    auth_store.update_user(
+        user_id=record.id,
+        email=target_email,
+        role=norm_role,
+        is_active=bool(data.is_active),
+        actor_email=current_user.email,
+        new_password_hash=hash_pw(data.password) if data.password else None,
+        revoke_sessions=should_revoke,
+    )
+
+    write_audit(db, current_user.username, "UPDATE_USER", f"user_id={record.id}", f"Updated {target_email} (role={norm_role}, active={bool(data.is_active)})")
     db.commit()
     return {"message": "User updated successfully"}
 
