@@ -1,0 +1,316 @@
+import { useCallback, useEffect, useState } from 'react';
+import { RefreshCw, CheckCircle2, Lock, AlertCircle, Send } from 'lucide-react';
+import { api } from '../utils/api';
+import { useLookups } from '../context/useLookups';
+import { useToast } from '../context/useToast';
+import { isAccountantOrAdmin } from '../utils/auth';
+import { getApiErrorMessage } from '../utils/apiError';
+
+interface ClosedPeriod {
+  period_month: string;
+  closed_by?: string | null;
+  closed_at?: string | null;
+}
+
+interface SyncStatus {
+  connected: boolean;
+  closed_periods: ClosedPeriod[];
+  student_master_count: number;
+}
+
+interface PendingPayment {
+  reference_number: string;
+  student_id: number;
+  student_name: string;
+  college: string | null;
+  payment_date: string;
+  amount: number;
+  bank: string;
+  item_name: string;
+  mapping: string;
+  is_settled: boolean;
+  erp_batch_number: string | null;
+}
+
+export default function FawryLiveSync() {
+  const { lookups } = useLookups();
+  const { toast } = useToast();
+  const canPost = isAccountantOrAdmin();
+
+  const [status, setStatus] = useState<SyncStatus | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [posting, setPosting] = useState(false);
+
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [mapping, setMapping] = useState('Tuition');
+  const [settledOnly, setSettledOnly] = useState(true);
+
+  const [term, setTerm] = useState(() => lookups.terms[1] || lookups.terms[0] || 'Spring');
+  const [year, setYear] = useState(() => Number(lookups.years[0] || 2026));
+
+  const [pending, setPending] = useState<PendingPayment[]>([]);
+  const [alreadySyncedCount, setAlreadySyncedCount] = useState(0);
+  const [totalPendingAmount, setTotalPendingAmount] = useState(0);
+  const [selectedRefs, setSelectedRefs] = useState<Set<string>>(new Set());
+
+  const loadStatusAndPreview = useCallback(async () => {
+    setLoadingPreview(true);
+    try {
+      const statusRes = await api.get<SyncStatus>('/api/fawry-sync/status');
+      setStatus(statusRes.data);
+      if (!statusRes.data.connected) {
+        setPending([]);
+        setSelectedRefs(new Set());
+        return;
+      }
+
+      const params: Record<string, string | boolean> = {
+        settled_only: settledOnly,
+        mapping,
+      };
+      if (startDate) params.start_date = startDate;
+      if (endDate) params.end_date = endDate;
+
+      const prevRes = await api.get<{
+        connected: boolean;
+        pending: PendingPayment[];
+        already_synced_count: number;
+        total_pending_amount: number;
+      }>('/api/fawry-sync/preview', { params });
+
+      const rows = prevRes.data.pending || [];
+      setPending(rows);
+      setAlreadySyncedCount(prevRes.data.already_synced_count || 0);
+      setTotalPendingAmount(prevRes.data.total_pending_amount || 0);
+      setSelectedRefs(new Set(rows.map(r => r.reference_number)));
+    } catch (err: unknown) {
+      toast.error(getApiErrorMessage(err, 'Failed to load Fawry Query payments.'));
+    } finally {
+      setLoadingPreview(false);
+    }
+  }, [endDate, mapping, settledOnly, startDate, toast]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadStatusAndPreview();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadStatusAndPreview]);
+
+  const toggleAll = (checked: boolean) => {
+    if (checked) {
+      setSelectedRefs(new Set(pending.map(p => p.reference_number)));
+    } else {
+      setSelectedRefs(new Set());
+    }
+  };
+
+  const toggleOne = (ref: string) => {
+    setSelectedRefs(prev => {
+      const next = new Set(prev);
+      if (next.has(ref)) next.delete(ref);
+      else next.add(ref);
+      return next;
+    });
+  };
+
+  const handlePostSelected = async () => {
+    if (!canPost) {
+      toast.warning('Accountant or Admin role is required to post live Fawry payments.');
+      return;
+    }
+    if (selectedRefs.size === 0) {
+      toast.warning('Select at least one payment to post.');
+      return;
+    }
+
+    setPosting(true);
+    try {
+      const res = await api.post<{
+        posted_count: number;
+        skipped_count: number;
+        batch_id: string | null;
+        total_amount: number;
+      }>('/api/fawry-sync/post', {
+        term,
+        year,
+        reference_numbers: Array.from(selectedRefs),
+      });
+
+      toast.success(
+        `Posted ${res.data.posted_count} payment(s) (${res.data.total_amount.toLocaleString()} EGP) as batch ${res.data.batch_id}.`
+      );
+      void loadStatusAndPreview();
+    } catch (err: unknown) {
+      toast.error(getApiErrorMessage(err, 'Failed to post Fawry payments.'));
+    } finally {
+      setPosting(false);
+    }
+  };
+
+  if (status && !status.connected) {
+    return (
+      <div className="card">
+        <div className="alert alert-warning" style={{ marginBottom: 0 }}>
+          <div className="alert-body">
+            <AlertCircle size={18} />
+            <div>
+              <strong>Fawry Query Database Not Connected</strong>
+              <div>Configure <code>AUTH_TURSO_DATABASE_URL</code> and <code>AUTH_TURSO_AUTH_TOKEN</code> on the backend to enable one-click payment sync.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const selectedAmount = pending
+    .filter(p => selectedRefs.has(p.reference_number))
+    .reduce((acc, p) => acc + p.amount, 0);
+
+  return (
+    <div className="stack-lg animate-fade-in">
+      {status && status.closed_periods.length > 0 && (
+        <div className="alert alert-info" style={{ marginBottom: 0 }}>
+          <div className="alert-body">
+            <Lock size={16} />
+            <div>
+              <strong>Shared Period Locks Active:</strong>{' '}
+              {status.closed_periods.map(p => p.period_month).join(', ')} — transactions dated inside locked months cannot be posted or modified.
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="card stack-md">
+        <div className="card-header" style={{ marginBottom: 0 }}>
+          <h3 className="card-title">Pull Valid Payments from Fawry Query</h3>
+          <button type="button" className="btn-secondary btn-sm" onClick={loadStatusAndPreview} disabled={loadingPreview}>
+            <RefreshCw size={14} className={loadingPreview ? 'spin' : ''} /> Refresh Preview
+          </button>
+        </div>
+
+        <div className="filter-bar">
+          <div className="form-group">
+            <label>From Date</label>
+            <input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} />
+          </div>
+          <div className="form-group">
+            <label>To Date</label>
+            <input type="date" value={endDate} onChange={e => setEndDate(e.target.value)} />
+          </div>
+          <div className="form-group">
+            <label>Mapping</label>
+            <select value={mapping} onChange={e => setMapping(e.target.value)}>
+              <option value="Tuition">Tuition</option>
+              <option value="All">All Valid Mappings</option>
+            </select>
+          </div>
+          <div className="form-group">
+            <label>Post To Term</label>
+            <select value={term} onChange={e => setTerm(e.target.value)}>
+              {lookups.terms.map(t => <option key={t} value={t}>{t}</option>)}
+            </select>
+          </div>
+          <div className="form-group">
+            <label>Post To Year</label>
+            <select value={year} onChange={e => setYear(Number(e.target.value))}>
+              {lookups.years.map(y => <option key={y} value={y}>{y}</option>)}
+            </select>
+          </div>
+          <label className="checkbox-label" style={{ alignSelf: 'flex-end', paddingBottom: '8px' }}>
+            <input type="checkbox" checked={settledOnly} onChange={e => setSettledOnly(e.target.checked)} />
+            Settled Only
+          </label>
+        </div>
+      </div>
+
+      <div className="card stack-md">
+        <div className="row-between" style={{ flexWrap: 'wrap', gap: '12px' }}>
+          <div className="row-gap" style={{ flexWrap: 'wrap' }}>
+            <span className="badge badge-info">{pending.length} Pending</span>
+            <span className="badge badge-success">{alreadySyncedCount} Already Synced</span>
+            <span className="badge badge-neutral">
+              Pending Total: {totalPendingAmount.toLocaleString(undefined, { maximumFractionDigits: 2 })} EGP
+            </span>
+          </div>
+
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={!canPost || posting || selectedRefs.size === 0}
+            onClick={handlePostSelected}
+            title={canPost ? 'Post selected payments into Finance A/R' : 'Accountant or Admin role required'}
+          >
+            {posting ? <span className="spinner-small" /> : <Send size={15} />}
+            Post {selectedRefs.size} Payment(s) ({selectedAmount.toLocaleString(undefined, { maximumFractionDigits: 2 })} EGP)
+          </button>
+        </div>
+
+        {!canPost && (
+          <div className="text-muted" style={{ fontSize: '0.82rem' }}>
+            Viewing preview only — an <strong>Accountant</strong> or <strong>Admin</strong> must click Post.
+          </div>
+        )}
+
+        {pending.length === 0 ? (
+          <div className="empty-state" style={{ padding: '24px 12px' }}>
+            <CheckCircle2 size={22} className="text-success" />
+            <h4 style={{ margin: '8px 0 4px' }}>All caught up</h4>
+            <p className="text-muted" style={{ margin: 0 }}>
+              No unsynced Fawry payments matched your current filters.
+            </p>
+          </div>
+        ) : (
+          <div className="table-responsive">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th style={{ width: '36px' }}>
+                    <input
+                      type="checkbox"
+                      checked={selectedRefs.size === pending.length && pending.length > 0}
+                      onChange={e => toggleAll(e.target.checked)}
+                      aria-label="Select all pending payments"
+                    />
+                  </th>
+                  <th>Fawry Ref</th>
+                  <th>Date</th>
+                  <th>Student ID</th>
+                  <th>Student Name</th>
+                  <th>College</th>
+                  <th>Bank / Item</th>
+                  <th style={{ textAlign: 'right' }}>Amount (EGP)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {pending.map(p => (
+                  <tr key={p.reference_number}>
+                    <td>
+                      <input
+                        type="checkbox"
+                        checked={selectedRefs.has(p.reference_number)}
+                        onChange={() => toggleOne(p.reference_number)}
+                        aria-label={`Select ${p.reference_number}`}
+                      />
+                    </td>
+                    <td className="numeric">{p.reference_number}</td>
+                    <td className="numeric">{p.payment_date || '—'}</td>
+                    <td className="numeric">{p.student_id}</td>
+                    <td>{p.student_name}</td>
+                    <td>{p.college || '—'}</td>
+                    <td>{p.bank}{p.item_name ? ` · ${p.item_name}` : ''}</td>
+                    <td className="numeric" style={{ textAlign: 'right', fontWeight: 600 }}>
+                      {p.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -9,31 +9,39 @@ import tempfile
 import unittest
 import uuid
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 # Configure isolated temp SQLite database BEFORE importing backend modules
 _TEMP_DB = tempfile.NamedTemporaryFile(prefix="fin_ar_test_", suffix=".db", delete=False)
 _TEMP_DB_PATH = _TEMP_DB.name
 _TEMP_DB.close()
 
+_TEMP_FAWRY_DB = tempfile.NamedTemporaryFile(prefix="fawry_test_", suffix=".db", delete=False)
+_TEMP_FAWRY_DB_PATH = _TEMP_FAWRY_DB.name
+_TEMP_FAWRY_DB.close()
+
 os.environ["TURSO_DATABASE_URL"] = ""
 os.environ["TURSO_AUTH_TOKEN"] = ""
 os.environ["AUTH_TURSO_DATABASE_URL"] = ""
 os.environ["AUTH_TURSO_AUTH_TOKEN"] = ""
-os.environ["AUTH_DB_URL"] = ""
+os.environ["AUTH_DB_URL"] = f"sqlite:///{_TEMP_FAWRY_DB_PATH}"
 os.environ["DB_URL"] = f"sqlite:///{_TEMP_DB_PATH}"
 os.environ["JWT_SECRET"] = "test-secret-key-for-security-unit-tests-only"
+os.environ["SSO_HANDOFF_SECRET"] = "shared-sso-handoff-secret-for-tests"
+os.environ["FAWRY_APP_URL"] = "https://fawry.example.com"
 
 BACKEND_DIR = str(Path(__file__).resolve().parents[1])
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
 import bcrypt  # noqa: E402
+from jose import jwt as jose_jwt  # noqa: E402
 from unittest.mock import MagicMock, patch  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 
 import main  # noqa: E402
-from api.auth import hash_pw, verify_pw  # noqa: E402
+import fawry_bridge  # noqa: E402
+from api.auth import SSO_PURPOSE, get_sso_secret, hash_pw, verify_pw  # noqa: E402
 from auth_store import PRIMARY_ADMIN_EMAIL, _TursoHttpAuthStore, get_auth_store, reset_auth_store  # noqa: E402
 from models import SessionLocal, Student, StudentStatus, Transaction, engine, init_db  # noqa: E402
 from security import escape_pdf_text, safe_filename, sanitize_excel_cell  # noqa: E402
@@ -89,15 +97,16 @@ class _AsgiClient:
             hdrs.setdefault("content-type", "application/x-www-form-urlencoded")
 
         raw_headers = [(k.encode("latin1"), str(v).encode("latin1")) for k, v in hdrs.items()]
+        split = urlsplit(path)
         scope = {
             "type": "http",
             "asgi": {"version": "3.0"},
             "http_version": "1.1",
             "method": method.upper(),
             "scheme": "http",
-            "path": path,
-            "raw_path": path.encode("ascii"),
-            "query_string": b"",
+            "path": split.path,
+            "raw_path": split.path.encode("ascii"),
+            "query_string": split.query.encode("ascii"),
             "headers": raw_headers,
             "client": ("127.0.0.1", 50000),
             "server": ("testserver", 80),
@@ -143,7 +152,9 @@ class SecurityAndPerformanceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         reset_auth_store()
+        fawry_bridge.invalidate_student_cache()
         init_db()
+        fawry_bridge.init_local_fawry_tables_for_tests()
         auth_store = get_auth_store()
         auth_store.create_user(PRIMARY_ADMIN_EMAIL, hash_pw("PrimaryPass123!"), "admin", "test_seed")
         auth_store.create_user("admin_tester@nu.edu.eg", hash_pw("AdminPass123!"), "admin", "test_seed")
@@ -157,11 +168,16 @@ class SecurityAndPerformanceTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        engine.dispose()
         try:
-            os.remove(_TEMP_DB_PATH)
-        except OSError:
+            get_auth_store()._backend._engine.dispose()
+        except Exception:
             pass
+        engine.dispose()
+        for p in (_TEMP_DB_PATH, _TEMP_FAWRY_DB_PATH):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
 
     def _login(self, username: str, password: str):
         return self.client.post(
@@ -561,6 +577,203 @@ class SecurityAndPerformanceTests(unittest.TestCase):
             self.assertEqual(called_url, "https://test-db-org.turso.io/v2/pipeline")
             sent_json = mock_post.call_args[1]["json"]
             self.assertEqual(sent_json["requests"][0]["stmt"]["args"], [{"type": "text", "value": "user@nu.edu.eg"}])
+
+    def test_14_shared_student_master_and_deduplication(self):
+        fawry_backend = get_auth_store()._backend
+        fawry_backend.execute_write(
+            """
+            INSERT INTO student_master (student_id, full_name, arabic_name, email, mobile, college, program, guardian_name, guardian_mobile, source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            ["2026901", "Salma Fawry", "سلمى فوري", "salma@nu.edu.eg", "01001112223", "BBA", "Finance", "Khaled", "01009998887", "SIS"],
+        )
+        fawry_bridge.invalidate_student_cache()
+
+        acct_tok = self._login("accountant_tester@nu.edu.eg", "AcctPass123!").json()["access_token"]
+        acct_hdrs = {"Authorization": f"Bearer {acct_tok}"}
+
+        search_res = self.client.get("/api/lookups/students/search?q=2026901", headers=acct_hdrs)
+        self.assertEqual(search_res.status_code, 200)
+        self.assertTrue(any(r["id"] == 2026901 and r["name"] == "Salma Fawry" for r in search_res.json()))
+
+        prof_res = self.client.get("/api/explorer/profile/2026901", headers=acct_hdrs)
+        self.assertEqual(prof_res.status_code, 200)
+        st = prof_res.json()["student"]
+        self.assertEqual(st["name"], "Salma Fawry")
+        self.assertEqual(st["arabic_name"], "سلمى فوري")
+        self.assertEqual(st["guardian_name"], "Khaled")
+        self.assertEqual(st["identity_source"], "fawry_master")
+
+        # Registering a student stores identity in Fawry student_master without duplicating locally
+        reg_res = self.client.post(
+            "/api/registration/",
+            headers=acct_hdrs,
+            json={
+                "id": 2026902,
+                "name": "Omar Reg",
+                "college": "ENG",
+                "program": "CS",
+                "price_per_hr": 3200.0,
+                "email": "omar@nu.edu.eg",
+            },
+        )
+        self.assertEqual(reg_res.status_code, 200)
+        with SessionLocal() as db:
+            local_902 = db.get(Student, 2026902)
+            self.assertIsNotNone(local_902)
+            self.assertIsNone(local_902.name)
+            self.assertIsNone(local_902.college)
+            self.assertEqual(local_902.price_per_hr, 3200.0)
+        self.assertEqual(fawry_bridge.get_student(2026902).full_name, "Omar Reg")
+
+        # Deduplicate existing local students (e.g. 2026001 from test_07)
+        admin_tok = self._login("admin_tester@nu.edu.eg", "AdminPass123!").json()["access_token"]
+        dedup = self.client.post("/api/admin/fixes/deduplicate-students", headers={"Authorization": f"Bearer {admin_tok}"})
+        self.assertEqual(dedup.status_code, 200)
+        self.assertGreaterEqual(dedup.json()["deduplicated_rows"], 1)
+        with SessionLocal() as db:
+            local_001 = db.get(Student, 2026001)
+            self.assertIsNone(local_001.name)
+            self.assertIsNone(local_001.college)
+        self.assertEqual(fawry_bridge.get_student(2026001).full_name, "Ahmed")
+        dash = self.client.get("/api/dashboard/metrics", headers=acct_hdrs)
+        self.assertEqual(dash.status_code, 200)
+        self.assertEqual(dash.json()["metrics"]["total_students"], 3)
+
+    def test_15_shared_period_locks_block_writes(self):
+        fawry_backend = get_auth_store()._backend
+        fawry_backend.execute_write(
+            "INSERT INTO closed_periods (period_month, is_closed, closed_by) VALUES (?, 1, ?)",
+            ["2026-01", "ammahmoud@nu.edu.eg"],
+        )
+        acct_tok = self._login("accountant_tester@nu.edu.eg", "AcctPass123!").json()["access_token"]
+        acct_hdrs = {"Authorization": f"Bearer {acct_tok}"}
+
+        locked_res = self.client.post(
+            "/api/operations/transaction",
+            headers=acct_hdrs,
+            json={
+                "action_type": "Other Fees",
+                "student_id": 2026902,
+                "date": "2026-01-15",
+                "term": "Spring",
+                "year": 2026,
+                "fee_amount": 500.0,
+                "description": "Locked month fee",
+            },
+        )
+        self.assertEqual(locked_res.status_code, 403)
+        self.assertIn("closed", locked_res.json()["detail"].lower())
+
+        open_res = self.client.post(
+            "/api/operations/transaction",
+            headers=acct_hdrs,
+            json={
+                "action_type": "Other Fees",
+                "student_id": 2026902,
+                "date": "2026-02-15",
+                "term": "Spring",
+                "year": 2026,
+                "fee_amount": 500.0,
+                "description": "Open month fee",
+            },
+        )
+        self.assertEqual(open_res.status_code, 200)
+
+    def test_16_fawry_live_payment_sync_preview_and_post(self):
+        fawry_backend = get_auth_store()._backend
+        fawry_backend.execute_write(
+            """
+            INSERT INTO transactions (reference_number, payment_date, student_id, total_amount, net_amount, payment_status, item_name, item_price, mapping, bank, id_status, is_settled)
+            VALUES (?, ?, ?, ?, ?, 'PAID', ?, ?, ?, ?, 'Valid', 1)
+            """,
+            ["FAW-9001", "2026-02-20", "2026901", 15000.0, 14950.0, "Spring Tuition", 15000.0, "Tuition", "Fawry"],
+        )
+
+        # Operator can preview but cannot post (403)
+        op_tok = self._login("legacy_bcrypt@nu.edu.eg", "LegacyPass123!").json()["access_token"]
+        op_hdrs = {"Authorization": f"Bearer {op_tok}"}
+        prev_res = self.client.get("/api/fawry-sync/preview", headers=op_hdrs)
+        self.assertEqual(prev_res.status_code, 200)
+        self.assertTrue(prev_res.json()["connected"])
+        self.assertTrue(any(p["reference_number"] == "FAW-9001" for p in prev_res.json()["pending"]))
+
+        op_post = self.client.post(
+            "/api/fawry-sync/post",
+            headers=op_hdrs,
+            json={"term": "Spring", "year": 2026, "reference_numbers": ["FAW-9001"]},
+        )
+        self.assertEqual(op_post.status_code, 403)
+
+        # Accountant posts cleanly and auto-creates local billing stub for 2026901
+        acct_tok = self._login("accountant_tester@nu.edu.eg", "AcctPass123!").json()["access_token"]
+        acct_hdrs = {"Authorization": f"Bearer {acct_tok}"}
+        post_res = self.client.post(
+            "/api/fawry-sync/post",
+            headers=acct_hdrs,
+            json={"term": "Spring", "year": 2026, "reference_numbers": ["FAW-9001"]},
+        )
+        self.assertEqual(post_res.status_code, 200)
+        self.assertEqual(post_res.json()["posted_count"], 1)
+        self.assertAlmostEqual(post_res.json()["total_amount"], 15000.0)
+
+        # Deduplication prevents posting the same payment twice
+        dup_post = self.client.post(
+            "/api/fawry-sync/post",
+            headers=acct_hdrs,
+            json={"term": "Spring", "year": 2026, "reference_numbers": ["FAW-9001"]},
+        )
+        self.assertEqual(dup_post.status_code, 200)
+        self.assertEqual(dup_post.json()["posted_count"], 0)
+        self.assertEqual(dup_post.json()["skipped_count"], 1)
+
+        prev_after = self.client.get("/api/fawry-sync/preview", headers=acct_hdrs)
+        self.assertEqual(prev_after.json()["already_synced_count"], 1)
+        self.assertFalse(any(p["reference_number"] == "FAW-9001" for p in prev_after.json()["pending"]))
+
+    def test_17_sso_handoff_issue_exchange_and_isolation(self):
+        acct_tok = self._login("accountant_tester@nu.edu.eg", "AcctPass123!").json()["access_token"]
+        issued = self.client.post("/api/auth/sso/issue", headers={"Authorization": f"Bearer {acct_tok}"})
+        self.assertEqual(issued.status_code, 200)
+        self.assertEqual(issued.json()["target_url"], "https://fawry.example.com")
+        outbound_ticket = issued.json()["ticket"]
+
+        # Outbound SSO ticket must NOT work as a Bearer token on /api/auth/me
+        self.assertEqual(
+            self.client.get("/api/auth/me", headers={"Authorization": f"Bearer {outbound_ticket}"}).status_code,
+            401,
+        )
+        # Outbound ticket is for 'fawry', so exchanging it back on A/R must fail (401)
+        self.assertEqual(
+            self.client.post("/api/auth/sso/exchange", json={"ticket": outbound_ticket}).status_code,
+            401,
+        )
+
+        acct_rec = get_auth_store().get_login_by_email("accountant_tester@nu.edu.eg")
+        now_ts = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
+        inbound_ticket = jose_jwt.encode(
+            {
+                "purpose": SSO_PURPOSE,
+                "sub": acct_rec.id,
+                "email": acct_rec.email,
+                "tv": acct_rec.token_version,
+                "from": "fawry",
+                "to": "ar",
+                "iat": now_ts,
+                "exp": now_ts + 45,
+            },
+            get_sso_secret(),
+            algorithm="HS256",
+        )
+        exch = self.client.post("/api/auth/sso/exchange", json={"ticket": inbound_ticket})
+        self.assertEqual(exch.status_code, 200)
+        self.assertEqual(exch.json()["user_role"], "accountant")
+        self.assertEqual(exch.json()["username"], "accountant_tester@nu.edu.eg")
+        new_tok = exch.json()["access_token"]
+        self.assertEqual(
+            self.client.get("/api/auth/me", headers={"Authorization": f"Bearer {new_tok}"}).status_code,
+            200,
+        )
 
 
 if __name__ == "__main__":

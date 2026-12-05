@@ -9,6 +9,7 @@ from sqlalchemy import func
 
 from models import get_db, Student, StudentStatus, StudentScholarship, ScholarshipType, ScholarshipMapping, Transaction, FinancialStatusHistory, write_audit, next_ref_block, get_static_lookups
 from api.auth import get_current_user, require_editor
+import fawry_bridge
 from config import VALID_TERMS, DEFAULT_YEAR, MAX_BULK_ROWS
 from helpers import build_auto_discount_transactions, get_semester_rank, get_retroactive_scholarship_tx
 from security import read_upload_bounded, safe_filename
@@ -113,6 +114,7 @@ def process_bulk_upload(
             student_ids_in_file = df_raw[col].dropna().astype(int).unique().tolist()
             break
             
+    fawry_dir = fawry_bridge.get_student_directory()
     if student_ids_in_file:
         # Chunk the IN clause (500 per batch for SQLite/Turso bind-limit safety)
         all_students = {}
@@ -121,6 +123,16 @@ def process_bulk_upload(
             chunk = student_ids_in_file[i:i+chunk_size]
             chunk_students = {s.id: s.price_per_hr for s in db.query(Student).filter(Student.id.in_(chunk)).all()}
             all_students.update(chunk_students)
+        missing_fawry_stubs = [
+            Student(id=int(sid), price_per_hr=0.0)
+            for sid in student_ids_in_file
+            if int(sid) not in all_students and int(sid) in fawry_dir
+        ]
+        if missing_fawry_stubs:
+            db.add_all(missing_fawry_stubs)
+            db.flush()
+            for stub in missing_fawry_stubs:
+                all_students[stub.id] = 0.0
     else:
         all_students = {}
     failed = []
@@ -252,7 +264,7 @@ def process_bulk_upload(
                         raw_sib_ids.add(sv)
                 except (ValueError, TypeError):
                     pass
-        valid_sib_ids = set()
+        valid_sib_ids = set(fawry_dir.keys())
         sib_id_list = list(raw_sib_ids)
         for i in range(0, len(sib_id_list), 500):
             chunk = sib_id_list[i:i + 500]
@@ -469,6 +481,8 @@ def process_bulk_upload(
                 failed.append(orig)
                 
         if success > 0:
+            if txns:
+                fawry_bridge.assert_periods_unlocked([tx.entry_date for tx in txns])
             try:
                 if new_schs:
                     db.add_all(new_schs)
@@ -627,6 +641,7 @@ def process_bulk_upload(
                 failed.append(orig)
                 
         if txns:
+            fawry_bridge.assert_periods_unlocked([tx.entry_date for tx in txns])
             try:
                 for idx_c in range(0, len(txns), 500):
                     db.bulk_save_objects(txns[idx_c:idx_c + 500])
@@ -736,8 +751,9 @@ def preview_power_campus(
             except Exception:
                 pass
 
-        # Fetch all students and scholarships mapping
+        # Fetch all students (merged with Fawry student_master) and scholarships mapping
         students = {s.id: s for s in db.query(Student).all()}
+        fawry_dir = fawry_bridge.get_student_directory()
         scholarship_types = {s.name.strip().lower(): s.id for s in db.query(ScholarshipType).all()}
         scholarship_names_by_id = {s.id: s.name for s in db.query(ScholarshipType).all()}
         scholarship_mappings = {m.charge_code.strip().lower(): m.scholarship_type_id for m in db.query(ScholarshipMapping).all()}
@@ -781,12 +797,14 @@ def preview_power_campus(
                 skipped_rows.append(orig)
                 continue
                 
-            if sid not in students:
+            if sid not in students and sid not in fawry_dir:
                 orig["Error Reason"] = f"Student ID {sid} not found in database"
                 skipped_rows.append(orig)
                 continue
 
-            student = students[sid]
+            student = students.get(sid)
+            merged_student = fawry_bridge.merge_student_view(sid, student, fawry_dir)
+            student_rate = float(merged_student["price_per_hr"] or 0.0)
             
             # Map Power Campus term shorthands to System standard terms
             raw_term = str(row.get("ACADEMIC_TERM")).strip().upper() if pd.notna(row.get("ACADEMIC_TERM")) else ""
@@ -800,7 +818,7 @@ def preview_power_campus(
             valid_row = {
                 "csv_row_index": int(i),
                 "student_id": sid,
-                "student_name": student.name,
+                "student_name": merged_student["name"],
                 "pc_charge_credit_number": cc_num if cc_num else None,
                 "pc_receipt_number": rc_num if rc_num else None,
                 "entry_date": str(row.get("ENTRY_DATE")) if row.get("ENTRY_DATE") else "",
@@ -817,12 +835,12 @@ def preview_power_campus(
 
             # TUIT Logic
             if s_type == "TUIT":
-                if not student.price_per_hr or student.price_per_hr <= 0:
+                if not student_rate or student_rate <= 0:
                     orig["Error Reason"] = f"Student missing price_per_hr in DB"
                     skipped_rows.append(orig)
                     continue
-                ch = round(amt / student.price_per_hr, 2)
-                valid_row["computed_desc"] = f"Tuition: {ch} CH @ {student.price_per_hr}"
+                ch = round(amt / student_rate, 2)
+                valid_row["computed_desc"] = f"Tuition: {ch} CH @ {student_rate}"
                 valid_row["hours_change"] = ch
                 valid_row["transaction_type"] = "Invoice"
 
@@ -920,6 +938,15 @@ def commit_power_campus(
 ):
     if not req.rows:
         raise HTTPException(status_code=400, detail="No rows to commit")
+
+    row_dates = [
+        pd.to_datetime(r.entry_date, errors="coerce").date() if r.entry_date else datetime.datetime.now().date()
+        for r in req.rows
+    ]
+    fawry_bridge.assert_periods_unlocked(row_dates)
+
+    for sid in {r.student_id for r in req.rows}:
+        fawry_bridge.ensure_ar_student_stub(db, sid)
 
     batch_id = f"PC-BULK-{datetime.datetime.now().strftime('%Y%m%d%H%M%S')}"
     

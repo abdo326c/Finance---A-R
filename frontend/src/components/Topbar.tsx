@@ -10,6 +10,7 @@ import {
   Moon,
   X,
   ArrowRight,
+  ArrowUpRight,
   User,
   KeyRound,
   LogOut,
@@ -17,6 +18,7 @@ import {
 import { useTheme } from '../context/useTheme';
 import { useToast } from '../context/useToast';
 import { formatRoleLabel, getUserRole, isEditorOrAdmin, logoutSession } from '../utils/auth';
+import { switchToFawryApp } from '../utils/sso';
 import { api } from '../utils/api';
 import { getApiErrorMessage } from '../utils/apiError';
 import './Topbar.css';
@@ -70,6 +72,7 @@ export default function Topbar({
   const [searching, setSearching] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  const [switchingApp, setSwitchingApp] = useState(false);
   const [pwOpen, setPwOpen] = useState(false);
   const [curPw, setCurPw] = useState('');
   const [newPw, setNewPw] = useState('');
@@ -251,6 +254,25 @@ export default function Topbar({
         </div>
 
         <div className="topbar-right" ref={pwRef}>
+          <button
+            type="button"
+            className="suite-switch-btn"
+            disabled={switchingApp}
+            onClick={async () => {
+              setSwitchingApp(true);
+              try {
+                await switchToFawryApp();
+              } catch (err: unknown) {
+                toast.error(getApiErrorMessage(err, 'Unable to switch to Fawry Query.'));
+                setSwitchingApp(false);
+              }
+            }}
+            title="Switch seamlessly to Fawry Query without logging in again"
+          >
+            <span>Fawry Query</span>
+            <ArrowUpRight size={13} />
+          </button>
+
           <div className="user-profile-topbar">
             <div className="user-avatar-mini" aria-hidden="true">
               <User size={13} />

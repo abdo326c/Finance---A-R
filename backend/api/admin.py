@@ -9,9 +9,10 @@ from fastapi import Query
 import pandas as pd
 import io
 
-from models import get_db, Student, StudentScholarship, AuditLog, write_audit
+from models import get_db, Student, StudentScholarship, AuditLog, write_audit, get_static_lookups
 from api.auth import get_current_user, require_admin, hash_pw
 from auth_store import PRIMARY_ADMIN_EMAIL, VALID_ROLES, get_auth_store, normalize_role
+import fawry_bridge
 from security import read_upload_bounded
 
 logger = logging.getLogger(__name__)
@@ -140,6 +141,62 @@ def fix_scholarships(current_user = Depends(require_admin), db: Session = Depend
         db.commit()
         
     return {"message": f"Converted {fixed} scholarship percentages."}
+
+
+@router.post("/fixes/deduplicate-students")
+def deduplicate_students(current_user = Depends(require_admin), db: Session = Depends(get_db)):
+    if not fawry_bridge.has_student_master_table():
+        raise HTTPException(
+            status_code=400,
+            detail="Fawry Query student_master database is not connected. Configure AUTH_TURSO_DATABASE_URL first.",
+        )
+
+    students = db.query(Student).all()
+    to_push = []
+    cleared = 0
+    for s in students:
+        has_identity = any([s.name, s.college, s.program, s.email, s.mobile, s.national_id])
+        if not has_identity:
+            continue
+        to_push.append({
+            "student_id": s.id,
+            "full_name": s.name or f"Student {s.id}",
+            "college": s.college,
+            "program": s.program,
+            "email": s.email,
+            "mobile": s.mobile,
+            "national_id": s.national_id,
+            "source": "Finance A/R Migration",
+        })
+
+    synced = fawry_bridge.bulk_upsert_student_master_missing(to_push) if to_push else 0
+    for s in students:
+        if any([s.name, s.college, s.program, s.email, s.mobile, s.national_id]):
+            s.name = None
+            s.college = None
+            s.program = None
+            s.email = None
+            s.mobile = None
+            s.national_id = None
+            cleared += 1
+
+    if cleared > 0 or synced > 0:
+        write_audit(
+            db,
+            current_user.username,
+            "DEDUPLICATE_STUDENTS",
+            "students",
+            f"Synced {synced} missing profiles to Fawry student_master and cleared {cleared} duplicated local rows",
+        )
+        db.commit()
+        get_static_lookups.cache_clear()
+        fawry_bridge.invalidate_student_cache()
+
+    return {
+        "synced_to_fawry": synced,
+        "deduplicated_rows": cleared,
+        "message": f"Synced {synced} missing student(s) to Fawry Query and removed duplicated identity data from {cleared} local row(s).",
+    }
 
 @router.get("/fixes/template")
 def download_template(current_user = Depends(require_admin)):

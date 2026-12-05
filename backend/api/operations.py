@@ -8,6 +8,7 @@ from datetime import date
 from models import get_db, Student, Transaction, RefCounter, StudentScholarship, ScholarshipType, FinancialStatusHistory, next_ref_block, write_audit, get_static_lookups
 from helpers import build_auto_discount_transactions, get_semester_rank, get_student_scholarships
 from api.auth import get_current_user, require_editor
+import fawry_bridge
 
 ALLOWED_ACTIONS = {
     "Payment Receipt",
@@ -51,12 +52,19 @@ def preview_student(
     db: Session = Depends(get_db), 
     current_user=Depends(get_current_user)
 ):
-    student = db.get(Student, student_id)
-    if not student:
+    local_student = db.get(Student, student_id)
+    fawry_student = fawry_bridge.get_student(student_id)
+    if not local_student and not fawry_student:
         raise HTTPException(status_code=404, detail="Student not found")
+
+    merged = fawry_bridge.merge_student_view(
+        student_id,
+        local_student,
+        {student_id: fawry_student} if fawry_student else {},
+    )
         
     schs = db.query(StudentScholarship, ScholarshipType).join(ScholarshipType).filter(
-        StudentScholarship.student_id == student.id,
+        StudentScholarship.student_id == student_id,
         StudentScholarship.term == term,
         StudentScholarship.academic_year == year,
         StudentScholarship.is_active == True
@@ -71,11 +79,11 @@ def preview_student(
         })
         
     return {
-        "id": student.id,
-        "name": student.name,
-        "college": student.college,
-        "program": student.program,
-        "price_per_hr": student.price_per_hr or 0.0,
+        "id": merged["id"],
+        "name": merged["name"],
+        "college": merged["college"],
+        "program": merged["program"],
+        "price_per_hr": merged["price_per_hr"] or 0.0,
         "scholarships": scholarships
     }
 
@@ -89,7 +97,9 @@ def process_transaction(
     if action not in ALLOWED_ACTIONS:
         raise HTTPException(status_code=400, detail=f"Invalid action_type '{action}'.")
 
-    student = db.get(Student, req.student_id)
+    fawry_bridge.assert_periods_unlocked([req.date])
+
+    student = fawry_bridge.ensure_ar_student_stub(db, req.student_id)
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
         

@@ -8,6 +8,7 @@ import { ToastProvider } from './context/ToastContext';
 import { LookupsProvider } from './context/LookupsContext';
 import { api } from './utils/api';
 import { clearAuthStorage, getToken, isTokenExpired, logoutSession, normalizeRole } from './utils/auth';
+import { exchangeIncomingSsoTicket } from './utils/sso';
 
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const StudentStatement = lazy(() => import('./pages/StudentStatement'));
@@ -127,6 +128,25 @@ const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
 };
 
 function App() {
+  const [ssoChecking, setSsoChecking] = useState(() =>
+    typeof window !== 'undefined' && window.location.hash.includes('sso=')
+  );
+
+  useEffect(() => {
+    if (!ssoChecking) return;
+    void exchangeIncomingSsoTicket().finally(() => {
+      setSsoChecking(false);
+    });
+  }, [ssoChecking]);
+
+  if (ssoChecking) {
+    return (
+      <ThemeProvider>
+        <PageLoader />
+      </ThemeProvider>
+    );
+  }
+
   return (
     <ThemeProvider>
       <ToastProvider>

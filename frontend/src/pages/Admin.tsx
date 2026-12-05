@@ -525,6 +525,28 @@ export default function Admin() {
         <div className="stack-md animate-fade-in">
           <div className="card stack-sm">
             <div className="card-header" style={{ marginBottom: 0 }}>
+              <h3 className="card-title"><Users size={17} className="text-primary" /> Deduplicate Student Master (Sync to Fawry)</h3>
+              <button
+                type="button"
+                className="btn-primary btn-sm"
+                onClick={async () => {
+                  const ok = await confirm(
+                    'Push any missing student profiles to Fawry Query student_master and remove duplicated name/email/phone/college columns from the Finance A/R database?',
+                    'Deduplicate Student Master'
+                  );
+                  if (ok) void runFix('deduplicate-students');
+                }}
+              >
+                Deduplicate Now
+              </button>
+            </div>
+            <p className="text-muted" style={{ margin: 0, fontSize: '0.875rem' }}>
+              Pushes any Finance-A/R-only student identities to Fawry Query&apos;s <code>student_master</code> table, then clears duplicated identity columns locally so Fawry Query remains the single source of truth.
+            </p>
+          </div>
+
+          <div className="card stack-sm">
+            <div className="card-header" style={{ marginBottom: 0 }}>
               <h3 className="card-title"><Sparkles size={17} className="text-primary" /> College Name Normalisation</h3>
               <button type="button" className="btn-primary btn-sm" onClick={() => runFix('college-names')}>Run Fix</button>
             </div>
