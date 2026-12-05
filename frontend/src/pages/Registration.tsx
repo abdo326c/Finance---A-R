@@ -2,7 +2,7 @@ import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { UserPlus, Upload, FileSpreadsheet, Download, AlertTriangle, CheckCircle2, Info, ExternalLink } from 'lucide-react';
 import './Registration.css';
-import { api } from '../utils/api';
+import { api, BULK_TIMEOUT_MS } from '../utils/api';
 import { useLookups } from '../context/useLookups';
 import { useToast } from '../context/useToast';
 import { downloadRowsAsExcel } from '../utils/exportExcel';
@@ -485,14 +485,16 @@ function BulkUploadTab({ showFlash }: { showFlash: (m: string, t: 'success'|'err
     try {
       if (bType === "New Students Registration") {
         const res = await api.post('/api/registration/bulk', formData, {
-          headers: { 'Content-Type': 'multipart/form-data' }
+          headers: { 'Content-Type': 'multipart/form-data' },
+          timeout: BULK_TIMEOUT_MS,
         });
         showFlash(res.data.message, res.data.failed_count === 0 ? 'success' : 'error');
         if (res.data.failed_rows?.length > 0) setFailedRows(res.data.failed_rows);
       } else {
         formData.append('b_type', bType);
         const res = await api.post('/api/bulk/upload', formData, {
-          headers: { 'Content-Type': 'multipart/form-data' }
+          headers: { 'Content-Type': 'multipart/form-data' },
+          timeout: BULK_TIMEOUT_MS,
         });
         const success = res.data.success_count;
         const failed = res.data.failed_count;
