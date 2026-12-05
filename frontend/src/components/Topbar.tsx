@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import {
   Award,
   Calculator,
@@ -58,7 +58,6 @@ export default function Topbar({
 }: {
   onToggleSidebar: () => void;
 }) {
-  const { pathname } = useLocation();
   const navigate = useNavigate();
   const { theme, toggleTheme } = useTheme();
   const { toast } = useToast();
@@ -79,11 +78,6 @@ export default function Topbar({
   const [confirmPw, setConfirmPw] = useState('');
   const [savingPw, setSavingPw] = useState(false);
   const pwRef = useRef<HTMLDivElement>(null);
-
-  const currentMeta = useMemo(
-    () => ROUTES.find((r) => pathname.startsWith(r.path)) || { path: pathname, title: 'NU Finance', section: 'Accounts Receivable' },
-    [pathname]
-  );
 
   const visibleRoutes = useMemo(
     () =>
@@ -247,10 +241,6 @@ export default function Topbar({
             <span className="topbar-search-placeholder">Search Student ID, Name or Page...</span>
             <span className="search-shortcut">Ctrl+K</span>
           </button>
-
-          <span className="topbar-route-chip" title={`${currentMeta.section} / ${currentMeta.title}`}>
-            {currentMeta.title}
-          </span>
         </div>
 
         <div className="topbar-right" ref={pwRef}>
