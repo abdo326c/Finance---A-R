@@ -19,6 +19,7 @@ from helpers import (
     get_retroactive_scholarship_tx,
     get_semester_rank,
     infer_admit_year_from_student_id,
+    is_other_fees_mapping,
     load_policy_map_for_year,
     resolve_student_tuition_rate,
     resolve_student_tuition_rates,
@@ -46,7 +47,7 @@ BULK_TYPES = [
 ]
 
 TEMPLATES = {
-    "Bulk Payments":            {"ID":0,"Bank Name":"Bank","Bank Ref":"REF","Amount":0.0,"Date":"2026-04-17","Term":"Spring","Year":DEFAULT_YEAR},
+    "Bulk Payments":            {"ID":0,"Bank Name":"Bank","Bank Ref":"REF","Amount":0.0,"Mapping":"Tuition","Item Name":"","Date":"2026-04-17","Term":"Spring","Year":DEFAULT_YEAR},
     "Bulk Invoices (Tuition)":  {"ID":0,"Hours":15.0,"Remedial_Hours":0.0,"Date":"2026-04-17","Term":"Spring","Year":DEFAULT_YEAR},
     "Bulk Other Fees":          {"ID":0,"Fee Amount":1500.0,"Description":"Bus","Date":"2026-04-17","Term":"Spring","Year":DEFAULT_YEAR},
     "Credit Hours Adjustments": {"ID":0,"Hours_Delta":3.0,"Date":"2026-04-17","Term":"Spring","Year":DEFAULT_YEAR},
@@ -871,9 +872,10 @@ def process_bulk_upload(
             func.count(StudentScholarship.id).desc()
         ).limit(1).scalar() or 1
         
-        start = next_ref_block(db, total * (1 + max_schs) + 100)
+        start = next_ref_block(db, total * max(2, 1 + max_schs) + 100)
         ctr = start
         txns = []
+        auto_other_fees_count = 0
         
         # Pre-fetch latest financial holds in chunks of 500
         latest_holds = {}
@@ -974,31 +976,71 @@ def process_bulk_upload(
             if b_type == "Bulk Payments":
                 pfx = "PAY"
                 cr = _safe_float(row.get("Amount"))
-                dsc = f"Bank: {row.get('Bank Name', '')} | Ref: {row.get('Bank Ref', '')}"
+                raw_map = next(
+                    (row.get(c) for c in ("Mapping", "Category", "Fee Type") if pd.notnull(row.get(c))),
+                    "",
+                )
+                mapping_val = str(raw_map).strip()
+                raw_item = next(
+                    (row.get(c) for c in ("Item Name", "Fee Name", "Description", "Item") if pd.notnull(row.get(c))),
+                    "",
+                )
+                item_name = str(raw_item).strip()
+                if item_name.lower() in ("nan", "none", "0", "0.0"):
+                    item_name = ""
+                dsc = f"Bank: {row.get('Bank Name', '')} | Ref: {row.get('Bank Ref', '')}" + (
+                    f" | {item_name}" if item_name else ""
+                )
+                auto_fee_item = item_name or "Other Fees" if (is_other_fees_mapping(mapping_val) and cr > 0) else None
             elif b_type == "Bulk Invoices (Tuition)":
+                auto_fee_item = None
                 pfx = "INV"
                 h_change = _safe_float(row.get("Hours", 15.0))
                 dr = h_change * rt
                 dsc = f"Tuition Invoice ({h_change} CH)"
             elif b_type == "Bulk Other Fees":
+                auto_fee_item = None
                 pfx = "FEE"
                 dr = _safe_float(row.get("Fee Amount"))
                 dsc = raw_desc or "Other Fee"
             elif b_type == "Credit Hours Adjustments":
+                auto_fee_item = None
                 pfx = "ADJ"
                 h_change = _safe_float(row.get("Hours_Delta"))
                 v = abs(h_change * rt)
                 dr, cr = (v, 0.0) if h_change > 0 else (0.0, v)
                 dsc = f"Adj {h_change} CH"
             elif b_type == "General Adjustments":
+                auto_fee_item = None
                 pfx = "TXN"
                 dr = _safe_float(row.get("Debit"))
                 cr = _safe_float(row.get("Credit"))
+            else:
+                auto_fee_item = None
                 
             entry_date = pd.to_datetime(row.get("Date", datetime.datetime.now()), errors="coerce")
             entry_date = entry_date.date() if pd.notna(entry_date) else datetime.datetime.now().date()
             
             try:
+                if auto_fee_item is not None:
+                    fee_tx = Transaction(
+                        reference_no=f"FEE-{ctr:06d}",
+                        batch_id=batch_id,
+                        student_id=sid,
+                        scholarship_type_id=None,
+                        transaction_type="Bulk Other Fees",
+                        description=auto_fee_item,
+                        debit=cr,
+                        credit=0.0,
+                        hours_change=0.0,
+                        entry_date=entry_date,
+                        term=term_v,
+                        academic_year=year_v,
+                    )
+                    txns.append(fee_tx)
+                    ctr += 1
+                    auto_other_fees_count += 1
+
                 main_tx = Transaction(
                     reference_no=f"{pfx}-{ctr:06d}",
                     batch_id=batch_id,
@@ -1047,6 +1089,9 @@ def process_bulk_upload(
                 db.rollback()
                 logger.exception("Database error during bulk transaction save (batch=%s)", batch_id)
                 raise HTTPException(status_code=500, detail="Database error during bulk save.")
+
+        if b_type == "Bulk Payments":
+            extra_summary = {"auto_other_fees_count": auto_other_fees_count}
                 
     safe_failed = []
     for r in failed:

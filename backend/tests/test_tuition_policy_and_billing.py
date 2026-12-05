@@ -42,9 +42,14 @@ from api.auth import hash_pw  # noqa: E402
 from auth_store import get_auth_store, reset_auth_store  # noqa: E402
 from config import get_dynamic_configs  # noqa: E402
 from helpers import (  # noqa: E402
+    STANDARD_COLLEGE_CODES,
     TUITION_TX_TYPES,
     academic_year_label_to_tx_year,
     infer_admit_year_from_student_id,
+    is_other_fees_mapping,
+    load_policy_map_for_year,
+    map_college_code,
+    resolve_student_tuition_rates,
     tx_year_to_academic_year_label,
 )
 from models import (  # noqa: E402
@@ -915,3 +920,302 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
 
         p_old = self.client.get("/api/operations/preview/19100888?term=Fall&year=2026", headers=editor_hdr).json()
         self.assertEqual(p_old["price_per_hr"], 4100.0)
+
+    def test_08_other_fees_payment_auto_creates_matching_invoice(self):
+        self.assertTrue(is_other_fees_mapping("Other Fees"))
+        self.assertTrue(is_other_fees_mapping("Other fees"))
+        self.assertTrue(is_other_fees_mapping("other_fee"))
+        self.assertFalse(is_other_fees_mapping("Tuition"))
+
+        admin_hdr = self._auth_header("policy_admin@nu.edu.eg", "AdminPass123!")
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+
+        with SessionLocal() as db:
+            db.add_all([
+                Student(id=960001, name="Bus Fee Student", college="ENG", level="UG", nationality="Egyptian", price_per_hr=0.0),
+                Student(id=960002, name="Tuition Pay Student", college="ENG", level="UG", nationality="Egyptian", price_per_hr=0.0),
+            ])
+            db.commit()
+
+        # 1) Bulk Payments upload with one Other Fees row + one Tuition row
+        r_bulk = self.client.post(
+            "/api/bulk/upload",
+            headers=editor_hdr,
+            data={"b_type": "Bulk Payments", "use_active_period": "true"},
+            files={"file": ("payments.xlsx", _excel_bytes([
+                {
+                    "ID": 960001,
+                    "Bank Name": "Fawry",
+                    "Bank Ref": "FWY-9601",
+                    "Amount": 2500.0,
+                    "Mapping": "Other Fees",
+                    "Item Name": "Bus Subscription",
+                    "Date": "2026-09-15",
+                    "Term": "Fall",
+                    "Year": 2026,
+                },
+                {
+                    "ID": 960002,
+                    "Bank Name": "CIB",
+                    "Bank Ref": "CIB-9602",
+                    "Amount": 10000.0,
+                    "Mapping": "Tuition",
+                    "Item Name": "Tuition Fees",
+                    "Date": "2026-09-15",
+                    "Term": "Fall",
+                    "Year": 2026,
+                },
+            ]), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        )
+        self.assertEqual(r_bulk.status_code, 200, r_bulk.content)
+        jb = r_bulk.json()
+        self.assertEqual(jb["success_count"], 2)
+        self.assertEqual(jb["auto_other_fees_count"], 1)
+
+        with SessionLocal() as db:
+            txs_1 = db.query(Transaction).filter_by(student_id=960001).all()
+            self.assertEqual(len(txs_1), 2)
+            fee_tx = next(t for t in txs_1 if t.transaction_type == "Bulk Other Fees")
+            pay_tx = next(t for t in txs_1 if t.transaction_type == "Bulk Payments")
+            self.assertEqual(fee_tx.debit, 2500.0)
+            self.assertEqual(fee_tx.credit, 0.0)
+            self.assertEqual(fee_tx.description, "Bus Subscription")
+            self.assertEqual(pay_tx.credit, 2500.0)
+            self.assertAlmostEqual(sum(t.debit - t.credit for t in txs_1), 0.0)
+
+            txs_2 = db.query(Transaction).filter_by(student_id=960002).all()
+            self.assertEqual(len(txs_2), 1)
+            self.assertEqual(txs_2[0].transaction_type, "Bulk Payments")
+            self.assertAlmostEqual(sum(t.debit - t.credit for t in txs_2), -10000.0)
+
+        # 2) Fawry Live Sync post with mapping="Other fees"
+        fawry_backend = get_auth_store()._backend
+        fawry_backend.execute_write(
+            """
+            INSERT OR IGNORE INTO student_master (student_id, full_name, college)
+            VALUES (?, ?, ?)
+            """,
+            ["960003", "Sync Fee Student", "BBA"],
+        )
+        fawry_backend.execute_write(
+            """
+            INSERT INTO transactions (
+                reference_number, payment_date, student_id, total_amount, net_amount,
+                payment_status, item_name, item_price, mapping, bank, id_status, is_settled
+            ) VALUES (
+                ?, ?, ?, ?, ?, 'PAID', ?, ?, ?, ?, 'Valid', 1
+            )
+            """,
+            ["FWY-AUTO-9603", "2026-09-20", "960003", 600.0, 600.0, "Transcript Issuance Fee", 600.0, "Other fees", "Fawry"],
+        )
+        fawry_bridge.invalidate_student_cache()
+
+        r_prev = self.client.get(
+            "/api/fawry-sync/preview?mapping=Other%20Fees&settled_only=true",
+            headers=editor_hdr,
+        )
+        self.assertEqual(r_prev.status_code, 200, r_prev.content)
+        refs = [p["reference_number"] for p in r_prev.json()["pending"]]
+        self.assertIn("FWY-AUTO-9603", refs)
+
+        r_sync = self.client.post(
+            "/api/fawry-sync/post",
+            headers=admin_hdr,
+            json={"term": "Fall", "year": 2026, "reference_numbers": ["FWY-AUTO-9603"]},
+        )
+        self.assertEqual(r_sync.status_code, 200, r_sync.content)
+        js = r_sync.json()
+        self.assertEqual(js["posted_count"], 1)
+        self.assertEqual(js["auto_other_fees_count"], 1)
+
+        with SessionLocal() as db:
+            txs_3 = db.query(Transaction).filter_by(student_id=960003).all()
+            self.assertEqual(len(txs_3), 2)
+            fee_3 = next(t for t in txs_3 if t.transaction_type == "Other Fees")
+            pay_3 = next(t for t in txs_3 if t.transaction_type == "Payment Receipt")
+            self.assertEqual(fee_3.debit, 600.0)
+            self.assertEqual(fee_3.description, "Transcript Issuance Fee")
+            self.assertEqual(fee_3.batch_id, pay_3.batch_id)
+            self.assertEqual(pay_3.credit, 600.0)
+            self.assertAlmostEqual(sum(t.debit - t.credit for t in txs_3), 0.0)
+
+    def test_09_department_to_system_code_translation(self):
+        # 1) All 57 departments from the university mapping CSV + short-name aliases
+        csv_mappings = [
+            ("Engineering and Applied Sciences", "ENG"),
+            ("Business Administration", "BBA"),
+            ("Management of Technology", "MOT"),
+            ("Information Technology and Computer Scie", "IT_CS"),
+            ("Biotechnology", "BIO_TECH"),
+            ("MENG-Thermal Science and Energy", "ENG"),
+            ("Biomedical Informatics", "IT_CS"),
+            ("Architecture and Urban Design", "ENG"),
+            ("Electronics & Computer Engineering-ECE", "ENG"),
+            ("Civil & Infrastructure Engineering & Mgt", "ENG"),
+            ("MENG- Mechatronics", "ENG"),
+            ("Computer Science", "IT_CS"),
+            ("Artificial Intelligence", "IT_CS"),
+            ("Management of Technology Diploma", "MOT"),
+            ("Informatics", "IT_CS"),
+            ("Exec Master of Business Administration", "BBA"),
+            ("Industrial Engineering", "ENG"),
+            ("Information Security", "IT_CS"),
+            ("BioInformatics Professional Diploma", "IT_CS"),
+            ("Biotechnology-Applied", "BIO_TECH"),
+            ("BBA-Management&Entrepreneurship20", "BBA"),
+            ("MSD Master of Engineering", "ENG"),
+            ("Software Engineering", "IT_CS"),
+            ("Electronics & Computer Engineering-CE", "ENG"),
+            ("Big Data and Data Science Professiona", "IT_CS"),
+            ("Master of Science in Banking & Finance", "BBA"),
+            ("Mechatronics Engineering", "ENG"),
+            ("Microelectronic System Design-MSc", "ENG"),
+            ("Ph.D:Software Engineering", "IT_CS"),
+            ("Ph.D:InformationSecurity", "IT_CS"),
+            ("Ph.D:Informatics", "IT_CS"),
+            ("Information Security Professional Diplom", "IT_CS"),
+            ("Fintech Diploma", "BBA"),
+            ("Executive Education", "EXEC"),
+            ("Electronics&ComputerEngineering-23", "ENG"),
+            ("MechanicalEngineering-23", "ENG"),
+            ("Business and Big Data Analytics Diploma", "IT_CS"),
+            ("MOT Diploma Wastewater Treatment Tech.", "MOT"),
+            ("Food Safety Management Prof. Diploma", "BIO_TECH"),
+            ("Computational Drug Discovery&Development", "IT_CS"),
+            ("Architecture&UrbanDesign-23", "ENG"),
+            ("Management Of Technology-PhD", "MOT"),
+            ("Civil&ConstructionEngineering-23", "ENG"),
+            ("ECE-Electronics&CommunicationEngineeri23", "ENG"),
+            ("ECE-ComputerEngineering-23", "ENG"),
+            ("IndustrialEngineering-23", "ENG"),
+            ("Professional Master in MOT", "MOT"),
+            ("Informatics-Professional Master", "IT_CS"),
+            ("Data and Environmental Engineering", "EEE"),
+            ("Smart Energy Systems Engineering", "ENG"),
+            ("Business Administration-20", "BBA"),
+            ("Computer_Science-25", "IT_CS"),
+            ("Artificial_Intelligence-25", "IT_CS"),
+            ("CS-Cyber_Security-25", "IT_CS"),
+            ("BBA-Integrated Marketing Communication20", "BBA"),
+            ("Biomedical_Informatics-25", "IT_CS"),
+            ("Graduate School of Education", "EDU"),
+            # Short-name aliases
+            ("ITCS", "IT_CS"),
+            ("BIOTECH", "BIO_TECH"),
+            ("EEE", "EEE"),
+        ]
+        for raw_dept, expected_code in csv_mappings:
+            self.assertEqual(
+                map_college_code(raw_dept, STANDARD_COLLEGE_CODES),
+                expected_code,
+                f"Failed mapping {raw_dept!r}",
+            )
+
+        admin_hdr = self._auth_header("policy_admin@nu.edu.eg", "AdminPass123!")
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+
+        # 2) Registration endpoint translates raw department names to canonical system codes
+        r_reg1 = self.client.post(
+            "/api/registration/",
+            headers=editor_hdr,
+            json={
+                "id": 970001,
+                "name": "Dept Register One",
+                "level": "PG",
+                "college": "Business and Big Data Analytics Diploma",
+                "nationality": "Egyptian",
+            },
+        )
+        self.assertEqual(r_reg1.status_code, 200, r_reg1.content)
+        fs1 = fawry_bridge.get_student(970001, force_refresh=True)
+        self.assertIsNotNone(fs1)
+        self.assertEqual(fs1.college, "IT_CS")
+
+        r_reg2 = self.client.post(
+            "/api/registration/",
+            headers=editor_hdr,
+            json={
+                "id": 970002,
+                "name": "Dept Register Two",
+                "level": "UG",
+                "college": "Data and Environmental Engineering",
+                "nationality": "Egyptian",
+            },
+        )
+        self.assertEqual(r_reg2.status_code, 200, r_reg2.content)
+        fs2 = fawry_bridge.get_student(970002, force_refresh=True)
+        self.assertIsNotNone(fs2)
+        self.assertEqual(fs2.college, "EEE")
+
+        # 3) Explorer profile update translates raw department name before saving
+        r_upd = self.client.put(
+            "/api/explorer/profile/970001",
+            headers=editor_hdr,
+            json={
+                "name": "Dept Register One",
+                "college": "Computational Drug Discovery&Development",
+                "level": "PG",
+            },
+        )
+        self.assertEqual(r_upd.status_code, 200, r_upd.content)
+        fs1_after = fawry_bridge.get_student(970001, force_refresh=True)
+        self.assertEqual(fs1_after.college, "IT_CS")
+
+        # 4) Admin fix endpoint translates legacy raw department names on Student rows
+        with SessionLocal() as db:
+            legacy = Student(
+                id=970003,
+                name="Legacy Dept Student",
+                college="Electronics & Computer Engineering-ECE",
+                level="UG",
+                nationality="Egyptian",
+            )
+            db.add(legacy)
+            db.commit()
+
+        r_fix = self.client.post("/api/admin/fixes/college-names", headers=admin_hdr)
+        self.assertEqual(r_fix.status_code, 200, r_fix.content)
+        with SessionLocal() as db:
+            fixed_st = db.get(Student, 970003)
+            self.assertEqual(fixed_st.college, "ENG")
+
+        # 5) Tuition rate resolution normalizes raw/alias college names to canonical system codes
+        r_pol = self.client.put(
+            "/api/policies/pricing",
+            headers=admin_hdr,
+            json={
+                "academic_year": "2026/2027",
+                "items": [
+                    {
+                        "college": "ITCS",
+                        "level": "PG",
+                        "cohort": "ALL",
+                        "price_per_hr": 4100.0,
+                        "price_per_hr_usd": 220.0,
+                    }
+                ],
+            },
+        )
+        self.assertEqual(r_pol.status_code, 200, r_pol.content)
+        with SessionLocal() as db:
+            pmap = load_policy_map_for_year(db, "2026/2027")
+            dummy_raw = Student(
+                id=2697004,
+                name="Policy Alias Student",
+                college="Computer Science",
+                level="PG",
+                nationality="Egyptian",
+                admit_year=2026,
+            )
+            dummy_alias = Student(
+                id=2697005,
+                name="Policy Short Alias Student",
+                college="ITCS",
+                level="PG",
+                nationality="Egyptian",
+                admit_year=2026,
+            )
+            res_raw = resolve_student_tuition_rates(dummy_raw, "2026/2027", pmap)
+            res_alias = resolve_student_tuition_rates(dummy_alias, "2026/2027", pmap)
+            self.assertEqual(res_raw["regular_rate"], 4100.0)
+            self.assertEqual(res_alias["regular_rate"], 4100.0)

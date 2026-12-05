@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from api.auth import get_current_user, require_accountant, require_editor
 import fawry_bridge
+from helpers import is_other_fees_mapping
 from models import Transaction, get_db, get_static_lookups, next_ref_block, write_audit
 
 logger = logging.getLogger(__name__)
@@ -196,22 +197,42 @@ def post_fawry_payments(
     # Respect Fawry Query closed accounting periods
     fawry_bridge.assert_periods_unlocked([item[4] for item in to_post])
 
+    auto_fee_count = sum(1 for row, *_ in to_post if is_other_fees_mapping(row.get("mapping")))
     batch_id = f"FAWRY-SYNC-{datetime.now().strftime('%y%m%d-%H%M%S')}"
-    start_ref = next_ref_block(db, len(to_post))
+    start_ref = next_ref_block(db, len(to_post) + auto_fee_count)
+    ref_seq = start_ref
 
     txns = []
     total_amount = 0.0
     ensured_sids: set[int] = set()
-    for idx, (row, ref, sid, amount, entry_dt) in enumerate(to_post):
+    for row, ref, sid, amount, entry_dt in to_post:
         if sid not in ensured_sids:
             fawry_bridge.ensure_ar_student_stub(db, sid)
             ensured_sids.add(sid)
 
         bank = str(row.get("bank") or "Fawry").strip()
         item_name = str(row.get("item_name") or "").strip()
+        if is_other_fees_mapping(row.get("mapping")):
+            txns.append(
+                Transaction(
+                    reference_no=f"FEE-{ref_seq:06d}",
+                    batch_id=batch_id,
+                    student_id=sid,
+                    transaction_type="Other Fees",
+                    description=item_name or "Other Fees",
+                    hours_change=0.0,
+                    debit=amount,
+                    credit=0.0,
+                    entry_date=entry_dt,
+                    term=req.term,
+                    academic_year=req.year,
+                )
+            )
+            ref_seq += 1
+
         txns.append(
             Transaction(
-                reference_no=f"PAY-{start_ref + idx:06d}",
+                reference_no=f"PAY-{ref_seq:06d}",
                 batch_id=batch_id,
                 student_id=sid,
                 transaction_type="Payment Receipt",
@@ -225,6 +246,7 @@ def post_fawry_payments(
                 academic_year=req.year,
             )
         )
+        ref_seq += 1
         total_amount += amount
 
     db.bulk_save_objects(txns)
@@ -233,13 +255,18 @@ def post_fawry_payments(
         current_user.username,
         "SYNC_FAWRY_PAYMENTS",
         batch_id,
-        f"Posted {len(txns)} Fawry payment(s), total={total_amount:,.2f} EGP",
+        (
+            f"Posted {len(to_post)} Fawry payment(s)"
+            + (f" and {auto_fee_count} auto Other Fees invoice(s)" if auto_fee_count else "")
+            + f", total={total_amount:,.2f} EGP"
+        ),
     )
     db.commit()
     get_static_lookups.cache_clear()
 
     return {
-        "posted_count": len(txns),
+        "posted_count": len(to_post),
+        "auto_other_fees_count": auto_fee_count,
         "skipped_count": skipped_count,
         "batch_id": batch_id,
         "total_amount": round(total_amount, 2),

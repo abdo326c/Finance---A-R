@@ -451,6 +451,27 @@ def run_migrations():
                     conn.execute(text("ALTER TABLE tuition_price_policies ADD COLUMN cohort VARCHAR NOT NULL DEFAULT 'ALL'"))
                 conn.execute(text("DROP INDEX IF EXISTS ux_tuition_policy_yr_col_lvl"))
                 conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ux_tuition_policy_yr_col_lvl_coh ON tuition_price_policies (academic_year, college, level, cohort)"))
+
+        if "system_configs" in table_names:
+            with engine.begin() as conn:
+                row = conn.execute(text("SELECT value FROM system_configs WHERE key = 'VALID_COLLEGES'")).fetchone()
+                if row and row[0]:
+                    import json as _json
+                    try:
+                        cols_list = _json.loads(row[0])
+                        if isinstance(cols_list, list) and "ENG" in cols_list and "EEE" not in cols_list:
+                            if "MOT" in cols_list:
+                                cols_list.insert(cols_list.index("MOT") + 1, "EEE")
+                            elif "UNASSIGNED" in cols_list:
+                                cols_list.insert(cols_list.index("UNASSIGNED"), "EEE")
+                            else:
+                                cols_list.append("EEE")
+                            conn.execute(
+                                text("UPDATE system_configs SET value = :val WHERE key = 'VALID_COLLEGES'"),
+                                {"val": _json.dumps(cols_list)},
+                            )
+                    except Exception:
+                        pass
             
             # Enable pg_trgm for fast ILIKE searches (if PostgreSQL)
             if "postgres" in DB_URL:

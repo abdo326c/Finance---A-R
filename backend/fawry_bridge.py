@@ -16,6 +16,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from auth_store import _is_missing_column_error, _is_missing_table_error, get_auth_store
+from helpers import STANDARD_COLLEGE_CODES, map_college_code
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +104,16 @@ def _run_student_master_select(
         return [], False
 
 
+def _normalize_college(raw: Any) -> Optional[str]:
+    """Translate raw department/college names from student_master into canonical system codes."""
+    if raw is None:
+        return None
+    cleaned = str(raw).strip()
+    if not cleaned:
+        return None
+    return map_college_code(cleaned, STANDARD_COLLEGE_CODES)
+
+
 def _row_to_fawry_student(row: dict[str, Any]) -> Optional[FawryStudent]:
     sid_str = str(row.get("student_id") or "").strip()
     if not sid_str or not sid_str.isdigit():
@@ -118,7 +129,7 @@ def _row_to_fawry_student(row: dict[str, Any]) -> Optional[FawryStudent]:
         mobile=str(row["mobile"]).strip() if row.get("mobile") else None,
         guardian_name=str(row["guardian_name"]).strip() if row.get("guardian_name") else None,
         guardian_mobile=str(row["guardian_mobile"]).strip() if row.get("guardian_mobile") else None,
-        college=str(row["college"]).strip() if row.get("college") else None,
+        college=_normalize_college(row.get("college")),
         program=str(row["program"]).strip() if row.get("program") else None,
         source=str(row["source"]).strip() if row.get("source") else None,
         updated_at=str(row["updated_at"]).strip() if row.get("updated_at") else None,
@@ -394,7 +405,7 @@ def upsert_student_master(
     sid_str = str(int(student_id))
     now_str = _utc_now_str()
     clean_name = str(full_name or "").strip() or f"Student {sid_str}"
-    clean_college = str(college).strip() if college else None
+    clean_college = _normalize_college(college)
     clean_program = str(program).strip() if program else None
     clean_email = str(email).strip() if email else None
     clean_mobile = str(mobile).strip() if mobile else None
@@ -447,7 +458,7 @@ def insert_student_master_strict(
     sid_str = str(int(student_id))
     now_str = _utc_now_str()
     clean_name = str(full_name or "").strip() or f"Student {sid_str}"
-    clean_college = str(college).strip() if college else None
+    clean_college = _normalize_college(college)
     clean_program = str(program).strip() if program else None
     clean_email = str(email).strip() if email else None
     clean_mobile = str(mobile).strip() if mobile else None
@@ -495,7 +506,7 @@ def bulk_upsert_student_master_missing(records: list[dict[str, Any]]) -> int:
                     str(r["national_id"]).strip() if r.get("national_id") else None,
                     str(r["email"]).strip() if r.get("email") else None,
                     str(r["mobile"]).strip() if r.get("mobile") else None,
-                    str(r["college"]).strip() if r.get("college") else None,
+                    _normalize_college(r.get("college")),
                     str(r["program"]).strip() if r.get("program") else None,
                     str(r.get("source") or "Finance A/R"),
                     now_str,

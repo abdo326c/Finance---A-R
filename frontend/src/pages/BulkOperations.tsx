@@ -164,6 +164,19 @@ export default function BulkOperations() {
               </button>
             </div>
 
+            {bType === 'Bulk Payments' && (
+              <div className="alert alert-info" style={{ marginBottom: 0 }}>
+                <div className="alert-body">
+                  <Info size={16} />
+                  <span>
+                    <strong>Auto-Invoice for Other Fees:</strong> Include optional <code>Mapping</code> and{' '}
+                    <code>Item Name</code> columns in your Excel file. Whenever a row has <code>Mapping = Other Fees</code>, the
+                    system automatically posts a matching Other Fees invoice (same item name &amp; amount) alongside the payment.
+                  </span>
+                </div>
+              </div>
+            )}
+
             {bType === 'Bulk Invoices (Tuition)' && (
               <div className="alert alert-info" style={{ marginBottom: 0 }}>
                 <div className="alert-body" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '8px' }}>
