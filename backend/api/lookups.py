@@ -201,12 +201,16 @@ def delete_scholarship_type(id: int, current_user=Depends(require_admin), db: Se
 
 @router.get("/students/search")
 def search_students(q: str, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+    fawry_matches = fawry_bridge.search_students(q, limit=20)
+    fawry_by_id = {fs.student_id: fs for fs in fawry_matches}
     by_id: dict[int, dict] = {}
 
-    for fs in fawry_bridge.search_students(q, limit=20):
+    for fs in fawry_matches:
         by_id[fs.student_id] = {
             "id": fs.student_id,
             "name": fs.full_name or f"Student {fs.student_id}",
+            "level": None,
+            "college": fs.college,
             "email": fs.email or f"student{fs.student_id}@nu.edu.eg",
         }
 
@@ -220,15 +224,28 @@ def search_students(q: str, current_user=Depends(get_current_user), db: Session 
         )
     )
     local_students = with_db_retry(lambda: query.limit(20).all())
-    fawry_dir = fawry_bridge.get_student_directory()
     local_by_id = {s.id: s for s in local_students}
+
+    missing_local_ids = [sid for sid in fawry_by_id if sid not in local_by_id]
+    if missing_local_ids:
+        extra_locals = with_db_retry(
+            lambda: db.query(Student).filter(Student.id.in_(missing_local_ids)).all()
+        )
+        for ls in extra_locals:
+            local_by_id[ls.id] = ls
+
     for sid_k, entry in by_id.items():
         local_s = local_by_id.get(sid_k)
-        entry["level"] = local_s.level if local_s else None
-        entry["college"] = (fawry_dir[sid_k].college if sid_k in fawry_dir and fawry_dir[sid_k].college else None) or (local_s.college if local_s else None)
+        if local_s:
+            entry["level"] = local_s.level
+            if not entry["college"] and local_s.college:
+                entry["college"] = local_s.college
+
+    missing_fawry_ids = [s.id for s in local_students if s.id not in by_id]
+    extra_fawry = fawry_bridge.get_students_by_ids(missing_fawry_ids) if missing_fawry_ids else {}
     for s in local_students:
         if s.id not in by_id:
-            merged = fawry_bridge.merge_student_view(s.id, s, fawry_dir)
+            merged = fawry_bridge.merge_student_view(s.id, s, extra_fawry)
             by_id[s.id] = {
                 "id": s.id,
                 "name": merged["name"],

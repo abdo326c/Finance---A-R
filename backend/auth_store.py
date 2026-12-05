@@ -174,7 +174,7 @@ class _TursoHttpAuthStore:
     def _post_pipeline(self, stmts: list[dict[str, Any]]) -> list[tuple[list[dict[str, Any]], int]]:
         reqs: list[dict[str, Any]] = [{"type": "execute", "stmt": s} for s in stmts]
         reqs.append({"type": "close"})
-        resp = self.session.post(self.pipeline_url, json={"requests": reqs}, timeout=15)
+        resp = self.session.post(self.pipeline_url, json={"requests": reqs}, timeout=30)
         resp.raise_for_status()
         payload = resp.json()
         results = payload.get("results") or []

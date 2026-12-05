@@ -61,7 +61,7 @@ def export_batch(batch_id: str, current_user = Depends(get_current_user), db: Se
     if not rows:
         raise HTTPException(status_code=404, detail="Batch ID not found or is empty.")
     df = pd.DataFrame(rows, columns=list(res.keys()))
-    fawry_dir = fawry_bridge.get_student_directory()
+    fawry_dir = fawry_bridge.get_students_by_ids(df["Student ID"].dropna().tolist()) if not df.empty else {}
     if fawry_dir and not df.empty:
         df["Student Name"] = [
             (fawry_dir[int(sid)].full_name or cur) if pd.notna(sid) and int(sid) in fawry_dir else (cur or f"Student {sid}")

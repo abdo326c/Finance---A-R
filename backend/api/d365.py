@@ -70,7 +70,7 @@ def generate_d365_export(
     if not results:
         raise HTTPException(status_code=404, detail="No matching transactions found.")
         
-    fawry_dir = fawry_bridge.get_student_directory()
+    fawry_dir = fawry_bridge.get_students_by_ids({tx.student_id for tx, _ in results})
     d365_data = []
     for idx, (tx, student) in enumerate(results, start=1):
         is_discount = tx.transaction_type in ['Discount', 'Bulk Scholarships']

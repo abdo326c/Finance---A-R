@@ -10,19 +10,30 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from auth_store import _is_missing_table_error, get_auth_store
+from auth_store import _is_missing_column_error, _is_missing_table_error, get_auth_store
 
 logger = logging.getLogger(__name__)
 
-_CACHE_TTL_SECONDS = 120.0
+_CACHE_TTL_SECONDS = 300.0
+_ROW_CACHE_TTL_SECONDS = 60.0
 _CACHE_LOCK = threading.Lock()
 _STUDENT_CACHE: dict[str, Any] = {"ts": 0.0, "data": {}}
+_ROW_CACHE: dict[int, tuple[float, "FawryStudent"]] = {}
+_OPTIONAL_COLS_SUPPORTED = True
 _YYYY_MM_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+
+_FULL_STUDENT_COLS = (
+    "student_id, full_name, arabic_name, national_id, email, personal_email, "
+    "mobile, guardian_name, guardian_mobile, college, program, source, updated_at"
+)
+_CORE_STUDENT_COLS = (
+    "student_id, full_name, national_id, email, mobile, college, program, source, updated_at"
+)
 
 
 @dataclass
@@ -48,9 +59,48 @@ def _utc_now_str() -> str:
 
 
 def invalidate_student_cache() -> None:
+    global _OPTIONAL_COLS_SUPPORTED
     with _CACHE_LOCK:
         _STUDENT_CACHE["ts"] = 0.0
         _STUDENT_CACHE["data"] = {}
+        _ROW_CACHE.clear()
+        _OPTIONAL_COLS_SUPPORTED = True
+
+
+def _is_dir_cache_fresh_unlocked(now: float) -> bool:
+    return _STUDENT_CACHE["ts"] > 0.0 and (now - _STUDENT_CACHE["ts"]) < _CACHE_TTL_SECONDS
+
+
+def _student_cols(include_optional: bool) -> str:
+    return _FULL_STUDENT_COLS if include_optional else _CORE_STUDENT_COLS
+
+
+def _run_student_master_select(
+    build_sql_and_args: Callable[[bool], tuple[str, list[Any]]],
+) -> tuple[list[dict[str, Any]], bool]:
+    global _OPTIONAL_COLS_SUPPORTED
+    backend = get_auth_store()._backend
+    with _CACHE_LOCK:
+        include_opt = _OPTIONAL_COLS_SUPPORTED
+    sql, args = build_sql_and_args(include_opt)
+    try:
+        return backend.query(sql, args), True
+    except Exception as exc:
+        if include_opt and _is_missing_column_error(exc):
+            with _CACHE_LOCK:
+                _OPTIONAL_COLS_SUPPORTED = False
+            sql, args = build_sql_and_args(False)
+            try:
+                return backend.query(sql, args), True
+            except Exception as retry_exc:
+                if _is_missing_table_error(retry_exc):
+                    return [], False
+                logger.warning("Failed querying student_master: %s", retry_exc)
+                return [], False
+        if _is_missing_table_error(exc):
+            return [], False
+        logger.warning("Failed querying student_master: %s", exc)
+        return [], False
 
 
 def _row_to_fawry_student(row: dict[str, Any]) -> Optional[FawryStudent]:
@@ -94,22 +144,13 @@ def is_fawry_connected() -> bool:
 def get_student_directory(force_refresh: bool = False) -> dict[int, FawryStudent]:
     now = time.monotonic()
     with _CACHE_LOCK:
-        if not force_refresh and (now - _STUDENT_CACHE["ts"]) < _CACHE_TTL_SECONDS:
+        if not force_refresh and _is_dir_cache_fresh_unlocked(now):
             return dict(_STUDENT_CACHE["data"])
 
-    backend = get_auth_store()._backend
-    try:
-        rows = backend.query(
-            """
-            SELECT student_id, full_name, arabic_name, national_id, email, personal_email,
-                   mobile, guardian_name, guardian_mobile, college, program, source, updated_at
-            FROM student_master
-            """
-        )
-    except Exception as exc:
-        if _is_missing_table_error(exc):
-            return {}
-        logger.warning("Failed loading Fawry student_master directory: %s", exc)
+    rows, ok = _run_student_master_select(
+        lambda inc: (f"SELECT {_student_cols(inc)} FROM student_master", [])
+    )
+    if not ok:
         with _CACHE_LOCK:
             return dict(_STUDENT_CACHE["data"])
 
@@ -119,64 +160,223 @@ def get_student_directory(force_refresh: bool = False) -> dict[int, FawryStudent
         if fs:
             directory[fs.student_id] = fs
 
+    now_done = time.monotonic()
     with _CACHE_LOCK:
-        _STUDENT_CACHE["ts"] = time.monotonic()
+        _STUDENT_CACHE["ts"] = now_done
         _STUDENT_CACHE["data"] = directory
+        for sid, fs in directory.items():
+            _ROW_CACHE[sid] = (now_done, fs)
         return dict(directory)
 
 
 def get_student(student_id: int, force_refresh: bool = False) -> Optional[FawryStudent]:
     sid = int(student_id)
     if not force_refresh:
-        directory = get_student_directory()
-        if sid in directory:
-            return directory[sid]
+        now = time.monotonic()
+        with _CACHE_LOCK:
+            if _is_dir_cache_fresh_unlocked(now) and sid in _STUDENT_CACHE["data"]:
+                return _STUDENT_CACHE["data"][sid]
+            cached_row = _ROW_CACHE.get(sid)
+            if cached_row and (now - cached_row[0]) < _ROW_CACHE_TTL_SECONDS:
+                return cached_row[1]
 
-    backend = get_auth_store()._backend
-    try:
-        rows = backend.query(
-            """
-            SELECT student_id, full_name, arabic_name, national_id, email, personal_email,
-                   mobile, guardian_name, guardian_mobile, college, program, source, updated_at
-            FROM student_master
-            WHERE TRIM(student_id) = ?
-            LIMIT 1
-            """,
+    rows, ok = _run_student_master_select(
+        lambda inc: (
+            f"SELECT {_student_cols(inc)} FROM student_master WHERE student_id = ? LIMIT 1",
             [str(sid)],
         )
-    except Exception as exc:
-        if _is_missing_table_error(exc):
-            return None
-        logger.warning("Failed fetching student %s from student_master: %s", sid, exc)
-        return None
+    )
+    if ok and not rows:
+        rows, ok = _run_student_master_select(
+            lambda inc: (
+                f"SELECT {_student_cols(inc)} FROM student_master WHERE TRIM(student_id) = ? LIMIT 1",
+                [str(sid)],
+            )
+        )
 
     if not rows:
         return None
     fs = _row_to_fawry_student(rows[0])
     if fs:
+        now_done = time.monotonic()
         with _CACHE_LOCK:
-            _STUDENT_CACHE["data"][fs.student_id] = fs
+            _ROW_CACHE[fs.student_id] = (now_done, fs)
+            if _is_dir_cache_fresh_unlocked(now_done):
+                _STUDENT_CACHE["data"][fs.student_id] = fs
     return fs
 
 
+def get_students_by_ids(student_ids: Iterable[int]) -> dict[int, FawryStudent]:
+    unique_ids: list[int] = []
+    seen: set[int] = set()
+    for raw_sid in student_ids:
+        try:
+            sid = int(raw_sid)
+        except (TypeError, ValueError):
+            continue
+        if sid > 0 and sid not in seen:
+            seen.add(sid)
+            unique_ids.append(sid)
+    if not unique_ids:
+        return {}
+
+    now = time.monotonic()
+    result: dict[int, FawryStudent] = {}
+    missing_ids: list[int] = []
+    with _CACHE_LOCK:
+        if _is_dir_cache_fresh_unlocked(now):
+            dir_data = _STUDENT_CACHE["data"]
+            return {sid: dir_data[sid] for sid in unique_ids if sid in dir_data}
+        for sid in unique_ids:
+            cached_row = _ROW_CACHE.get(sid)
+            if cached_row and (now - cached_row[0]) < _ROW_CACHE_TTL_SECONDS:
+                result[sid] = cached_row[1]
+            else:
+                missing_ids.append(sid)
+
+    fetched: dict[int, FawryStudent] = {}
+    for i in range(0, len(missing_ids), 200):
+        chunk = missing_ids[i : i + 200]
+        placeholders = ", ".join("?" for _ in chunk)
+        args = [str(sid) for sid in chunk]
+        rows, ok = _run_student_master_select(
+            lambda inc, ph=placeholders, a=args: (
+                f"SELECT {_student_cols(inc)} FROM student_master WHERE student_id IN ({ph})",
+                a,
+            )
+        )
+        if not ok:
+            continue
+        for row in rows:
+            fs = _row_to_fawry_student(row)
+            if fs:
+                fetched[fs.student_id] = fs
+
+    if fetched:
+        now_done = time.monotonic()
+        with _CACHE_LOCK:
+            dir_fresh = _is_dir_cache_fresh_unlocked(now_done)
+            for sid, fs in fetched.items():
+                _ROW_CACHE[sid] = (now_done, fs)
+                if dir_fresh:
+                    _STUDENT_CACHE["data"][sid] = fs
+        result.update(fetched)
+
+    return result
+
+
+def get_student_master_count() -> int:
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        if _is_dir_cache_fresh_unlocked(now):
+            return len(_STUDENT_CACHE["data"])
+
+    backend = get_auth_store()._backend
+    try:
+        rows = backend.query("SELECT COUNT(*) AS cnt FROM student_master")
+        if rows:
+            return int(rows[0].get("cnt") or 0)
+        return 0
+    except Exception as exc:
+        if not _is_missing_table_error(exc):
+            logger.warning("Failed counting student_master rows: %s", exc)
+        return 0
+
+
 def search_students(q: str, limit: int = 20) -> list[FawryStudent]:
-    needle = str(q or "").strip().lower()
-    if not needle:
+    raw_q = str(q or "").strip()
+    if not raw_q or limit <= 0:
         return []
-    directory = get_student_directory()
-    matches: list[FawryStudent] = []
-    for fs in directory.values():
-        if (
-            needle in fs.student_id_str.lower()
-            or needle in (fs.full_name or "").lower()
-            or needle in (fs.arabic_name or "").lower()
-            or needle in (fs.email or "").lower()
-            or needle in (fs.national_id or "").lower()
-        ):
-            matches.append(fs)
-            if len(matches) >= limit:
-                break
-    return matches
+    needle = raw_q.lower()
+
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        if _is_dir_cache_fresh_unlocked(now):
+            dir_vals = list(_STUDENT_CACHE["data"].values())
+            matches: list[FawryStudent] = []
+            for fs in dir_vals:
+                if (
+                    needle in fs.student_id_str.lower()
+                    or needle in (fs.full_name or "").lower()
+                    or needle in (fs.arabic_name or "").lower()
+                    or needle in (fs.email or "").lower()
+                    or needle in (fs.personal_email or "").lower()
+                    or needle in (fs.national_id or "").lower()
+                ):
+                    matches.append(fs)
+            matches.sort(
+                key=lambda fs: (
+                    0 if fs.student_id_str == raw_q else (1 if fs.student_id_str.startswith(raw_q) else 2),
+                    fs.student_id_str,
+                )
+            )
+            return matches[:limit]
+
+    like_any = f"%{needle}%"
+    like_prefix = f"{raw_q}%"
+    like_raw = f"%{raw_q}%"
+    lim = int(limit)
+
+    def _build_search(include_optional: bool) -> tuple[str, list[Any]]:
+        cols = _student_cols(include_optional)
+        if include_optional:
+            sql = f"""
+                SELECT {cols}
+                FROM student_master
+                WHERE student_id = ?
+                   OR student_id LIKE ?
+                   OR LOWER(COALESCE(full_name, '')) LIKE ?
+                   OR LOWER(COALESCE(arabic_name, '')) LIKE ?
+                   OR LOWER(COALESCE(email, '')) LIKE ?
+                   OR LOWER(COALESCE(personal_email, '')) LIKE ?
+                   OR COALESCE(national_id, '') LIKE ?
+                ORDER BY
+                  CASE
+                    WHEN student_id = ? THEN 0
+                    WHEN student_id LIKE ? THEN 1
+                    ELSE 2
+                  END,
+                  student_id ASC
+                LIMIT ?
+            """
+            args = [raw_q, like_prefix, like_any, like_any, like_any, like_any, like_raw, raw_q, like_prefix, lim]
+        else:
+            sql = f"""
+                SELECT {cols}
+                FROM student_master
+                WHERE student_id = ?
+                   OR student_id LIKE ?
+                   OR LOWER(COALESCE(full_name, '')) LIKE ?
+                   OR LOWER(COALESCE(email, '')) LIKE ?
+                   OR COALESCE(national_id, '') LIKE ?
+                ORDER BY
+                  CASE
+                    WHEN student_id = ? THEN 0
+                    WHEN student_id LIKE ? THEN 1
+                    ELSE 2
+                  END,
+                  student_id ASC
+                LIMIT ?
+            """
+            args = [raw_q, like_prefix, like_any, like_any, like_raw, raw_q, like_prefix, lim]
+        return sql, args
+
+    rows, ok = _run_student_master_select(_build_search)
+    if not ok or not rows:
+        return []
+
+    results: list[FawryStudent] = []
+    now_done = time.monotonic()
+    with _CACHE_LOCK:
+        dir_fresh = _is_dir_cache_fresh_unlocked(now_done)
+        for row in rows:
+            fs = _row_to_fawry_student(row)
+            if fs:
+                results.append(fs)
+                _ROW_CACHE[fs.student_id] = (now_done, fs)
+                if dir_fresh:
+                    _STUDENT_CACHE["data"][fs.student_id] = fs
+    return results
 
 
 def upsert_student_master(
