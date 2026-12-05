@@ -11,6 +11,9 @@ import io
 
 from models import get_db, Student, StudentScholarship, AuditLog, write_audit, get_static_lookups
 from api.auth import get_current_user, require_admin, hash_pw
+from api.lookups import get_db_config_list
+from config import VALID_COLLEGES
+from helpers import map_college_code
 from auth_store import (
     PRIMARY_ADMIN_EMAIL,
     VALID_APP_ROLES,
@@ -174,10 +177,11 @@ def update_user(user_id: str, data: UserUpdate, current_user = Depends(require_a
 @router.post("/fixes/college-names")
 def fix_college_names(current_user = Depends(require_admin), db: Session = Depends(get_db)):
     fixed = 0
+    valid_colleges = get_db_config_list(db, "VALID_COLLEGES", VALID_COLLEGES)
     students = db.query(Student).all()
     for s in students:
         if s.college:
-            clean = s.college.strip().upper()
+            clean = map_college_code(s.college, valid_colleges)
             if clean != s.college:
                 s.college = clean
                 fixed += 1

@@ -255,12 +255,22 @@ STANDARD_COLLEGE_CODES = [
     "IT_CS",
     "BIO_TECH",
     "MOT",
+    "EEE",
     "EDU",
     "EXEC",
     "UNASSIGNED",
 ]
 
 COLLEGE_EXACT_MAP = {
+    # Short-name / external aliases
+    "itcs": "IT_CS",
+    "it-cs": "IT_CS",
+    "it/cs": "IT_CS",
+    "it_cs": "IT_CS",
+    "biotech": "BIO_TECH",
+    "bio-tech": "BIO_TECH",
+    "bio_tech": "BIO_TECH",
+    "eee": "EEE",
     # IT_CS
     "information technology and computer scie": "IT_CS",
     "computer science": "IT_CS",
@@ -275,6 +285,8 @@ COLLEGE_EXACT_MAP = {
     "biomedical_informatics-25": "IT_CS",
     "bioinformatics professional diploma": "IT_CS",
     "big data and data science professiona": "IT_CS",
+    "business and big data analytics diploma": "IT_CS",
+    "computational drug discovery&development": "IT_CS",
     "ph.d:informatics": "IT_CS",
     "ph.d:software engineering": "IT_CS",
     "ph.d:informationsecurity": "IT_CS",
@@ -286,11 +298,11 @@ COLLEGE_EXACT_MAP = {
     "mechanicalengineering-23": "ENG",
     "electronics & computer engineering-ece": "ENG",
     "meng- mechatronics": "ENG",
+    "meng-mechatronics": "ENG",
     "architecture&urbandesign-23": "ENG",
     "architecture and urban design": "ENG",
     "civil & infrastructure engineering & mgt": "ENG",
     "civil&constructionengineering-23": "ENG",
-    "data and environmental engineering": "ENG",
     "industrialengineering-23": "ENG",
     "electronics & computer engineering-ce": "ENG",
     "industrial engineering": "ENG",
@@ -301,20 +313,20 @@ COLLEGE_EXACT_MAP = {
     "ece-electronics&communicationengineeri23": "ENG",
     "ece-computerengineering-23": "ENG",
     "smart energy systems engineering": "ENG",
+    # EEE
+    "data and environmental engineering": "EEE",
     # BBA
     "business administration": "BBA",
     "bba-management&entrepreneurship20": "BBA",
     "business administration-20": "BBA",
     "exec master of business administration": "BBA",
     "fintech diploma": "BBA",
-    "business and big data analytics diploma": "BBA",
     "master of science in banking & finance": "BBA",
     "bba-integrated marketing communication20": "BBA",
     # BIO_TECH
     "biotechnology-applied": "BIO_TECH",
     "biotechnology": "BIO_TECH",
     "food safety management prof. diploma": "BIO_TECH",
-    "computational drug discovery&development": "BIO_TECH",
     # MOT
     "management of technology": "MOT",
     "professional master in mot": "MOT",
@@ -359,10 +371,19 @@ def normalize_student_level(raw) -> str | None:
 
 
 def map_college_code(raw_college, valid_colleges=None) -> str:
-    """Map raw college/major names from PowerCampus exports to standardized NU school codes."""
+    """Map raw college/major/department names to standardized NU school codes."""
     cleaned = clean_excel_str(raw_college)
     if not cleaned:
         return "UNASSIGNED"
+
+    lowered = " ".join(cleaned.lower().split())
+    if lowered in COLLEGE_EXACT_MAP:
+        mapped = COLLEGE_EXACT_MAP[lowered]
+        if valid_colleges:
+            for vc in valid_colleges:
+                if vc.upper() == mapped.upper():
+                    return vc
+        return mapped
 
     if valid_colleges:
         upper = cleaned.upper()
@@ -370,19 +391,17 @@ def map_college_code(raw_college, valid_colleges=None) -> str:
             if vc.upper() == upper:
                 return vc
 
-    lowered = cleaned.lower()
-    if lowered in COLLEGE_EXACT_MAP:
-        return COLLEGE_EXACT_MAP[lowered]
-
     # Fallback keyword matching for future PowerCampus exports
-    if "biotech" in lowered or "food safety" in lowered or "drug discovery" in lowered:
+    if "biotech" in lowered or "food safety" in lowered:
         return "BIO_TECH"
     if "mot" in lowered or "management of tech" in lowered:
         return "MOT"
+    if any(k in lowered for k in ("computer", "informatics", "artificial intelligence", "cyber", "software", "big data", "information security", "information technology", "computational drug discovery")):
+        return "IT_CS"
     if any(k in lowered for k in ("business", "bba", "mba", "banking", "fintech")):
         return "BBA"
-    if any(k in lowered for k in ("computer", "informatics", "artificial intelligence", "cyber", "software", "big data", "information security", "information technology")):
-        return "IT_CS"
+    if "environmental engineering" in lowered and "data" in lowered:
+        return "EEE"
     if any(k in lowered for k in ("engineering", "architecture", "mechatronics", "ece", "meng", "microelectronic", "msd ")):
         return "ENG"
     if "executive education" in lowered:
@@ -467,6 +486,11 @@ def get_usd_to_egp_rate(db) -> float:
         except ValueError:
             pass
     return DEFAULT_USD_TO_EGP
+
+
+def is_other_fees_mapping(mapping: str | None) -> bool:
+    """Return True when a payment mapping represents Other Fees requiring an auto-offsetting fee invoice."""
+    return str(mapping or "").strip().lower() in ("other fees", "other fee", "other_fees", "other_fee")
 
 
 def is_egyptian_nationality(nationality: str | None) -> bool:
@@ -637,7 +661,8 @@ def resolve_student_tuition_rates(
     currency = "EGP" if egyptian else "USD"
     stored_rate = float(getattr(student, "price_per_hr", 0.0) or 0.0)
 
-    college_key = (getattr(student, "college", None) or "").strip().upper()
+    raw_college = getattr(student, "college", None)
+    college_key = map_college_code(raw_college, STANDARD_COLLEGE_CODES).strip().upper() if raw_college else ""
     raw_lvl = getattr(student, "level", None)
     lvl = normalize_student_level(raw_lvl) if raw_lvl else None
     lookup_lvl = lvl or "UG"

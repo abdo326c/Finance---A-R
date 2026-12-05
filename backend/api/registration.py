@@ -171,7 +171,8 @@ def register_student(req: RegisterStudentRequest, current_user = Depends(require
             }
 
         clean_name = (req.name or "").strip()
-        clean_college = (req.college or "").strip()
+        raw_college = (req.college or "").strip()
+        clean_college = map_college_code(raw_college, valid_colleges) if raw_college else ""
         if not clean_name:
             raise HTTPException(status_code=400, detail="Full Name is required for new students")
         if clean_college not in valid_colleges:
@@ -220,7 +221,8 @@ def register_student(req: RegisterStudentRequest, current_user = Depends(require
         return {"message": f"Student '{clean_name}' registered successfully", "linked_existing_master": False}
 
     clean_name = (req.name or "").strip()
-    clean_college = (req.college or "").strip()
+    raw_college = (req.college or "").strip()
+    clean_college = map_college_code(raw_college, valid_colleges) if raw_college else ""
     if not clean_name:
         raise HTTPException(status_code=400, detail="Full Name is required for new students")
     if clean_college not in valid_colleges:
@@ -348,7 +350,7 @@ def bulk_register(file: UploadFile = File(...), current_user = Depends(require_e
 
         name_val = clean_excel_str(row.get("Full Name", row.get("Name"))) or ""
         arabic_name_val = clean_excel_str(row.get("Arabic Name"))
-        raw_college_str = clean_excel_str(row.get("College"))
+        raw_college_str = clean_excel_str(row.get("College", row.get("Department")))
         college = map_college_code(raw_college_str, valid_colleges) if raw_college_str else ""
         prog_val = clean_excel_str(row.get("Program"))
         email_val = clean_excel_str(row.get("Email"))

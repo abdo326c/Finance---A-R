@@ -129,6 +129,7 @@ export default function FawryLiveSync() {
     try {
       const res = await api.post<{
         posted_count: number;
+        auto_other_fees_count?: number;
         skipped_count: number;
         batch_id: string | null;
         total_amount: number;
@@ -138,8 +139,11 @@ export default function FawryLiveSync() {
         reference_numbers: Array.from(selectedRefs),
       });
 
+      const autoFees = res.data.auto_other_fees_count ?? 0;
       toast.success(
-        `Posted ${res.data.posted_count} payment(s) (${res.data.total_amount.toLocaleString()} EGP) as batch ${res.data.batch_id}.`
+        `Posted ${res.data.posted_count} payment(s)` +
+          (autoFees > 0 ? ` + ${autoFees} Other Fees invoice(s)` : '') +
+          ` (${res.data.total_amount.toLocaleString()} EGP) as batch ${res.data.batch_id}.`
       );
       void loadStatusAndPreview();
     } catch (err: unknown) {
@@ -204,6 +208,7 @@ export default function FawryLiveSync() {
             <label>Mapping</label>
             <select value={mapping} onChange={e => setMapping(e.target.value)}>
               <option value="Tuition">Tuition</option>
+              <option value="Other Fees">Other Fees (Auto-Invoice + Payment)</option>
               <option value="All">All Valid Mappings</option>
             </select>
           </div>
@@ -224,6 +229,16 @@ export default function FawryLiveSync() {
             Settled Only
           </label>
         </div>
+        {(mapping === 'Other Fees' || mapping === 'All') && (
+          <div className="alert alert-info" style={{ marginBottom: 0 }}>
+            <div className="alert-body">
+              <CheckCircle2 size={16} />
+              <span>
+                Payments mapped as <strong>Other Fees</strong> automatically generate a matching Other Fees invoice (with the same item name &amp; amount) so revenue is recognized and student balances stay neutral.
+              </span>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="card stack-md">

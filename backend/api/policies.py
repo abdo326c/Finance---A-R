@@ -18,6 +18,7 @@ from helpers import (
     default_cohorts_for_academic_year,
     get_active_academic_period,
     load_policy_map_for_year,
+    map_college_code,
     normalize_academic_year_label,
     normalize_cohort_key,
     normalize_student_level,
@@ -165,8 +166,9 @@ def upsert_pricing_policies(
     now_utc = datetime.datetime.now(datetime.timezone.utc)
     saved_count = 0
 
+    valid_college_list = list(valid_colleges.values())
     for item in req.items:
-        col_key = (item.college or "").strip().upper()
+        col_key = map_college_code(item.college, valid_college_list).strip().upper() if (item.college or "").strip() else ""
         if col_key not in valid_colleges:
             raise HTTPException(status_code=400, detail=f"Invalid college code '{item.college}'.")
         lvl_norm = normalize_student_level(item.level) or (item.level or "").strip().upper()

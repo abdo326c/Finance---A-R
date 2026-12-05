@@ -11,12 +11,16 @@ from pydantic import BaseModel
 
 from models import get_db, Student, StudentStatus, StudentScholarship, ScholarshipType, Transaction, FinancialStatusHistory, write_audit, get_static_lookups
 from api.auth import get_current_user, require_editor
+from api.lookups import get_db_config_list
+from config import VALID_COLLEGES
 import fawry_bridge
 from export_utils import dataframe_to_compressed_excel
 from helpers import (
+    STANDARD_COLLEGE_CODES,
     clean_excel_str,
     get_active_academic_period,
     get_student_effective_rate,
+    map_college_code,
     normalize_student_level,
 )
 from security import escape_pdf_text, safe_filename, sanitize_dataframe_for_excel
@@ -130,11 +134,18 @@ def update_student_profile(student_id: int, data: MasterDataUpdate, current_user
     if data.guardian_mobile is not None:
         student.guardian_mobile = clean_excel_str(data.guardian_mobile)
 
+    valid_colleges = get_db_config_list(db, "VALID_COLLEGES", VALID_COLLEGES) or STANDARD_COLLEGE_CODES
+    norm_college = (
+        map_college_code(data.college, valid_colleges)
+        if data.college and str(data.college).strip()
+        else None
+    )
+
     if fawry_bridge.has_student_master_table():
         fawry_bridge.upsert_student_master(
             student_id=student_id,
             full_name=data.name,
-            college=data.college,
+            college=norm_college,
             program=data.program,
             email=data.email,
             mobile=data.mobile,
@@ -149,7 +160,7 @@ def update_student_profile(student_id: int, data: MasterDataUpdate, current_user
         student.national_id = None
     else:
         student.name = data.name
-        student.college = data.college
+        student.college = norm_college
         student.program = data.program
         student.email = clean_excel_str(data.email)
         student.mobile = clean_excel_str(data.mobile)

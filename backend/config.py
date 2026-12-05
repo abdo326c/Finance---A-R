@@ -23,7 +23,7 @@ def get_dynamic_configs():
     defaults = {
         "VALID_TERMS": '["Fall", "Spring", "Summer"]',
         "VALID_STATUSES": '["Active", "Inactive", "Graduated", "Program Withdraw", "Semester Withdraw"]',
-        "VALID_COLLEGES": '["ENG", "BBA", "IT_CS", "BIO_TECH", "MOT", "EDU", "EXEC", "UNASSIGNED"]',
+        "VALID_COLLEGES": '["ENG", "BBA", "IT_CS", "BIO_TECH", "MOT", "EEE", "EDU", "EXEC", "UNASSIGNED"]',
         "VALID_LEVELS": '["UG", "PG"]',
         "VALID_ROLES": '["admin", "accountant", "operator", "viewer"]',
         "DEFAULT_YEAR": "2026",
