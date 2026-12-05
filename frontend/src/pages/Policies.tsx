@@ -22,6 +22,7 @@ interface PricingRow {
   academic_year: string;
   college: string;
   level: string;
+  cohort: string;
   price_per_hr: number | null;
   price_per_hr_usd: number | null;
   remedial_price_per_hr: number | null;
@@ -38,6 +39,7 @@ interface PricingResponse {
   active_tx_year: number;
   colleges: string[];
   levels: string[];
+  cohorts: string[];
   policies: PricingRow[];
 }
 
@@ -50,32 +52,36 @@ interface RecalcResult {
   skipped_missing_rate: number;
 }
 
-interface DraftCollegeRate {
-  ugEgp: string;
-  pgEgp: string;
-  pgRemEgp: string;
-  ugUsd: string;
-  pgUsd: string;
-  pgRemUsd: string;
+interface DraftUgRate {
+  egp: string;
+  usd: string;
   notes: string;
   updatedAt: string | null;
   updatedBy: string | null;
 }
 
-type DraftRateField = 'ugEgp' | 'pgEgp' | 'pgRemEgp' | 'ugUsd' | 'pgUsd' | 'pgRemUsd' | 'notes';
+interface DraftPgRate {
+  egp: string;
+  remEgp: string;
+  usd: string;
+  remUsd: string;
+  notes: string;
+  updatedAt: string | null;
+  updatedBy: string | null;
+}
 
-function emptyDraft(): DraftCollegeRate {
-  return {
-    ugEgp: '',
-    pgEgp: '',
-    pgRemEgp: '',
-    ugUsd: '',
-    pgUsd: '',
-    pgRemUsd: '',
-    notes: '',
-    updatedAt: null,
-    updatedBy: null,
-  };
+function emptyUgDraft(): DraftUgRate {
+  return { egp: '', usd: '', notes: '', updatedAt: null, updatedBy: null };
+}
+
+function emptyPgDraft(): DraftPgRate {
+  return { egp: '', remEgp: '', usd: '', remUsd: '', notes: '', updatedAt: null, updatedBy: null };
+}
+
+function formatCohortLabel(cohort: string): string {
+  if (cohort === 'ALL') return 'Default (All)';
+  if (cohort.startsWith('<')) return `Before ${cohort.slice(1)}`;
+  return `Cohort ${cohort}`;
 }
 
 export default function Policies() {
@@ -388,7 +394,10 @@ function TuitionPricePolicyTab({
   const usdRateInput = usdRateDraft ?? String(usdToEgp || 50);
   const [newYearInput, setNewYearInput] = useState('');
   const [colleges, setColleges] = useState<string[]>([]);
-  const [drafts, setDrafts] = useState<Record<string, DraftCollegeRate>>({});
+  const [cohorts, setCohorts] = useState<string[]>([]);
+  const [selectedCohort, setSelectedCohort] = useState<string>('');
+  const [ugDrafts, setUgDrafts] = useState<Record<string, Record<string, DraftUgRate>>>({});
+  const [pgDrafts, setPgDrafts] = useState<Record<string, DraftPgRate>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -402,33 +411,57 @@ function TuitionPricePolicyTab({
   const [reloadTick, setReloadTick] = useState(0);
 
   const applyPricingData = useCallback((data: PricingResponse) => {
+    const cohortList = data.cohorts?.length ? data.cohorts : ['ALL'];
     setColleges(data.colleges);
-    const nextDrafts: Record<string, DraftCollegeRate> = {};
-    for (const col of data.colleges) {
-      nextDrafts[col] = emptyDraft();
-    }
-    for (const p of data.policies) {
-      if (!nextDrafts[p.college]) {
-        nextDrafts[p.college] = emptyDraft();
+    setCohorts(cohortList);
+    setSelectedCohort((prev) => (prev && cohortList.includes(prev) ? prev : cohortList[0]));
+
+    const nextUg: Record<string, Record<string, DraftUgRate>> = {};
+    for (const coh of cohortList) {
+      nextUg[coh] = {};
+      for (const col of data.colleges) {
+        nextUg[coh][col] = emptyUgDraft();
       }
-      const entry = nextDrafts[p.college];
+    }
+
+    const nextPg: Record<string, DraftPgRate> = {};
+    for (const col of data.colleges) {
+      nextPg[col] = emptyPgDraft();
+    }
+
+    for (const p of data.policies) {
       if (p.level === 'UG') {
-        entry.ugEgp = p.price_per_hr != null && p.price_per_hr > 0 ? String(p.price_per_hr) : '';
-        entry.ugUsd = p.price_per_hr_usd != null && p.price_per_hr_usd > 0 ? String(p.price_per_hr_usd) : '';
+        const cohKey = p.cohort || 'ALL';
+        if (!nextUg[cohKey]) {
+          nextUg[cohKey] = {};
+          for (const col of data.colleges) nextUg[cohKey][col] = emptyUgDraft();
+        }
+        nextUg[cohKey][p.college] = {
+          egp: p.price_per_hr != null && p.price_per_hr > 0 ? String(p.price_per_hr) : '',
+          usd: p.price_per_hr_usd != null && p.price_per_hr_usd > 0 ? String(p.price_per_hr_usd) : '',
+          notes: p.notes || '',
+          updatedAt: p.updated_at,
+          updatedBy: p.updated_by,
+        };
       }
       if (p.level === 'PG') {
-        entry.pgEgp = p.price_per_hr != null && p.price_per_hr > 0 ? String(p.price_per_hr) : '';
-        entry.pgRemEgp = p.remedial_price_per_hr != null && p.remedial_price_per_hr > 0 ? String(p.remedial_price_per_hr) : '';
-        entry.pgUsd = p.price_per_hr_usd != null && p.price_per_hr_usd > 0 ? String(p.price_per_hr_usd) : '';
-        entry.pgRemUsd = p.remedial_price_per_hr_usd != null && p.remedial_price_per_hr_usd > 0 ? String(p.remedial_price_per_hr_usd) : '';
-      }
-      if (p.notes) entry.notes = p.notes;
-      if (p.updated_at && (!entry.updatedAt || p.updated_at > entry.updatedAt)) {
-        entry.updatedAt = p.updated_at;
-        entry.updatedBy = p.updated_by;
+        const prevPg = nextPg[p.college] || emptyPgDraft();
+        if (p.cohort === 'ALL' || !prevPg.updatedAt) {
+          nextPg[p.college] = {
+            egp: p.price_per_hr != null && p.price_per_hr > 0 ? String(p.price_per_hr) : '',
+            remEgp: p.remedial_price_per_hr != null && p.remedial_price_per_hr > 0 ? String(p.remedial_price_per_hr) : '',
+            usd: p.price_per_hr_usd != null && p.price_per_hr_usd > 0 ? String(p.price_per_hr_usd) : '',
+            remUsd: p.remedial_price_per_hr_usd != null && p.remedial_price_per_hr_usd > 0 ? String(p.remedial_price_per_hr_usd) : '',
+            notes: p.notes || '',
+            updatedAt: p.updated_at,
+            updatedBy: p.updated_by,
+          };
+        }
       }
     }
-    setDrafts(nextDrafts);
+
+    setUgDrafts(nextUg);
+    setPgDrafts(nextPg);
   }, []);
 
   useEffect(() => {
@@ -479,11 +512,26 @@ function TuitionPricePolicyTab({
     setNewYearInput('');
   };
 
-  const updateDraft = (college: string, field: DraftRateField, value: string) => {
-    setDrafts((prev) => ({
+  const activeCohort = selectedCohort || cohorts[0] || 'ALL';
+
+  const updateUgDraft = (cohort: string, college: string, field: 'egp' | 'usd' | 'notes', value: string) => {
+    setUgDrafts((prev) => ({
+      ...prev,
+      [cohort]: {
+        ...(prev[cohort] || {}),
+        [college]: {
+          ...((prev[cohort] && prev[cohort][college]) || emptyUgDraft()),
+          [field]: value,
+        },
+      },
+    }));
+  };
+
+  const updatePgDraft = (college: string, field: 'egp' | 'remEgp' | 'usd' | 'remUsd' | 'notes', value: string) => {
+    setPgDrafts((prev) => ({
       ...prev,
       [college]: {
-        ...(prev[college] || emptyDraft()),
+        ...(prev[college] || emptyPgDraft()),
         [field]: value,
       },
     }));
@@ -504,6 +552,7 @@ function TuitionPricePolicyTab({
     const items: Array<{
       college: string;
       level: string;
+      cohort: string;
       price_per_hr: number | null;
       price_per_hr_usd: number | null;
       remedial_price_per_hr: number | null;
@@ -511,48 +560,49 @@ function TuitionPricePolicyTab({
       notes: string | null;
     }> = [];
 
-    for (const col of colleges) {
-      const d = drafts[col];
-      if (!d) continue;
-
-      const ugEgp = parseRateField(d.ugEgp, `UG EGP rate for ${col}`);
-      const ugUsd = parseRateField(d.ugUsd, `UG USD rate for ${col}`);
-      const pgEgp = parseRateField(d.pgEgp, `PG EGP rate for ${col}`);
-      const pgRemEgp = parseRateField(d.pgRemEgp, `PG Remedial EGP rate for ${col}`);
-      const pgUsd = parseRateField(d.pgUsd, `PG USD rate for ${col}`);
-      const pgRemUsd = parseRateField(d.pgRemUsd, `PG Remedial USD rate for ${col}`);
-
-      if (
-        ugEgp === 'invalid' ||
-        ugUsd === 'invalid' ||
-        pgEgp === 'invalid' ||
-        pgRemEgp === 'invalid' ||
-        pgUsd === 'invalid' ||
-        pgRemUsd === 'invalid'
-      ) {
-        return;
+    for (const coh of cohorts) {
+      const colMap = ugDrafts[coh] || {};
+      for (const col of colleges) {
+        const u = colMap[col];
+        if (!u) continue;
+        const ugEgp = parseRateField(u.egp, `UG (${formatCohortLabel(coh)}) EGP rate for ${col}`);
+        const ugUsd = parseRateField(u.usd, `UG (${formatCohortLabel(coh)}) USD rate for ${col}`);
+        if (ugEgp === 'invalid' || ugUsd === 'invalid') return;
+        if (ugEgp !== null || ugUsd !== null) {
+          items.push({
+            college: col,
+            level: 'UG',
+            cohort: coh,
+            price_per_hr: ugEgp,
+            price_per_hr_usd: ugUsd,
+            remedial_price_per_hr: null,
+            remedial_price_per_hr_usd: null,
+            notes: u.notes.trim() || null,
+          });
+        }
       }
+    }
 
-      if (ugEgp !== null || ugUsd !== null) {
-        items.push({
-          college: col,
-          level: 'UG',
-          price_per_hr: ugEgp,
-          price_per_hr_usd: ugUsd,
-          remedial_price_per_hr: null,
-          remedial_price_per_hr_usd: null,
-          notes: d.notes.trim() || null,
-        });
+    for (const col of colleges) {
+      const p = pgDrafts[col];
+      if (!p) continue;
+      const pgEgp = parseRateField(p.egp, `PG EGP rate for ${col}`);
+      const pgRemEgp = parseRateField(p.remEgp, `PG Remedial EGP rate for ${col}`);
+      const pgUsd = parseRateField(p.usd, `PG USD rate for ${col}`);
+      const pgRemUsd = parseRateField(p.remUsd, `PG Remedial USD rate for ${col}`);
+      if (pgEgp === 'invalid' || pgRemEgp === 'invalid' || pgUsd === 'invalid' || pgRemUsd === 'invalid') {
+        return;
       }
       if (pgEgp !== null || pgUsd !== null || pgRemEgp !== null || pgRemUsd !== null) {
         items.push({
           college: col,
           level: 'PG',
+          cohort: 'ALL',
           price_per_hr: pgEgp,
           price_per_hr_usd: pgUsd,
           remedial_price_per_hr: pgRemEgp,
           remedial_price_per_hr_usd: pgRemUsd,
-          notes: d.notes.trim() || null,
+          notes: p.notes.trim() || null,
         });
       }
     }
@@ -658,7 +708,15 @@ function TuitionPricePolicyTab({
             <div className="form-group">
               <label>Academic Year</label>
               <div className="row-gap">
-                <select value={selectedAy} onChange={(e) => { setLoading(true); setSelectedAy(e.target.value); }} style={{ minWidth: '150px' }}>
+                <select
+                  value={selectedAy}
+                  onChange={(e) => {
+                    setLoading(true);
+                    setSelectedCohort('');
+                    setSelectedAy(e.target.value);
+                  }}
+                  style={{ minWidth: '150px' }}
+                >
                   {yearChoices.map((y) => (
                     <option key={y} value={y}>{y}</option>
                   ))}
@@ -787,6 +845,37 @@ function TuitionPricePolicyTab({
           </div>
         )}
 
+            <div className="pol-currency-bar">
+              <div className="pol-cohort-bar">
+                <span className="pol-cohort-label">UG Cohort:</span>
+                <div className="pol-currency-tabs" role="tablist" aria-label="UG admit year cohort">
+                  {cohorts.map((coh) => {
+                    const colMap = ugDrafts[coh] || {};
+                    const hasRates = colleges.some((c) => {
+                      const u = colMap[c];
+                      return u && (u.egp.trim() !== '' || u.usd.trim() !== '');
+                    });
+                    return (
+                      <button
+                        key={coh}
+                        type="button"
+                        role="tab"
+                        aria-selected={activeCohort === coh}
+                        className={`pol-currency-btn ${activeCohort === coh ? 'active' : ''}`}
+                        onClick={() => setSelectedCohort(coh)}
+                      >
+                        {formatCohortLabel(coh)}
+                        {hasRates && <span className="pol-cohort-dot" aria-hidden="true" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <span className="text-muted" style={{ fontSize: '0.78rem' }}>
+                Matches each UG student&apos;s Admit Year (e.g. 2021 uses Before 2023). Save stores all cohorts together.
+              </span>
+            </div>
+
         {loading ? (
           <div style={{ display: 'flex', justifyContent: 'center', padding: '28px' }}>
             <span className="spinner-large" />
@@ -797,22 +886,26 @@ function TuitionPricePolicyTab({
               <thead>
                 <tr>
                   <th>College</th>
-                  <th>UG Rate / CH ({currencyTab})</th>
+                  <th>UG Rate / CH &mdash; {formatCohortLabel(activeCohort)} ({currencyTab})</th>
                   <th>PG Rate / CH ({currencyTab})</th>
                   <th>PG Remedial / CH ({currencyTab})</th>
-                  <th>Notes</th>
+                  <th>Notes ({formatCohortLabel(activeCohort)})</th>
                   <th>Last Updated</th>
                 </tr>
               </thead>
               <tbody>
                 {colleges.map((col) => {
-                  const row = drafts[col] || emptyDraft();
-                  const ugField: DraftRateField = currencyTab === 'EGP' ? 'ugEgp' : 'ugUsd';
-                  const pgField: DraftRateField = currencyTab === 'EGP' ? 'pgEgp' : 'pgUsd';
-                  const remField: DraftRateField = currencyTab === 'EGP' ? 'pgRemEgp' : 'pgRemUsd';
-                  const ugVal = row[ugField];
-                  const pgVal = row[pgField];
-                  const remVal = row[remField];
+                  const ugRow = (ugDrafts[activeCohort] && ugDrafts[activeCohort][col]) || emptyUgDraft();
+                  const pgRow = pgDrafts[col] || emptyPgDraft();
+                  const ugField = currencyTab === 'EGP' ? 'egp' : 'usd';
+                  const pgField = currencyTab === 'EGP' ? 'egp' : 'usd';
+                  const remField = currencyTab === 'EGP' ? 'remEgp' : 'remUsd';
+                  const ugVal = ugRow[ugField];
+                  const pgVal = pgRow[pgField];
+                  const remVal = pgRow[remField];
+                  const noteVal = ugRow.notes || pgRow.notes;
+                  const lastAt = ugRow.updatedAt || pgRow.updatedAt;
+                  const lastBy = ugRow.updatedAt ? ugRow.updatedBy : pgRow.updatedBy;
                   const step = currencyTab === 'EGP' ? '50' : '5';
                   return (
                     <tr key={col}>
@@ -826,7 +919,7 @@ function TuitionPricePolicyTab({
                             className="pol-rate-input"
                             placeholder="Not set"
                             value={ugVal}
-                            onChange={(e) => updateDraft(col, ugField, e.target.value)}
+                            onChange={(e) => updateUgDraft(activeCohort, col, ugField, e.target.value)}
                           />
                         ) : (
                           <span className="numeric">{ugVal ? `${Number(ugVal).toLocaleString()} ${currencyTab}` : '—'}</span>
@@ -841,7 +934,7 @@ function TuitionPricePolicyTab({
                             className="pol-rate-input"
                             placeholder="Not set"
                             value={pgVal}
-                            onChange={(e) => updateDraft(col, pgField, e.target.value)}
+                            onChange={(e) => updatePgDraft(col, pgField, e.target.value)}
                           />
                         ) : (
                           <span className="numeric">{pgVal ? `${Number(pgVal).toLocaleString()} ${currencyTab}` : '—'}</span>
@@ -856,7 +949,7 @@ function TuitionPricePolicyTab({
                             className="pol-rate-input"
                             placeholder="Optional"
                             value={remVal}
-                            onChange={(e) => updateDraft(col, remField, e.target.value)}
+                            onChange={(e) => updatePgDraft(col, remField, e.target.value)}
                           />
                         ) : (
                           <span className="numeric">{remVal ? `${Number(remVal).toLocaleString()} ${currencyTab}` : '—'}</span>
@@ -867,16 +960,16 @@ function TuitionPricePolicyTab({
                           <input
                             type="text"
                             placeholder="Optional note..."
-                            value={row.notes}
-                            onChange={(e) => updateDraft(col, 'notes', e.target.value)}
+                            value={ugRow.notes}
+                            onChange={(e) => updateUgDraft(activeCohort, col, 'notes', e.target.value)}
                           />
                         ) : (
-                          <span>{row.notes || '—'}</span>
+                          <span>{noteVal || '—'}</span>
                         )}
                       </td>
                       <td className="text-muted" style={{ fontSize: '0.78rem', whiteSpace: 'nowrap' }}>
-                        {row.updatedAt
-                          ? `${new Date(row.updatedAt).toLocaleDateString()}${row.updatedBy ? ` (${row.updatedBy})` : ''}`
+                        {lastAt
+                          ? `${new Date(lastAt).toLocaleDateString()}${lastBy ? ` (${lastBy})` : ''}`
                           : '—'}
                       </td>
                     </tr>

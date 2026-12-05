@@ -172,6 +172,7 @@ def migrate_via_turso_http(turso_url: str, auth_token: str) -> None:
             ("price_per_hr_usd", "FLOAT"),
             ("remedial_price_per_hr", "FLOAT"),
             ("remedial_price_per_hr_usd", "FLOAT"),
+            ("cohort", "TEXT NOT NULL DEFAULT 'ALL'"),
         ]),
     ):
         cols_res = _execute_turso_http(
@@ -190,6 +191,9 @@ def migrate_via_turso_http(turso_url: str, auth_token: str) -> None:
                 for col, ctype in new_cols
                 if col not in col_names
             ]
+            if tbl_name == "tuition_price_policies":
+                alters.append({"sql": "DROP INDEX IF EXISTS ux_tuition_policy_yr_col_lvl"})
+                alters.append({"sql": "CREATE UNIQUE INDEX IF NOT EXISTS ux_tuition_policy_yr_col_lvl_coh ON tuition_price_policies (academic_year, college, level, cohort)"})
             if alters:
                 _execute_turso_http(pipeline_url, auth_token, alters)
 

@@ -83,6 +83,8 @@ def get_student_profile(student_id: int, current_user = Depends(get_current_user
     rate_target = SimpleNamespace(
         college=merged["college"],
         level=local_student.level if local_student else None,
+        nationality=local_student.nationality if local_student else None,
+        admit_year=merged.get("admit_year"),
         price_per_hr=merged["price_per_hr"],
         use_custom_rate=bool(getattr(local_student, "use_custom_rate", False)) if local_student else False,
     )

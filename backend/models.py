@@ -357,6 +357,7 @@ class TuitionPricePolicy(Base):
     academic_year = Column(String, nullable=False)
     college       = Column(String, nullable=False)
     level         = Column(String, nullable=False)
+    cohort        = Column(String, nullable=False, default="ALL", server_default="ALL")
     price_per_hr  = Column(Float, nullable=False, default=0.0)
     price_per_hr_usd = Column(Float, nullable=True)
     remedial_price_per_hr = Column(Float, nullable=True)
@@ -391,7 +392,7 @@ Index("ix_dispute_student",     DisputeLog.student_id)
 Index("ix_del_batch_at",        DeletedBatchLog.deleted_at)
 Index("ix_audit_created_at",    AuditLog.created_at)
 Index("ix_audit_user_action",   AuditLog.username, AuditLog.action)
-Index("ux_tuition_policy_yr_col_lvl", TuitionPricePolicy.academic_year, TuitionPricePolicy.college, TuitionPricePolicy.level, unique=True)
+Index("ux_tuition_policy_yr_col_lvl_coh", TuitionPricePolicy.academic_year, TuitionPricePolicy.college, TuitionPricePolicy.level, TuitionPricePolicy.cohort, unique=True)
 Index("ix_tuition_policy_yr", TuitionPricePolicy.academic_year)
 
 
@@ -446,6 +447,10 @@ def run_migrations():
                 for col_name in ("price_per_hr_usd", "remedial_price_per_hr", "remedial_price_per_hr_usd"):
                     if col_name not in pol_cols:
                         conn.execute(text(f"ALTER TABLE tuition_price_policies ADD COLUMN {col_name} FLOAT NULL"))
+                if "cohort" not in pol_cols:
+                    conn.execute(text("ALTER TABLE tuition_price_policies ADD COLUMN cohort VARCHAR NOT NULL DEFAULT 'ALL'"))
+                conn.execute(text("DROP INDEX IF EXISTS ux_tuition_policy_yr_col_lvl"))
+                conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ux_tuition_policy_yr_col_lvl_coh ON tuition_price_policies (academic_year, college, level, cohort)"))
             
             # Enable pg_trgm for fast ILIKE searches (if PostgreSQL)
             if "postgres" in DB_URL:

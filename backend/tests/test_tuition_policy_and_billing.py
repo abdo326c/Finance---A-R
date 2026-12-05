@@ -772,3 +772,89 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
         self.assertEqual(dash["metrics"]["gross_billed"], 160000.0)
         self.assertEqual(dash["metrics"]["total_payments"], 60000.0)
         self.assertEqual(dash["metrics"]["net_balance"], 100000.0)
+
+    def test_06_ug_cohort_pricing_resolution_and_billing(self):
+        admin_hdr = self._auth_header("policy_admin@nu.edu.eg", "AdminPass123!")
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+
+        self.client.put(
+            "/api/lookups/active-period",
+            headers=admin_hdr,
+            json={"academic_year": "2026/2027", "term": "Fall"},
+        )
+
+        # Verify GET /api/policies/pricing returns default cohorts for 2026/2027
+        r_get = self.client.get("/api/policies/pricing?academic_year=2026/2027", headers=editor_hdr)
+        self.assertEqual(r_get.status_code, 200, r_get.content)
+        self.assertEqual(r_get.json()["cohorts"], ["2026", "2025", "2024", "2023", "<2023", "ALL"])
+
+        # Save distinct UG cohort rates for ENG in 2026/2027
+        r_save = self.client.put(
+            "/api/policies/pricing",
+            headers=admin_hdr,
+            json={
+                "academic_year": "2026/2027",
+                "items": [
+                    {"college": "ENG", "level": "UG", "cohort": "2026", "price_per_hr": 6000.0, "price_per_hr_usd": 300.0},
+                    {"college": "ENG", "level": "UG", "cohort": "2025", "price_per_hr": 5500.0},
+                    {"college": "ENG", "level": "UG", "cohort": "2024", "price_per_hr": 5000.0},
+                    {"college": "ENG", "level": "UG", "cohort": "2023", "price_per_hr": 4500.0},
+                    {"college": "ENG", "level": "UG", "cohort": "<2023", "price_per_hr": 4000.0},
+                ],
+            },
+        )
+        self.assertEqual(r_save.status_code, 200, r_save.content)
+        self.assertEqual(r_save.json()["saved_count"], 5)
+
+        with SessionLocal() as db:
+            db.add_all([
+                Student(id=950001, name="Cohort 2026 EG", college="ENG", level="UG", nationality="Egyptian", admit_year=2026, price_per_hr=0.0),
+                Student(id=950002, name="Cohort 2026 USD", college="ENG", level="UG", nationality="Saudi", admit_year=2026, price_per_hr=0.0),
+                Student(id=950003, name="Cohort 2024 EG", college="ENG", level="UG", nationality="Egyptian", admit_year=2024, price_per_hr=0.0),
+                Student(id=950004, name="Cohort 2021 EG", college="ENG", level="UG", nationality="Egyptian", admit_year=2021, price_per_hr=0.0),
+                Student(id=950005, name="Cohort 2020 EG", college="ENG", level="UG", nationality="Egyptian", admit_year=2020, price_per_hr=0.0),
+            ])
+            db.commit()
+
+        r_up = self.client.post(
+            "/api/bulk/upload",
+            headers=editor_hdr,
+            data={"b_type": "Bulk Invoices (Tuition)", "use_active_period": "true"},
+            files={"file": ("cohorts.xlsx", _excel_bytes([
+                {"ID": 950001, "Hours": 10, "Remedial_Hours": 0, "Date": "2026-09-15"},
+                {"ID": 950002, "Hours": 10, "Remedial_Hours": 0, "Date": "2026-09-15"},
+                {"ID": 950003, "Hours": 10, "Remedial_Hours": 0, "Date": "2026-09-15"},
+                {"ID": 950004, "Hours": 10, "Remedial_Hours": 0, "Date": "2026-09-15"},
+                {"ID": 950005, "Hours": 10, "Remedial_Hours": 0, "Date": "2026-09-15"},
+            ]), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        )
+        self.assertEqual(r_up.status_code, 200, r_up.content)
+        self.assertEqual(r_up.json()["invoiced_count"], 5)
+
+        self.assertEqual(self._ledger_totals(950001, "Fall", 2026), (10.0, 60000.0, 0.0))
+        self.assertEqual(self._ledger_totals(950002, "Fall", 2026), (10.0, 3000.0, 0.0))
+        self.assertEqual(self._ledger_totals(950003, "Fall", 2026), (10.0, 50000.0, 0.0))
+        self.assertEqual(self._ledger_totals(950004, "Fall", 2026), (10.0, 40000.0, 0.0))
+        self.assertEqual(self._ledger_totals(950005, "Fall", 2026), (10.0, 40000.0, 0.0))
+
+        # Update only <2023 rate (4000 -> 4200) and recalculate Fall 2026
+        r_upd = self.client.put(
+            "/api/policies/pricing",
+            headers=admin_hdr,
+            json={
+                "academic_year": "2026/2027",
+                "items": [{"college": "ENG", "level": "UG", "cohort": "<2023", "price_per_hr": 4200.0}],
+            },
+        )
+        self.assertEqual(r_upd.status_code, 200)
+
+        r_rec = self.client.post(
+            "/api/policies/pricing/recalculate-term",
+            headers=admin_hdr,
+            json={"academic_year": "2026/2027", "term": "Fall"},
+        )
+        self.assertEqual(r_rec.status_code, 200, r_rec.content)
+        self.assertEqual(self._ledger_totals(950001, "Fall", 2026), (10.0, 60000.0, 0.0))
+        self.assertEqual(self._ledger_totals(950003, "Fall", 2026), (10.0, 50000.0, 0.0))
+        self.assertEqual(self._ledger_totals(950004, "Fall", 2026), (10.0, 42000.0, 0.0))
+        self.assertEqual(self._ledger_totals(950005, "Fall", 2026), (10.0, 42000.0, 0.0))

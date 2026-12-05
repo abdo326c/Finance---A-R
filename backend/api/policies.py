@@ -15,9 +15,11 @@ from helpers import (
     TUITION_TX_TYPES,
     academic_year_label_to_tx_year,
     build_scholarship_recalc_transactions,
+    default_cohorts_for_academic_year,
     get_active_academic_period,
     load_policy_map_for_year,
     normalize_academic_year_label,
+    normalize_cohort_key,
     normalize_student_level,
     resolve_student_tuition_rates,
 )
@@ -44,6 +46,7 @@ ALLOWED_POLICY_EXTS = (".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".png",
 class PricePolicyItem(BaseModel):
     college: str
     level: str
+    cohort: str = "ALL"
     price_per_hr: Optional[float] = None
     price_per_hr_usd: Optional[float] = None
     remedial_price_per_hr: Optional[float] = None
@@ -95,9 +98,17 @@ def get_pricing_policies(
     rows = (
         db.query(TuitionPricePolicy)
         .filter(TuitionPricePolicy.academic_year == ay_label)
-        .order_by(TuitionPricePolicy.college.asc(), TuitionPricePolicy.level.asc())
+        .order_by(TuitionPricePolicy.college.asc(), TuitionPricePolicy.level.asc(), TuitionPricePolicy.cohort.asc())
         .all()
     )
+
+    default_cohorts = default_cohorts_for_academic_year(ay_label)
+    saved_cohorts = [normalize_cohort_key(getattr(p, "cohort", "ALL")) for p in rows]
+    extra_cohorts = sorted(
+        {c for c in saved_cohorts if c not in default_cohorts},
+        reverse=True,
+    )
+    cohorts = [c for c in default_cohorts if c != "ALL"] + extra_cohorts + ["ALL"]
 
     return {
         "academic_year": ay_label,
@@ -106,12 +117,14 @@ def get_pricing_policies(
         "active_tx_year": active_period["tx_year"],
         "colleges": colleges,
         "levels": levels,
+        "cohorts": cohorts,
         "policies": [
             {
                 "id": p.id,
                 "academic_year": p.academic_year,
                 "college": p.college,
                 "level": p.level,
+                "cohort": normalize_cohort_key(getattr(p, "cohort", "ALL")),
                 "price_per_hr": float(p.price_per_hr) if (p.price_per_hr is not None and float(p.price_per_hr) > 0) else None,
                 "price_per_hr_usd": float(p.price_per_hr_usd) if (getattr(p, "price_per_hr_usd", None) is not None and float(p.price_per_hr_usd) > 0) else None,
                 "remedial_price_per_hr": float(p.remedial_price_per_hr) if (getattr(p, "remedial_price_per_hr", None) is not None and float(p.remedial_price_per_hr) > 0) else None,
@@ -145,7 +158,7 @@ def upsert_pricing_policies(
         .all()
     )
     existing_map = {
-        (p.college.strip().upper(), p.level.strip().upper()): p
+        (p.college.strip().upper(), p.level.strip().upper(), normalize_cohort_key(getattr(p, "cohort", "ALL"))): p
         for p in existing_rows
     }
 
@@ -159,6 +172,10 @@ def upsert_pricing_policies(
         lvl_norm = normalize_student_level(item.level) or (item.level or "").strip().upper()
         if lvl_norm not in valid_levels:
             raise HTTPException(status_code=400, detail=f"Invalid level '{item.level}'.")
+        try:
+            cohort_key = normalize_cohort_key(item.cohort)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         for rate_val in (
             item.price_per_hr,
@@ -179,7 +196,7 @@ def upsert_pricing_policies(
             r = round(float(v), 2)
             return r if r > 0 else None
 
-        existing = existing_map.get((col_key, lvl_norm))
+        existing = existing_map.get((col_key, lvl_norm, cohort_key))
         if existing:
             if "price_per_hr" in fields_set:
                 existing.price_per_hr = round(float(item.price_per_hr), 2) if item.price_per_hr and item.price_per_hr > 0 else 0.0
@@ -198,6 +215,7 @@ def upsert_pricing_policies(
                 academic_year=ay_label,
                 college=canonical_college,
                 level=lvl_norm,
+                cohort=cohort_key,
                 price_per_hr=round(float(item.price_per_hr), 2) if item.price_per_hr and item.price_per_hr > 0 else 0.0,
                 price_per_hr_usd=_norm_opt(item.price_per_hr_usd),
                 remedial_price_per_hr=_norm_opt(item.remedial_price_per_hr),
@@ -207,7 +225,7 @@ def upsert_pricing_policies(
                 updated_at=now_utc,
             )
             db.add(new_policy)
-            existing_map[(col_key, lvl_norm)] = new_policy
+            existing_map[(col_key, lvl_norm, cohort_key)] = new_policy
         saved_count += 1
 
     write_audit(
@@ -254,7 +272,10 @@ def copy_pricing_policies(
         .filter(TuitionPricePolicy.academic_year == tgt_ay)
         .all()
     )
-    tgt_map = {(p.college.strip().upper(), p.level.strip().upper()): p for p in tgt_rows}
+    tgt_map = {
+        (p.college.strip().upper(), p.level.strip().upper(), normalize_cohort_key(getattr(p, "cohort", "ALL"))): p
+        for p in tgt_rows
+    }
 
     factor = 1.0 + (float(req.percent_change or 0.0) / 100.0)
     if factor < 0:
@@ -264,7 +285,8 @@ def copy_pricing_policies(
     copied_count = 0
 
     for src in src_rows:
-        key = (src.college.strip().upper(), src.level.strip().upper())
+        src_cohort = normalize_cohort_key(getattr(src, "cohort", "ALL"))
+        key = (src.college.strip().upper(), src.level.strip().upper(), src_cohort)
         new_price = round(float(src.price_per_hr) * factor, 2) if (src.price_per_hr is not None and float(src.price_per_hr) > 0) else 0.0
         new_usd = round(float(src.price_per_hr_usd) * factor, 2) if (getattr(src, "price_per_hr_usd", None) is not None and float(src.price_per_hr_usd) > 0) else None
         new_rem = round(float(src.remedial_price_per_hr) * factor, 2) if (getattr(src, "remedial_price_per_hr", None) is not None and float(src.remedial_price_per_hr) > 0) else None
@@ -286,6 +308,7 @@ def copy_pricing_policies(
                     academic_year=tgt_ay,
                     college=src.college,
                     level=src.level,
+                    cohort=src_cohort,
                     price_per_hr=new_price,
                     price_per_hr_usd=new_usd,
                     remedial_price_per_hr=new_rem,
@@ -323,7 +346,7 @@ def delete_pricing_policy(
     if not policy:
         raise HTTPException(status_code=404, detail="Price policy entry not found")
 
-    detail = f"{policy.academic_year} {policy.college} ({policy.level}) = {policy.price_per_hr}"
+    detail = f"{policy.academic_year} {policy.college} ({policy.level} cohort={getattr(policy, 'cohort', 'ALL')}) = {policy.price_per_hr}"
     db.delete(policy)
     write_audit(db, current_user.username, "DELETE_PRICE_POLICY", f"policy_id={policy_id}", detail)
     db.commit()

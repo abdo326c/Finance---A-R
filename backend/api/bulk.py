@@ -703,6 +703,7 @@ def process_bulk_upload(
                     college=eff_college,
                     level=student.level,
                     nationality=eff_nationality,
+                    admit_year=student.admit_year,
                     price_per_hr=student.price_per_hr,
                     use_custom_rate=bool(getattr(student, "use_custom_rate", False)),
                 )
@@ -714,7 +715,7 @@ def process_bulk_upload(
             if regular_hours > 0 and regular_rate is None:
                 orig["Error Reason"] = (
                     f"Missing {currency} tuition rate for college '{eff_college}' "
-                    f"level '{student.level or 'UNSET'}' in {ay_label}"
+                    f"level '{student.level or 'UNSET'}' cohort '{student.admit_year or 'UNSET'}' in {ay_label}"
                 )
                 failed.append(orig)
                 continue
@@ -935,6 +936,8 @@ def process_bulk_upload(
                     rate_target = SimpleNamespace(
                         college=eff_college,
                         level=st_obj.level,
+                        nationality=st_obj.nationality,
+                        admit_year=st_obj.admit_year,
                         price_per_hr=st_obj.price_per_hr,
                         use_custom_rate=bool(getattr(st_obj, "use_custom_rate", False)),
                     )
@@ -1226,6 +1229,8 @@ def preview_power_campus(
                 rate_target = SimpleNamespace(
                     college=merged_student["college"],
                     level=student.level if student else None,
+                    nationality=student.nationality if student else None,
+                    admit_year=merged_student.get("admit_year"),
                     price_per_hr=student_rate,
                     use_custom_rate=bool(getattr(student, "use_custom_rate", False)) if student else False,
                 )
