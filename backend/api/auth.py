@@ -125,6 +125,7 @@ class Token(BaseModel):
     access_token: str
     token_type: str
     user_role: str
+    payments_role: Optional[str] = None
     username: str
 
 
@@ -320,10 +321,15 @@ def login_for_access_token(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Your account does not have an assigned role yet. Contact an administrator.",
         )
-    if role_level(user.role) == 0:
+    if role_level(user.ar_role) == 0:
+        detail = (
+            "Your account has access to Student Payments Database only and does not have access to Finance A/R. Contact an administrator."
+            if role_level(user.payments_role) > 0
+            else "Your account does not have an assigned role yet. Contact an administrator."
+        )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Your account does not have an assigned role yet. Contact an administrator.",
+            detail=detail,
         )
 
     # Transparently upgrade legacy bcrypt/SHA-256 hashes to Fawry Query's canonical scrypt format
@@ -333,20 +339,26 @@ def login_for_access_token(
         auth_store.update_login_success(login.id)
 
     access_token = create_access_token(
-        data={"sub": user.email, "role": user.role, "uid": str(user.id), "tv": user.token_version},
+        data={"sub": user.email, "role": user.ar_role, "uid": str(user.id), "tv": user.token_version},
         expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
     )
     return {
         "access_token": access_token,
         "token_type": "bearer",
-        "user_role": user.role,
+        "user_role": user.ar_role,
+        "payments_role": user.payments_role,
         "username": user.email,
     }
 
 
 @router.get("/me")
 def read_users_me(current_user: AuthUser = Depends(get_current_user)):
-    return {"username": current_user.email, "role": current_user.role}
+    return {
+        "username": current_user.email,
+        "role": current_user.ar_role,
+        "ar_role": current_user.ar_role,
+        "payments_role": current_user.payments_role,
+    }
 
 
 @router.post("/logout")
@@ -393,7 +405,7 @@ def change_password(request: Request, req: ChangePasswordRequest, db: Session = 
         raise HTTPException(status_code=401, detail="Invalid email or current password")
 
     user = auth_store.resolve_auth_user(login)
-    if not user.is_active or role_level(user.role) == 0:
+    if not user.is_active or (role_level(user.ar_role) == 0 and role_level(user.payments_role) == 0):
         raise HTTPException(status_code=403, detail="Account is inactive or has no assigned role.")
 
     _clear_user_lockout(auth_store, user_key)
@@ -403,14 +415,15 @@ def change_password(request: Request, req: ChangePasswordRequest, db: Session = 
     db.commit()
 
     fresh_token = create_access_token(
-        data={"sub": user.email, "role": user.role, "uid": str(user.id), "tv": int(new_tv or 0)},
+        data={"sub": user.email, "role": user.ar_role, "uid": str(user.id), "tv": int(new_tv or 0)},
         expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
     )
     return {
         "message": "Password changed successfully",
         "access_token": fresh_token,
         "token_type": "bearer",
-        "user_role": user.role,
+        "user_role": user.ar_role,
+        "payments_role": user.payments_role,
         "username": user.email,
     }
 
@@ -421,6 +434,11 @@ class SsoExchangeRequest(BaseModel):
 
 @router.post("/sso/issue")
 def issue_sso_ticket(current_user: AuthUser = Depends(get_current_user)):
+    if role_level(current_user.payments_role) == 0:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account does not have access to Student Payments Database. Contact an administrator.",
+        )
     ticket = get_auth_store().create_sso_ticket(
         user_id=str(current_user.id),
         email=current_user.email,
@@ -484,20 +502,26 @@ def exchange_sso_ticket(request: Request, req: SsoExchangeRequest):
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Your account does not have an assigned role yet. Contact an administrator.",
         )
-    if role_level(user.role) == 0:
+    if role_level(user.ar_role) == 0:
+        detail = (
+            "Your account has access to Student Payments Database only and does not have access to Finance A/R. Contact an administrator."
+            if role_level(user.payments_role) > 0
+            else "Your account does not have an assigned role yet. Contact an administrator."
+        )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Your account does not have an assigned role yet. Contact an administrator.",
+            detail=detail,
         )
 
     auth_store.update_login_success(login.id)
     access_token = create_access_token(
-        data={"sub": user.email, "role": user.role, "uid": str(user.id), "tv": user.token_version},
+        data={"sub": user.email, "role": user.ar_role, "uid": str(user.id), "tv": user.token_version},
         expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
     )
     return {
         "access_token": access_token,
         "token_type": "bearer",
-        "user_role": user.role,
+        "user_role": user.ar_role,
+        "payments_role": user.payments_role,
         "username": user.email,
     }

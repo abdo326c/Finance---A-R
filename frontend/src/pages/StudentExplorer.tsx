@@ -5,7 +5,7 @@ import './StudentExplorer.css';
 import { api } from '../utils/api';
 import { useLookups } from '../context/useLookups';
 import { useToast } from '../context/useToast';
-import { isEditorOrAdmin } from '../utils/auth';
+import { hasPaymentsAccess, isEditorOrAdmin } from '../utils/auth';
 import { switchToFawryApp } from '../utils/sso';
 import { getApiErrorMessage } from '../utils/apiError';
 import PageHeader from '../components/PageHeader';
@@ -372,19 +372,21 @@ export default function StudentExplorer() {
                     <Calculator size={14} /> Post Transaction
                   </button>
                 )}
-                <button
-                  type="button"
-                  className="btn-secondary btn-sm"
-                  onClick={async () => {
-                    try {
-                      await switchToFawryApp(profile.student.id);
-                    } catch (err: unknown) {
-                      toast.error(getApiErrorMessage(err, 'Unable to open student in Student Payments Database.'));
-                    }
-                  }}
-                >
-                  <ArrowUpRight size={14} /> View Fawry Payments
-                </button>
+                {hasPaymentsAccess() && (
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    onClick={async () => {
+                      try {
+                        await switchToFawryApp(profile.student.id);
+                      } catch (err: unknown) {
+                        toast.error(getApiErrorMessage(err, 'Unable to open student in Student Payments Database.'));
+                      }
+                    }}
+                  >
+                    <ArrowUpRight size={14} /> View Fawry Payments
+                  </button>
+                )}
               </div>
               <button
                 type="button"

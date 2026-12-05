@@ -11,7 +11,14 @@ import io
 
 from models import get_db, Student, StudentScholarship, AuditLog, write_audit, get_static_lookups
 from api.auth import get_current_user, require_admin, hash_pw
-from auth_store import PRIMARY_ADMIN_EMAIL, VALID_ROLES, get_auth_store, normalize_role
+from auth_store import (
+    PRIMARY_ADMIN_EMAIL,
+    VALID_APP_ROLES,
+    VALID_ROLES,
+    compute_legacy_role,
+    get_auth_store,
+    normalize_role,
+)
 import fawry_bridge
 from export_utils import dataframe_to_compressed_excel
 from security import read_upload_bounded
@@ -19,16 +26,21 @@ from security import read_upload_bounded
 logger = logging.getLogger(__name__)
 
 VALID_USER_ROLES = set(VALID_ROLES)
+VALID_APP_ROLE_SET = set(VALID_APP_ROLES)
 
 router = APIRouter()
 
 class UserCreate(BaseModel):
     username: str
     password: str
-    role: str
+    role: Optional[str] = None
+    ar_role: Optional[str] = None
+    payments_role: Optional[str] = None
 
 class UserUpdate(BaseModel):
-    role: str
+    role: Optional[str] = None
+    ar_role: Optional[str] = None
+    payments_role: Optional[str] = None
     is_active: bool
     password: Optional[str] = None
 
@@ -42,9 +54,13 @@ def create_user(data: UserCreate, current_user = Depends(require_admin), db: Ses
     if not norm_email or "@" not in norm_email:
         raise HTTPException(status_code=400, detail="Valid email is required")
 
-    norm_role = normalize_role(data.role)
-    if norm_role not in VALID_USER_ROLES:
-        raise HTTPException(status_code=400, detail=f"Invalid role. Must be one of: {', '.join(sorted(VALID_USER_ROLES))}")
+    fallback_role = data.role if data.role is not None else "viewer"
+    eff_ar = normalize_role(data.ar_role if data.ar_role is not None else fallback_role)
+    eff_pay = normalize_role(data.payments_role if data.payments_role is not None else fallback_role)
+    if eff_ar not in VALID_APP_ROLE_SET or eff_pay not in VALID_APP_ROLE_SET:
+        raise HTTPException(status_code=400, detail=f"Invalid role. Must be one of: {', '.join(VALID_APP_ROLES)}")
+    if eff_ar == "none" and eff_pay == "none":
+        raise HTTPException(status_code=400, detail="Assign at least one app role (Finance A/R or Payments).")
     if len(data.password or "") < 8:
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
 
@@ -55,59 +71,103 @@ def create_user(data: UserCreate, current_user = Depends(require_admin), db: Ses
     if auth_store.get_login_by_email(norm_email):
         raise HTTPException(status_code=400, detail="Email already exists")
 
-    auth_store.create_user(norm_email, hash_pw(data.password), norm_role, current_user.email)
-    write_audit(db, current_user.username, "CREATE_USER", f"username={norm_email}", f"Created new user with role={norm_role}")
+    legacy_role = compute_legacy_role(eff_pay, eff_ar)
+    auth_store.create_user(
+        norm_email,
+        hash_pw(data.password),
+        legacy_role,
+        current_user.email,
+        ar_role=eff_ar,
+        payments_role=eff_pay,
+    )
+    write_audit(
+        db,
+        current_user.username,
+        "CREATE_USER",
+        f"username={norm_email}",
+        f"Created user (ar_role={eff_ar}, payments_role={eff_pay})",
+    )
     db.commit()
     return {"message": "User created successfully"}
 
 @router.put("/users/{user_id}")
 def update_user(user_id: str, data: UserUpdate, current_user = Depends(require_admin), db: Session = Depends(get_db)):
-    norm_role = normalize_role(data.role)
-    if norm_role not in VALID_USER_ROLES:
-        raise HTTPException(status_code=400, detail=f"Invalid role. Must be one of: {', '.join(sorted(VALID_USER_ROLES))}")
-
     auth_store = get_auth_store()
     record = auth_store.get_user_by_id_or_email(user_id)
     if not record:
         raise HTTPException(status_code=404, detail="User not found")
+
+    stored_ar = normalize_role(record.ar_role if record.ar_role is not None else record.role)
+    stored_pay = normalize_role(record.payments_role if record.payments_role is not None else record.role)
+    if stored_ar not in VALID_APP_ROLE_SET:
+        stored_ar = "viewer"
+    if stored_pay not in VALID_APP_ROLE_SET:
+        stored_pay = "viewer"
+
+    eff_ar = normalize_role(
+        data.ar_role if data.ar_role is not None else (data.role if data.role is not None else stored_ar)
+    )
+    eff_pay = normalize_role(
+        data.payments_role if data.payments_role is not None else (data.role if data.role is not None else stored_pay)
+    )
+    if eff_ar not in VALID_APP_ROLE_SET or eff_pay not in VALID_APP_ROLE_SET:
+        raise HTTPException(status_code=400, detail=f"Invalid role. Must be one of: {', '.join(VALID_APP_ROLES)}")
+    if data.is_active and eff_ar == "none" and eff_pay == "none":
+        raise HTTPException(
+            status_code=400,
+            detail="Assign at least one app role (Finance A/R or Payments) or deactivate the account.",
+        )
 
     target_email = record.email.lower().strip()
     is_primary = target_email == PRIMARY_ADMIN_EMAIL
     if is_primary:
         if data.password is not None and data.password != "" and current_user.email.lower().strip() != PRIMARY_ADMIN_EMAIL:
             raise HTTPException(status_code=403, detail="Only the primary admin can change the primary admin account password.")
-        if not data.is_active or norm_role != "admin":
+        if not data.is_active or eff_ar != "admin" or eff_pay != "admin":
             raise HTTPException(status_code=400, detail="Primary Admin account cannot be deactivated or demoted.")
 
-    if target_email == current_user.email.lower().strip() and (not data.is_active or norm_role != "admin"):
+    if target_email == current_user.email.lower().strip() and (not data.is_active or eff_ar != "admin"):
         raise HTTPException(status_code=400, detail="You cannot deactivate or demote your own admin account.")
 
     resolved_current = auth_store.resolve_auth_user(record)
-    if resolved_current.role == "admin" and resolved_current.is_active and (norm_role != "admin" or not data.is_active):
-        if auth_store.count_other_active_admins(target_email) == 0:
-            raise HTTPException(status_code=400, detail="Cannot remove or deactivate the last active admin.")
+    if resolved_current.ar_role == "admin" and resolved_current.is_active and (eff_ar != "admin" or not data.is_active):
+        if auth_store.count_other_active_admins(target_email, app="ar") == 0:
+            raise HTTPException(status_code=400, detail="Cannot remove or deactivate the last active Finance A/R admin.")
+    if resolved_current.payments_role == "admin" and resolved_current.is_active and (eff_pay != "admin" or not data.is_active):
+        if auth_store.count_other_active_admins(target_email, app="payments") == 0:
+            raise HTTPException(status_code=400, detail="Cannot remove or deactivate the last active Payments admin.")
 
     if data.password is not None and data.password != "":
         if len(data.password) < 8:
             raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
 
     should_revoke = (
-        norm_role != resolved_current.role
+        eff_ar != resolved_current.ar_role
+        or eff_pay != resolved_current.payments_role
         or bool(data.is_active) != bool(resolved_current.is_active)
         or bool(data.password)
     )
 
+    legacy_role = compute_legacy_role(eff_pay, eff_ar)
     auth_store.update_user(
         user_id=record.id,
         email=target_email,
-        role=norm_role,
+        role=legacy_role,
         is_active=bool(data.is_active),
         actor_email=current_user.email,
         new_password_hash=hash_pw(data.password) if data.password else None,
         revoke_sessions=should_revoke,
+        ar_role=eff_ar,
+        payments_role=eff_pay,
     )
 
-    write_audit(db, current_user.username, "UPDATE_USER", f"user_id={record.id}", f"Updated {target_email} (role={norm_role}, active={bool(data.is_active)})")
+    write_audit(
+        db,
+        current_user.username,
+        "UPDATE_USER",
+        f"user_id={record.id}",
+        f"Updated {target_email} (ar_role={eff_ar}, payments_role={eff_pay}, active={bool(data.is_active)})",
+    )
     db.commit()
     return {"message": "User updated successfully"}
 

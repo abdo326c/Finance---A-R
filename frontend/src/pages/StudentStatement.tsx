@@ -6,6 +6,7 @@ import { api } from '../utils/api';
 import { useLookups } from '../context/useLookups';
 import { useToast } from '../context/useToast';
 import { switchToFawryApp } from '../utils/sso';
+import { hasPaymentsAccess } from '../utils/auth';
 import { getApiErrorMessage } from '../utils/apiError';
 import StudentAutocomplete from '../components/StudentAutocomplete';
 import PageHeader from '../components/PageHeader';
@@ -219,19 +220,21 @@ export default function StudentStatement() {
               </div>
               {sid && (
                 <div className="row-gap">
-                  <button
-                    type="button"
-                    className="btn-secondary btn-sm"
-                    onClick={async () => {
-                      try {
-                        await switchToFawryApp(sid);
-                      } catch (err: unknown) {
-                        toast.error(getApiErrorMessage(err, 'Unable to open student in Student Payments Database.'));
-                      }
-                    }}
-                  >
-                    <ArrowUpRight size={14} /> Fawry Payments
-                  </button>
+                  {hasPaymentsAccess() && (
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      onClick={async () => {
+                        try {
+                          await switchToFawryApp(sid);
+                        } catch (err: unknown) {
+                          toast.error(getApiErrorMessage(err, 'Unable to open student in Student Payments Database.'));
+                        }
+                      }}
+                    >
+                      <ArrowUpRight size={14} /> Fawry Payments
+                    </button>
+                  )}
                   <button type="button" onClick={() => downloadFile('pdf')} className="btn-secondary btn-sm">
                     <FileText size={14} /> PDF
                   </button>

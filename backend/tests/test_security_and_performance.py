@@ -1367,6 +1367,116 @@ class SecurityAndPerformanceTests(unittest.TestCase):
             self.assertEqual(txs[0]["Name"], "Ziad Master Only")
             self.assertEqual(txs[0]["College"], "BBA")
 
+    def test_24_per_app_dissected_roles_and_sso_isolation(self):
+        admin_tok = self._login("admin_tester@nu.edu.eg", "AdminPass123!").json()["access_token"]
+        admin_hdrs = {"Authorization": f"Bearer {admin_tok}"}
+        store = get_auth_store()
+
+        # 1. Payments-only accountant (ar_role='none', payments_role='accountant')
+        res_pay_only = self.client.post(
+            "/api/admin/users",
+            headers=admin_hdrs,
+            json={
+                "username": "pay_only@nu.edu.eg",
+                "password": "PayOnlyPass123!",
+                "ar_role": "none",
+                "payments_role": "accountant",
+            },
+        )
+        self.assertEqual(res_pay_only.status_code, 200, res_pay_only.content)
+
+        # Blocked from Finance A/R login (403) and SSO exchange into Finance A/R (403)
+        pay_login = self._login("pay_only@nu.edu.eg", "PayOnlyPass123!")
+        self.assertEqual(pay_login.status_code, 403, pay_login.content)
+        self.assertIn("payments database only", pay_login.json()["detail"].lower())
+
+        pay_rec = store.get_login_by_email("pay_only@nu.edu.eg")
+        ticket_ar = store.create_sso_ticket(str(pay_rec.id), "pay_only@nu.edu.eg", pay_rec.token_version, "ar", 120)
+        exch_pay = self.client.post("/api/auth/sso/exchange", json={"ticket": ticket_ar})
+        self.assertEqual(exch_pay.status_code, 403, exch_pay.content)
+
+        # 2. Finance A/R-only accountant (ar_role='accountant', payments_role='none')
+        res_ar_only = self.client.post(
+            "/api/admin/users",
+            headers=admin_hdrs,
+            json={
+                "username": "ar_only@nu.edu.eg",
+                "password": "ArOnlyPass123!",
+                "ar_role": "accountant",
+                "payments_role": "none",
+            },
+        )
+        self.assertEqual(res_ar_only.status_code, 200, res_ar_only.content)
+
+        ar_login = self._login("ar_only@nu.edu.eg", "ArOnlyPass123!")
+        self.assertEqual(ar_login.status_code, 200, ar_login.content)
+        ar_body = ar_login.json()
+        self.assertEqual(ar_body["user_role"], "accountant")
+        self.assertEqual(ar_body["payments_role"], "none")
+        ar_hdrs = {"Authorization": f"Bearer {ar_body['access_token']}"}
+
+        # /api/auth/me exposes both roles; issuing SSO to Fawry is blocked (403)
+        me_ar = self.client.get("/api/auth/me", headers=ar_hdrs)
+        self.assertEqual(me_ar.status_code, 200)
+        self.assertEqual(me_ar.json()["ar_role"], "accountant")
+        self.assertEqual(me_ar.json()["payments_role"], "none")
+        sso_block = self.client.post("/api/auth/sso/issue", headers=ar_hdrs)
+        self.assertEqual(sso_block.status_code, 403, sso_block.content)
+
+        # 3. Split-role user (payments_role='accountant', ar_role='viewer')
+        res_split = self.client.post(
+            "/api/admin/users",
+            headers=admin_hdrs,
+            json={
+                "username": "split_user@nu.edu.eg",
+                "password": "SplitPass123!",
+                "ar_role": "viewer",
+                "payments_role": "accountant",
+            },
+        )
+        self.assertEqual(res_split.status_code, 200, res_split.content)
+        split_login = self._login("split_user@nu.edu.eg", "SplitPass123!").json()
+        self.assertEqual(split_login["user_role"], "viewer")
+        self.assertEqual(split_login["payments_role"], "accountant")
+        split_hdrs = {"Authorization": f"Bearer {split_login['access_token']}"}
+
+        # Can issue SSO ticket to Fawry (200), but blocked from Finance A/R operator write (403)
+        sso_ok = self.client.post("/api/auth/sso/issue", headers=split_hdrs)
+        self.assertEqual(sso_ok.status_code, 200, sso_ok.content)
+        op_write = self.client.post(
+            "/api/registration/",
+            headers=split_hdrs,
+            json={"id": 2026999, "name": "Blocked Viewer", "college": "ENG"},
+        )
+        self.assertEqual(op_write.status_code, 403)
+
+        # 4. Updating user's roles revokes active JWT immediately and enforces Primary Admin / last-admin protection
+        split_rec = store.get_login_by_email("split_user@nu.edu.eg")
+        upd_split = self.client.put(
+            f"/api/admin/users/{split_rec.id}",
+            headers=admin_hdrs,
+            json={"ar_role": "none", "payments_role": "accountant", "is_active": True},
+        )
+        self.assertEqual(upd_split.status_code, 200, upd_split.content)
+        self.assertEqual(self.client.get("/api/auth/me", headers=split_hdrs).status_code, 401)
+
+        # Primary admin cannot be demoted on either app
+        prim_rec = store.get_login_by_email("ammahmoud@nu.edu.eg")
+        prim_res = self.client.put(
+            f"/api/admin/users/{prim_rec.id}",
+            headers=admin_hdrs,
+            json={"ar_role": "admin", "payments_role": "viewer", "is_active": True},
+        )
+        self.assertIn(prim_res.status_code, (400, 403))
+
+        # Both roles = 'none' while active is rejected
+        both_none = self.client.put(
+            f"/api/admin/users/{split_rec.id}",
+            headers=admin_hdrs,
+            json={"ar_role": "none", "payments_role": "none", "is_active": True},
+        )
+        self.assertEqual(both_none.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

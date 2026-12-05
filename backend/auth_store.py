@@ -25,6 +25,14 @@ logger = logging.getLogger(__name__)
 PRIMARY_ADMIN_EMAIL = os.environ.get("PRIMARY_ADMIN_EMAIL", "ammahmoud@nu.edu.eg").strip().lower()
 
 VALID_ROLES = ("viewer", "operator", "accountant", "admin")
+VALID_APP_ROLES = ("none", "viewer", "operator", "accountant", "admin")
+
+
+def compute_legacy_role(payments_role: str, ar_role: str) -> str:
+    p_norm = normalize_role(payments_role)
+    a_norm = normalize_role(ar_role)
+    best = p_norm if ROLE_LEVELS.get(p_norm, 0) >= ROLE_LEVELS.get(a_norm, 0) else a_norm
+    return best if best in VALID_ROLES else "viewer"
 
 ROLE_LEVELS: dict[str, int] = {
     "none": 0,
@@ -82,6 +90,8 @@ class AuthUser:
     is_active: bool
     token_version: int = 0
     is_primary_admin: bool = False
+    ar_role: str = "none"
+    payments_role: str = "none"
 
 
 @dataclass
@@ -94,6 +104,8 @@ class LoginRecord:
     role: Optional[str]
     is_active: Optional[bool]
     last_sign_in_at: Optional[str] = None
+    ar_role: Optional[str] = None
+    payments_role: Optional[str] = None
 
 
 @dataclass
@@ -248,11 +260,13 @@ class _SqlAlchemyAuthStore:
             """,
             """
             CREATE TABLE IF NOT EXISTS user_roles (
-              email       TEXT PRIMARY KEY,
-              role        TEXT NOT NULL DEFAULT 'viewer' CHECK (role IN ('viewer', 'operator', 'accountant', 'admin')),
-              is_active   INTEGER NOT NULL DEFAULT 1,
-              updated_by  TEXT,
-              updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+              email         TEXT PRIMARY KEY,
+              role          TEXT NOT NULL DEFAULT 'viewer' CHECK (role IN ('viewer', 'operator', 'accountant', 'admin')),
+              ar_role       TEXT,
+              payments_role TEXT,
+              is_active     INTEGER NOT NULL DEFAULT 1,
+              updated_by    TEXT,
+              updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
             )
             """,
             "CREATE INDEX IF NOT EXISTS idx_user_roles_email_lower ON user_roles (LOWER(TRIM(email)))",
@@ -330,6 +344,7 @@ class AuthStore:
     def __init__(self, backend: _TursoHttpAuthStore | _SqlAlchemyAuthStore):
         self._backend = backend
         self._sso_table_ensured = False
+        self._app_roles_ensured = False
 
     @property
     def is_remote_turso(self) -> bool:
@@ -337,6 +352,21 @@ class AuthStore:
 
     def init_schema(self) -> None:
         self._backend.init_schema()
+
+    def _ensure_app_role_columns(self) -> None:
+        if self._app_roles_ensured:
+            return
+        for col in ("ar_role", "payments_role"):
+            try:
+                self._backend.execute_write(f"ALTER TABLE user_roles ADD COLUMN {col} TEXT")
+            except Exception as exc:
+                msg = str(exc).lower()
+                if "duplicate column" in msg or "already exists" in msg:
+                    continue
+                if _is_missing_table_error(exc):
+                    return
+                raise
+        self._app_roles_ensured = True
 
     def get_login_by_email(self, email: str) -> Optional[LoginRecord]:
         norm = str(email or "").strip().lower()
@@ -348,7 +378,8 @@ class AuthStore:
                 SELECT u.id, u.email, u.password_hash,
                        COALESCE(u.token_version, 0) AS tv,
                        u.last_sign_in_at,
-                       r.role AS role, r.is_active AS is_active
+                       r.role AS role, r.ar_role AS ar_role, r.payments_role AS payments_role,
+                       r.is_active AS is_active
                 FROM app_users u
                 LEFT JOIN user_roles r ON LOWER(TRIM(r.email)) = LOWER(TRIM(u.email))
                 WHERE LOWER(TRIM(u.email)) = ?
@@ -359,19 +390,36 @@ class AuthStore:
         except Exception as exc:
             if not _is_missing_column_error(exc):
                 raise
-            rows = self._backend.query(
-                """
-                SELECT u.id, u.email, u.password_hash,
-                       0 AS tv,
-                       u.last_sign_in_at,
-                       r.role AS role, r.is_active AS is_active
-                FROM app_users u
-                LEFT JOIN user_roles r ON LOWER(TRIM(r.email)) = LOWER(TRIM(u.email))
-                WHERE LOWER(TRIM(u.email)) = ?
-                LIMIT 1
-                """,
-                [norm],
-            )
+            try:
+                rows = self._backend.query(
+                    """
+                    SELECT u.id, u.email, u.password_hash,
+                           COALESCE(u.token_version, 0) AS tv,
+                           u.last_sign_in_at,
+                           r.role AS role, r.is_active AS is_active
+                    FROM app_users u
+                    LEFT JOIN user_roles r ON LOWER(TRIM(r.email)) = LOWER(TRIM(u.email))
+                    WHERE LOWER(TRIM(u.email)) = ?
+                    LIMIT 1
+                    """,
+                    [norm],
+                )
+            except Exception as exc2:
+                if not _is_missing_column_error(exc2):
+                    raise
+                rows = self._backend.query(
+                    """
+                    SELECT u.id, u.email, u.password_hash,
+                           0 AS tv,
+                           u.last_sign_in_at,
+                           r.role AS role, r.is_active AS is_active
+                    FROM app_users u
+                    LEFT JOIN user_roles r ON LOWER(TRIM(r.email)) = LOWER(TRIM(u.email))
+                    WHERE LOWER(TRIM(u.email)) = ?
+                    LIMIT 1
+                    """,
+                    [norm],
+                )
         if not rows:
             return None
         row = rows[0]
@@ -387,7 +435,8 @@ class AuthStore:
                 SELECT u.id, u.email, u.password_hash,
                        COALESCE(u.token_version, 0) AS tv,
                        u.last_sign_in_at,
-                       r.role AS role, r.is_active AS is_active
+                       r.role AS role, r.ar_role AS ar_role, r.payments_role AS payments_role,
+                       r.is_active AS is_active
                 FROM app_users u
                 LEFT JOIN user_roles r ON LOWER(TRIM(r.email)) = LOWER(TRIM(u.email))
                 WHERE u.id = ? OR LOWER(TRIM(u.email)) = ?
@@ -398,19 +447,36 @@ class AuthStore:
         except Exception as exc:
             if not _is_missing_column_error(exc):
                 raise
-            rows = self._backend.query(
-                """
-                SELECT u.id, u.email, u.password_hash,
-                       0 AS tv,
-                       u.last_sign_in_at,
-                       r.role AS role, r.is_active AS is_active
-                FROM app_users u
-                LEFT JOIN user_roles r ON LOWER(TRIM(r.email)) = LOWER(TRIM(u.email))
-                WHERE u.id = ? OR LOWER(TRIM(u.email)) = ?
-                LIMIT 1
-                """,
-                [ident, ident.lower()],
-            )
+            try:
+                rows = self._backend.query(
+                    """
+                    SELECT u.id, u.email, u.password_hash,
+                           COALESCE(u.token_version, 0) AS tv,
+                           u.last_sign_in_at,
+                           r.role AS role, r.is_active AS is_active
+                    FROM app_users u
+                    LEFT JOIN user_roles r ON LOWER(TRIM(r.email)) = LOWER(TRIM(u.email))
+                    WHERE u.id = ? OR LOWER(TRIM(u.email)) = ?
+                    LIMIT 1
+                    """,
+                    [ident, ident.lower()],
+                )
+            except Exception as exc2:
+                if not _is_missing_column_error(exc2):
+                    raise
+                rows = self._backend.query(
+                    """
+                    SELECT u.id, u.email, u.password_hash,
+                           0 AS tv,
+                           u.last_sign_in_at,
+                           r.role AS role, r.is_active AS is_active
+                    FROM app_users u
+                    LEFT JOIN user_roles r ON LOWER(TRIM(r.email)) = LOWER(TRIM(u.email))
+                    WHERE u.id = ? OR LOWER(TRIM(u.email)) = ?
+                    LIMIT 1
+                    """,
+                    [ident, ident.lower()],
+                )
         if not rows:
             return None
         return self._row_to_login_record(rows[0])
@@ -424,6 +490,8 @@ class AuthStore:
             is_active = None
         else:
             is_active = raw_active not in (0, False, "0")
+        raw_ar = row.get("ar_role")
+        raw_pay = row.get("payments_role")
         return LoginRecord(
             id=str(row["id"]),
             email=str(row["email"]).strip().lower(),
@@ -433,6 +501,8 @@ class AuthStore:
             role=str(row["role"]) if row.get("role") is not None else None,
             is_active=is_active,
             last_sign_in_at=row.get("last_sign_in_at"),
+            ar_role=str(raw_ar).strip().lower() if raw_ar is not None and str(raw_ar).strip() != "" else None,
+            payments_role=str(raw_pay).strip().lower() if raw_pay is not None and str(raw_pay).strip() != "" else None,
         )
 
     def resolve_auth_user(self, record: LoginRecord) -> AuthUser:
@@ -447,6 +517,8 @@ class AuthStore:
                 is_active=True,
                 token_version=record.token_version,
                 is_primary_admin=True,
+                ar_role="admin",
+                payments_role="admin",
             )
         if not record.has_role_row:
             return AuthUser(
@@ -457,17 +529,34 @@ class AuthStore:
                 is_active=False,
                 token_version=record.token_version,
                 is_primary_admin=False,
+                ar_role="none",
+                payments_role="none",
             )
         active = bool(record.is_active)
-        resolved_role = normalize_role(record.role) if active else "deactivated"
+        if not active:
+            return AuthUser(
+                id=record.id,
+                username=email,
+                email=email,
+                role="deactivated",
+                is_active=False,
+                token_version=record.token_version,
+                is_primary_admin=False,
+                ar_role="deactivated",
+                payments_role="deactivated",
+            )
+        eff_ar = normalize_role(record.ar_role) if record.ar_role is not None else normalize_role(record.role)
+        eff_pay = normalize_role(record.payments_role) if record.payments_role is not None else normalize_role(record.role)
         return AuthUser(
             id=record.id,
             username=email,
             email=email,
-            role=resolved_role,
-            is_active=active,
+            role=eff_ar,
+            is_active=True,
             token_version=record.token_version,
             is_primary_admin=False,
+            ar_role=eff_ar,
+            payments_role=eff_pay,
         )
 
     def update_login_success(self, user_id: str, new_password_hash: Optional[str] = None) -> None:
@@ -526,15 +615,29 @@ class AuthStore:
             return 0
 
     def list_users(self) -> list[dict[str, Any]]:
-        rows = self._backend.query(
-            """
-            SELECT u.id, u.email, u.last_sign_in_at,
-                   r.role AS role, r.is_active AS is_active
-            FROM app_users u
-            LEFT JOIN user_roles r ON LOWER(TRIM(r.email)) = LOWER(TRIM(u.email))
-            ORDER BY LOWER(TRIM(u.email)) ASC
-            """
-        )
+        try:
+            rows = self._backend.query(
+                """
+                SELECT u.id, u.email, u.last_sign_in_at,
+                       r.role AS role, r.ar_role AS ar_role, r.payments_role AS payments_role,
+                       r.is_active AS is_active
+                FROM app_users u
+                LEFT JOIN user_roles r ON LOWER(TRIM(r.email)) = LOWER(TRIM(u.email))
+                ORDER BY LOWER(TRIM(u.email)) ASC
+                """
+            )
+        except Exception as exc:
+            if not _is_missing_column_error(exc):
+                raise
+            rows = self._backend.query(
+                """
+                SELECT u.id, u.email, u.last_sign_in_at,
+                       r.role AS role, r.is_active AS is_active
+                FROM app_users u
+                LEFT JOIN user_roles r ON LOWER(TRIM(r.email)) = LOWER(TRIM(u.email))
+                ORDER BY LOWER(TRIM(u.email)) ASC
+                """
+            )
         users: list[dict[str, Any]] = []
         for row in rows:
             email = str(row["email"]).strip().lower()
@@ -542,18 +645,29 @@ class AuthStore:
             has_role = (row.get("role") is not None) or is_primary
             if is_primary:
                 role = "admin"
+                ar_role = "admin"
+                payments_role = "admin"
                 is_active = True
             elif row.get("role") is None:
                 role = "none"
+                ar_role = "none"
+                payments_role = "none"
                 is_active = False
             else:
-                role = normalize_role(row.get("role"))
+                legacy = normalize_role(row.get("role"))
+                raw_ar = row.get("ar_role")
+                raw_pay = row.get("payments_role")
+                ar_role = normalize_role(raw_ar) if raw_ar is not None and str(raw_ar).strip() != "" else legacy
+                payments_role = normalize_role(raw_pay) if raw_pay is not None and str(raw_pay).strip() != "" else legacy
+                role = ar_role
                 is_active = row.get("is_active") not in (0, False, "0", None)
             users.append({
                 "id": str(row["id"]),
                 "username": email,
                 "email": email,
                 "role": role,
+                "ar_role": ar_role,
+                "payments_role": payments_role,
                 "is_active": is_active,
                 "has_role": has_role,
                 "last_sign_in_at": row.get("last_sign_in_at"),
@@ -561,32 +675,63 @@ class AuthStore:
             })
         return users
 
-    def count_other_active_admins(self, exclude_email: str) -> int:
+    def count_other_active_admins(self, exclude_email: str, app: str = "ar") -> int:
         excl = str(exclude_email or "").strip().lower()
-        rows = self._backend.query(
-            """
-            SELECT COUNT(*) AS cnt
-            FROM app_users u
-            LEFT JOIN user_roles r ON LOWER(TRIM(r.email)) = LOWER(TRIM(u.email))
-            WHERE LOWER(TRIM(u.email)) != ?
-              AND (
-                LOWER(TRIM(u.email)) = ?
-                OR (LOWER(TRIM(COALESCE(r.role, ''))) = 'admin' AND COALESCE(r.is_active, 0) != 0)
-              )
-            """,
-            [excl, PRIMARY_ADMIN_EMAIL],
-        )
+        col_expr = "r.payments_role" if app == "payments" else "r.ar_role"
+        try:
+            rows = self._backend.query(
+                f"""
+                SELECT COUNT(*) AS cnt
+                FROM app_users u
+                LEFT JOIN user_roles r ON LOWER(TRIM(r.email)) = LOWER(TRIM(u.email))
+                WHERE LOWER(TRIM(u.email)) != ?
+                  AND (
+                    LOWER(TRIM(u.email)) = ?
+                    OR (LOWER(TRIM(COALESCE(NULLIF(TRIM({col_expr}), ''), r.role, ''))) = 'admin' AND COALESCE(r.is_active, 0) != 0)
+                  )
+                """,
+                [excl, PRIMARY_ADMIN_EMAIL],
+            )
+        except Exception as exc:
+            if not _is_missing_column_error(exc):
+                raise
+            rows = self._backend.query(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM app_users u
+                LEFT JOIN user_roles r ON LOWER(TRIM(r.email)) = LOWER(TRIM(u.email))
+                WHERE LOWER(TRIM(u.email)) != ?
+                  AND (
+                    LOWER(TRIM(u.email)) = ?
+                    OR (LOWER(TRIM(COALESCE(r.role, ''))) = 'admin' AND COALESCE(r.is_active, 0) != 0)
+                  )
+                """,
+                [excl, PRIMARY_ADMIN_EMAIL],
+            )
         return int(rows[0]["cnt"] or 0) if rows else 0
 
     def has_any_users(self) -> bool:
         rows = self._backend.query("SELECT COUNT(*) AS cnt FROM app_users")
         return bool(rows and int(rows[0]["cnt"] or 0) > 0)
 
-    def create_user(self, email: str, password_hash: str, role: str, actor_email: str) -> str:
+    def create_user(
+        self,
+        email: str,
+        password_hash: str,
+        role: str,
+        actor_email: str,
+        ar_role: Optional[str] = None,
+        payments_role: Optional[str] = None,
+    ) -> str:
+        self._ensure_app_role_columns()
         norm_email = str(email or "").strip().lower()
-        norm_role = normalize_role(role)
-        if norm_role not in VALID_ROLES:
-            raise ValueError(f"Invalid role: {role}")
+        eff_ar = normalize_role(ar_role if ar_role is not None else role)
+        eff_pay = normalize_role(payments_role if payments_role is not None else role)
+        if eff_ar not in VALID_APP_ROLES or eff_pay not in VALID_APP_ROLES:
+            raise ValueError(f"Invalid app roles: ar_role={eff_ar}, payments_role={eff_pay}")
+        if eff_ar == "none" and eff_pay == "none":
+            raise ValueError("User must have at least one active app role")
+        legacy_role = compute_legacy_role(eff_pay, eff_ar)
         user_id = str(uuid.uuid4())
         now_str = _utc_now_str()
         self._backend.execute_batch_tx([
@@ -599,15 +744,17 @@ class AuthStore:
             ),
             (
                 """
-                INSERT INTO user_roles (email, role, is_active, updated_by, updated_at)
-                VALUES (?, ?, 1, ?, ?)
+                INSERT INTO user_roles (email, role, ar_role, payments_role, is_active, updated_by, updated_at)
+                VALUES (?, ?, ?, ?, 1, ?, ?)
                 ON CONFLICT(email) DO UPDATE SET
                     role = excluded.role,
+                    ar_role = excluded.ar_role,
+                    payments_role = excluded.payments_role,
                     is_active = 1,
                     updated_by = excluded.updated_by,
                     updated_at = excluded.updated_at
                 """,
-                [norm_email, norm_role, actor_email, now_str],
+                [norm_email, legacy_role, eff_ar, eff_pay, actor_email, now_str],
             ),
         ])
         return user_id
@@ -621,24 +768,31 @@ class AuthStore:
         actor_email: str,
         new_password_hash: Optional[str],
         revoke_sessions: bool,
+        ar_role: Optional[str] = None,
+        payments_role: Optional[str] = None,
     ) -> None:
+        self._ensure_app_role_columns()
         norm_email = str(email or "").strip().lower()
-        norm_role = normalize_role(role)
-        if norm_role not in VALID_ROLES:
-            raise ValueError(f"Invalid role: {role}")
+        eff_ar = normalize_role(ar_role if ar_role is not None else role)
+        eff_pay = normalize_role(payments_role if payments_role is not None else role)
+        if eff_ar not in VALID_APP_ROLES or eff_pay not in VALID_APP_ROLES:
+            raise ValueError(f"Invalid app roles: ar_role={eff_ar}, payments_role={eff_pay}")
+        legacy_role = compute_legacy_role(eff_pay, eff_ar)
         now_str = _utc_now_str()
         stmts: list[tuple[str, list[Any]]] = [
             (
                 """
-                INSERT INTO user_roles (email, role, is_active, updated_by, updated_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO user_roles (email, role, ar_role, payments_role, is_active, updated_by, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(email) DO UPDATE SET
                     role = excluded.role,
+                    ar_role = excluded.ar_role,
+                    payments_role = excluded.payments_role,
                     is_active = excluded.is_active,
                     updated_by = excluded.updated_by,
                     updated_at = excluded.updated_at
                 """,
-                [norm_email, norm_role, 1 if is_active else 0, actor_email, now_str],
+                [norm_email, legacy_role, eff_ar, eff_pay, 1 if is_active else 0, actor_email, now_str],
             )
         ]
         if new_password_hash:
