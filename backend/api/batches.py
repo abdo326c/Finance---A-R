@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from models import get_db, Transaction, DeletedBatchLog, write_audit, Student, StudentScholarship
 from api.auth import get_current_user, require_admin
 import fawry_bridge
+from export_utils import dataframe_to_compressed_excel
 from security import safe_filename, sanitize_dataframe_for_excel
 
 logger = logging.getLogger(__name__)
@@ -67,13 +68,11 @@ def export_batch(batch_id: str, current_user = Depends(get_current_user), db: Se
             for sid, cur in zip(df["Student ID"], df["Student Name"])
         ]
     df = sanitize_dataframe_for_excel(df)
-        
-    buf = io.BytesIO()
-    df.to_excel(buf, index=False)
-    
+    xlsx_bytes = dataframe_to_compressed_excel(df, sheet_name="Batch")
+
     fname = safe_filename(f"Batch_{batch_id}.xlsx", "Batch.xlsx")
     return Response(
-        content=buf.getvalue(),
+        content=xlsx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{fname}"'}
     )

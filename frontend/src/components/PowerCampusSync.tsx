@@ -170,7 +170,10 @@ export default function PowerCampusSync() {
     const ws = XLSX.utils.json_to_sheet(auditRows);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Audit Preview");
-    XLSX.writeFile(wb, `PC_Audit_Preview_${new Date().getTime()}.xlsx`);
+    XLSX.writeFile(wb, `PC_Audit_Preview_${new Date().getTime()}.xlsx`, {
+      compression: true,
+      bookSST: true,
+    });
   };
 
   const commitBatch = async () => {
