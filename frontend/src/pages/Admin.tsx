@@ -399,7 +399,7 @@ export default function Admin() {
             <div className="alert-body">
               <Users size={15} />
               <span>
-                Users and roles are unified with Fawry Query (<strong>viewer</strong>, <strong>operator</strong>, <strong>accountant</strong>, <strong>admin</strong>). Changes here apply across both systems immediately.
+                Users and roles are unified with Student Payments Database (<strong>viewer</strong>, <strong>operator</strong>, <strong>accountant</strong>, <strong>admin</strong>). Changes here apply across both systems immediately.
               </span>
             </div>
           </div>
@@ -532,7 +532,7 @@ export default function Admin() {
                 onClick={async () => {
                   const ok = await confirm({
                     title: 'Deduplicate Student Master?',
-                    message: 'This will copy any Finance-A/R-only students into Fawry Query student_master and remove duplicated name, email, phone, and college columns from the Finance A/R database.',
+                    message: 'This will copy any Finance-A/R-only students into Student Payments Database student_master and remove duplicated name, email, phone, and college columns from the Finance A/R database.',
                     confirmLabel: 'Deduplicate Now',
                     variant: 'primary',
                   });
@@ -543,7 +543,7 @@ export default function Admin() {
               </button>
             </div>
             <p className="text-muted" style={{ margin: 0, fontSize: '0.875rem' }}>
-              Pushes any Finance-A/R-only student identities to Fawry Query&apos;s <code>student_master</code> table, then clears duplicated identity columns locally so Fawry Query remains the single source of truth.
+              Pushes any Finance-A/R-only student identities to Student Payments Database&apos;s <code>student_master</code> table, then clears duplicated identity columns locally so Student Payments Database remains the single source of truth.
             </p>
           </div>
 

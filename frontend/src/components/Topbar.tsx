@@ -263,13 +263,13 @@ export default function Topbar({
               try {
                 await switchToFawryApp();
               } catch (err: unknown) {
-                toast.error(getApiErrorMessage(err, 'Unable to switch to Fawry Query.'));
+                toast.error(getApiErrorMessage(err, 'Unable to switch to Student Payments Database.'));
                 setSwitchingApp(false);
               }
             }}
-            title="Switch seamlessly to Fawry Query without logging in again"
+            title="Switch seamlessly to Student Payments Database without logging in again"
           >
-            <span>Fawry Query</span>
+            <span>Student Payments Database</span>
             <ArrowUpRight size={13} />
           </button>
 
