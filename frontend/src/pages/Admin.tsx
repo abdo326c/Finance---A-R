@@ -530,10 +530,12 @@ export default function Admin() {
                 type="button"
                 className="btn-primary btn-sm"
                 onClick={async () => {
-                  const ok = await confirm(
-                    'Push any missing student profiles to Fawry Query student_master and remove duplicated name/email/phone/college columns from the Finance A/R database?',
-                    'Deduplicate Student Master'
-                  );
+                  const ok = await confirm({
+                    title: 'Deduplicate Student Master?',
+                    message: 'This will copy any Finance-A/R-only students into Fawry Query student_master and remove duplicated name, email, phone, and college columns from the Finance A/R database.',
+                    confirmLabel: 'Deduplicate Now',
+                    variant: 'primary',
+                  });
                   if (ok) void runFix('deduplicate-students');
                 }}
               >
