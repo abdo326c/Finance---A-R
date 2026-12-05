@@ -27,7 +27,7 @@ const BULK_TYPES = [
   "Bulk Other Fees",
   "Credit Hours Adjustments",
   "Update Student Rates",
-  "Update Student Level",
+  "Update Student Master Data",
   "General Adjustments",
   "Bulk Scholarships",
   "Bulk Academic Status",
@@ -165,6 +165,20 @@ export default function BulkOperations() {
                 <Download size={15} /> Download Template
               </button>
             </div>
+
+            {bType === 'Update Student Master Data' && (
+              <div className="alert alert-info" style={{ marginBottom: 0 }}>
+                <div className="alert-body">
+                  <Info size={16} />
+                  <span>
+                    <strong>Partial Master Data Update:</strong> Include <code>ID</code> (or <code>Student ID</code>) plus
+                    only the columns you want to update (e.g. <code>Level</code>, <code>Nationality</code>,{' '}
+                    <code>Mobile</code>, <code>Email</code>, <code>College</code>, <code>Program</code>). Blank cells and
+                    omitted columns remain untouched.
+                  </span>
+                </div>
+              </div>
+            )}
 
             {bType === 'Bulk Payments' && (
               <div className="alert alert-info" style={{ marginBottom: 0 }}>

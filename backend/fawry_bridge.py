@@ -520,6 +520,51 @@ def bulk_upsert_student_master_missing(records: list[dict[str, Any]]) -> int:
     return inserted
 
 
+def bulk_update_student_master(records: list[dict[str, Any]]) -> int:
+    """
+    Partially update existing rows in student_master using COALESCE so omitted/None
+    fields remain untouched.
+    """
+    if not records:
+        return 0
+    backend = get_auth_store()._backend
+    now_str = _utc_now_str()
+    sql = """
+        UPDATE student_master SET
+            full_name = COALESCE(?, full_name),
+            national_id = COALESCE(?, national_id),
+            email = COALESCE(?, email),
+            mobile = COALESCE(?, mobile),
+            college = COALESCE(?, college),
+            program = COALESCE(?, program),
+            updated_at = ?
+        WHERE student_id = ?
+    """
+    updated = 0
+    for i in range(0, len(records), 100):
+        chunk = records[i : i + 100]
+        stmts = [
+            (
+                sql,
+                [
+                    str(r["full_name"]).strip() if r.get("full_name") else None,
+                    str(r["national_id"]).strip() if r.get("national_id") else None,
+                    str(r["email"]).strip() if r.get("email") else None,
+                    str(r["mobile"]).strip() if r.get("mobile") else None,
+                    _normalize_college(r.get("college")) if r.get("college") else None,
+                    str(r["program"]).strip() if r.get("program") else None,
+                    now_str,
+                    str(int(r["student_id"])),
+                ],
+            )
+            for r in chunk
+        ]
+        results = backend.execute_batch_tx(stmts)
+        updated += sum(int(aff or 0) for _, aff in results)
+    invalidate_student_cache()
+    return updated
+
+
 def merge_student_view(
     student_id: int,
     local_student: Any = None,
