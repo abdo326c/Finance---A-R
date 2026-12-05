@@ -155,14 +155,43 @@
   padding: 1.5rem 0;
 }
 
-.showcase-title {
+.showcase-brand-lockup {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+.showcase-brand-emblem {
+  width: 72px;
+  height: 72px;
+  border-radius: 14px;
+  object-fit: contain;
+  flex-shrink: 0;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.showcase-brand-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.14rem;
+}
+
+.showcase-brand-primary {
   font-family: var(--font-heading);
-  font-size: 1.8rem;
-  font-weight: 700;
-  letter-spacing: -0.03em;
-  line-height: 1.18;
+  font-size: 1.38rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  line-height: 1.12;
   color: #ffffff;
-  margin: 0;
+}
+
+.showcase-brand-secondary {
+  font-family: var(--font-heading);
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.2;
+  color: #fdba74;
 }
 
 .showcase-accent-rule {
@@ -244,8 +273,18 @@
     padding: 0.75rem 0;
   }
 
-  .showcase-title {
-    font-size: 1.38rem;
+  .showcase-brand-emblem {
+    width: 56px;
+    height: 56px;
+    border-radius: 12px;
+  }
+
+  .showcase-brand-primary {
+    font-size: 1.15rem;
+  }
+
+  .showcase-brand-secondary {
+    font-size: 0.9rem;
   }
 
   .dedication-team {

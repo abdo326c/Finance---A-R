@@ -53,10 +53,12 @@ export default function Sidebar({
         </button>
 
         <div className="app-brand">
-          <div className="brand-badge">NU</div>
+          <div className="brand-badge">
+            <img src="/brand-emblem.png" alt="Student Accounts" className="brand-icon" />
+          </div>
           <div className="brand-info">
-            <span className="brand-name">NU Finance</span>
-            <span className="brand-tag">ACCOUNTS RECEIVABLE</span>
+            <span className="brand-name">Student Accounts</span>
+            <span className="brand-tag">TUITION DATABASE</span>
           </div>
         </div>
 
