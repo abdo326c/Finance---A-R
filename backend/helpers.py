@@ -488,6 +488,35 @@ def _pos_float_or_none(val) -> float | None:
     return f if f > 0 else None
 
 
+def infer_admit_year_from_student_id(student_id) -> int | None:
+    """
+    Infer 4-digit cohort admit year from a NU Student ID after skipping leading zeros:
+      - '072052' / '72052'   -> 2007 (5-digit early cohorts 2006-2009 after zero-stripping)
+      - '001710367'          -> '1710367' -> 2017
+      - '241001111'          -> 2024
+      - '26100123'           -> 2026
+      - '202610012'          -> 2026
+    Returns None for short (<5 digits) or synthetic non-cohort IDs (e.g. '910001').
+    """
+    if student_id is None:
+        return None
+    digits = re.sub(r"\D", "", str(student_id).strip()).lstrip("0")
+    if len(digits) < 5:
+        return None
+    if len(digits) == 5:
+        if digits[0] in ("6", "7", "8", "9"):
+            return 2000 + int(digits[0])
+        return None
+    if len(digits) >= 8:
+        yyyy = int(digits[:4])
+        if 2006 <= yyyy <= 2035:
+            return yyyy
+    yy = int(digits[:2])
+    if 6 <= yy <= 35:
+        return 2000 + yy
+    return None
+
+
 def normalize_cohort_key(raw: str | None) -> str:
     """
     Normalize a tuition policy cohort specifier:
@@ -622,6 +651,8 @@ def resolve_student_tuition_rates(
                 admit_year = ay_int
         except (ValueError, TypeError):
             admit_year = None
+    if admit_year is None:
+        admit_year = infer_admit_year_from_student_id(getattr(student, "id", None))
 
     entry, matched_cohort = _lookup_policy_entry(policy_map, college_key, lookup_lvl, admit_year)
     policy_regular = entry["egp"] if egyptian else entry["usd"]

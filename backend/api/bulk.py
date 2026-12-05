@@ -18,6 +18,7 @@ from helpers import (
     get_active_academic_period,
     get_retroactive_scholarship_tx,
     get_semester_rank,
+    infer_admit_year_from_student_id,
     load_policy_map_for_year,
     resolve_student_tuition_rate,
     resolve_student_tuition_rates,
@@ -142,10 +143,18 @@ def process_bulk_upload(
         for i in range(0, len(student_ids_in_file), chunk_size):
             chunk = student_ids_in_file[i:i+chunk_size]
             for s in db.query(Student).filter(Student.id.in_(chunk)).all():
+                if s.admit_year is None or int(s.admit_year or 0) <= 0:
+                    inferred_ay = infer_admit_year_from_student_id(s.id)
+                    if inferred_ay is not None:
+                        s.admit_year = inferred_ay
                 all_students[s.id] = s.price_per_hr
                 student_objs[s.id] = s
         missing_fawry_stubs = [
-            Student(id=int(sid), price_per_hr=0.0)
+            Student(
+                id=int(sid),
+                price_per_hr=0.0,
+                admit_year=infer_admit_year_from_student_id(int(sid)),
+            )
             for sid in student_ids_in_file
             if int(sid) not in all_students and int(sid) in fawry_dir
         ]
@@ -700,6 +709,7 @@ def process_bulk_upload(
             if eff_college != student.college or eff_nationality != student.nationality:
                 from types import SimpleNamespace
                 rate_target = SimpleNamespace(
+                    id=sid,
                     college=eff_college,
                     level=student.level,
                     nationality=eff_nationality,
@@ -934,6 +944,7 @@ def process_bulk_upload(
                 if eff_college != st_obj.college:
                     from types import SimpleNamespace
                     rate_target = SimpleNamespace(
+                        id=sid,
                         college=eff_college,
                         level=st_obj.level,
                         nationality=st_obj.nationality,
@@ -1227,6 +1238,7 @@ def preview_power_campus(
                     pc_policy_maps[pc_ay_label] = load_policy_map_for_year(db, pc_ay_label)
                 from types import SimpleNamespace
                 rate_target = SimpleNamespace(
+                    id=sid,
                     college=merged_student["college"],
                     level=student.level if student else None,
                     nationality=student.nationality if student else None,

@@ -54,6 +54,22 @@ interface LookupResult {
   } | null;
 }
 
+function inferAdmitYearFromStudentId(rawId: string): string | null {
+  const digits = rawId.replace(/\D/g, '').replace(/^0+/, '');
+  if (digits.length < 5) return null;
+  if (digits.length === 5) {
+    if ('6789'.includes(digits[0])) return String(2000 + Number(digits[0]));
+    return null;
+  }
+  if (digits.length >= 8) {
+    const yyyy = Number(digits.slice(0, 4));
+    if (yyyy >= 2006 && yyyy <= 2035) return String(yyyy);
+  }
+  const yy = Number(digits.slice(0, 2));
+  if (yy >= 6 && yy <= 35) return String(2000 + yy);
+  return null;
+}
+
 function ManualEntryTab({ colleges, defaultAdmitYear, showFlash }: { colleges: string[], defaultAdmitYear: number, showFlash: (m: string, t: 'success'|'error') => void }) {
   const navigate = useNavigate();
   const [formData, setFormData] = useState({
@@ -79,6 +95,7 @@ function ManualEntryTab({ colleges, defaultAdmitYear, showFlash }: { colleges: s
   const [checkingId, setCheckingId] = useState(false);
   const [lookupResult, setLookupResult] = useState<LookupResult | null>(null);
   const wasAutoFilledRef = useRef(false);
+  const admitEditedRef = useRef(false);
 
   const selectedCollege = formData.college || colleges[0] || '';
   const trimmedId = formData.id.trim();
@@ -136,9 +153,13 @@ function ManualEntryTab({ colleges, defaultAdmitYear, showFlash }: { colleges: s
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
+    if (name === 'admit_year') {
+      admitEditedRef.current = true;
+    }
     if (name === 'id') {
       setLookupResult(null);
       setCheckingId(false);
+      const inferredAdmit = !admitEditedRef.current ? inferAdmitYearFromStudentId(value) : null;
       if (wasAutoFilledRef.current) {
         wasAutoFilledRef.current = false;
         setFormData(prev => ({
@@ -150,7 +171,12 @@ function ManualEntryTab({ colleges, defaultAdmitYear, showFlash }: { colleges: s
           email: '',
           mobile: '',
           national_id: '',
+          admit_year: inferredAdmit ?? prev.admit_year,
         }));
+        return;
+      }
+      if (inferredAdmit) {
+        setFormData(prev => ({ ...prev, id: value, admit_year: inferredAdmit }));
         return;
       }
     }
@@ -188,6 +214,7 @@ function ManualEntryTab({ colleges, defaultAdmitYear, showFlash }: { colleges: s
 
       showFlash(res.data?.message || `Student ${formData.name || trimmedId} registered successfully!`, 'success');
       wasAutoFilledRef.current = false;
+      admitEditedRef.current = false;
       setLookupResult(null);
       setFormData({
         id: '', name: '', level: 'UG', arabic_name: '', college: '', program: '', price_per_hr: '', use_custom_rate: false,

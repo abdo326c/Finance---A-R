@@ -90,6 +90,7 @@ def preview_student(
     if rate_target is None or not rate_target.college:
         from types import SimpleNamespace
         rate_target = SimpleNamespace(
+            id=student_id,
             college=merged["college"],
             level=local_student.level if local_student else None,
             nationality=local_student.nationality if local_student else None,
@@ -152,6 +153,7 @@ def process_transaction(
             if eff_college:
                 from types import SimpleNamespace
                 rate_target = SimpleNamespace(
+                    id=req.student_id,
                     college=eff_college,
                     level=student.level,
                     nationality=student.nationality,

@@ -81,6 +81,7 @@ def get_student_profile(student_id: int, current_user = Depends(get_current_user
     active_period = get_active_academic_period(db)
     from types import SimpleNamespace
     rate_target = SimpleNamespace(
+        id=student_id,
         college=merged["college"],
         level=local_student.level if local_student else None,
         nationality=local_student.nationality if local_student else None,

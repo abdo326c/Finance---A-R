@@ -44,6 +44,7 @@ from config import get_dynamic_configs  # noqa: E402
 from helpers import (  # noqa: E402
     TUITION_TX_TYPES,
     academic_year_label_to_tx_year,
+    infer_admit_year_from_student_id,
     tx_year_to_academic_year_label,
 )
 from models import (  # noqa: E402
@@ -858,3 +859,59 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
         self.assertEqual(self._ledger_totals(950003, "Fall", 2026), (10.0, 50000.0, 0.0))
         self.assertEqual(self._ledger_totals(950004, "Fall", 2026), (10.0, 42000.0, 0.0))
         self.assertEqual(self._ledger_totals(950005, "Fall", 2026), (10.0, 42000.0, 0.0))
+
+    def test_07_infer_admit_year_from_student_id(self):
+        self.assertEqual(infer_admit_year_from_student_id("001710367"), 2017)
+        self.assertEqual(infer_admit_year_from_student_id("072052"), 2007)
+        self.assertEqual(infer_admit_year_from_student_id("72052"), 2007)
+        self.assertEqual(infer_admit_year_from_student_id("081006"), 2008)
+        self.assertEqual(infer_admit_year_from_student_id("091076"), 2009)
+        self.assertEqual(infer_admit_year_from_student_id("241001111"), 2024)
+        self.assertEqual(infer_admit_year_from_student_id("26100123"), 2026)
+        self.assertIsNone(infer_admit_year_from_student_id("910001"))
+
+        admin_hdr = self._auth_header("policy_admin@nu.edu.eg", "AdminPass123!")
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+
+        self.client.put(
+            "/api/lookups/active-period",
+            headers=admin_hdr,
+            json={"academic_year": "2026/2027", "term": "Fall"},
+        )
+        self.client.put(
+            "/api/policies/pricing",
+            headers=admin_hdr,
+            json={
+                "academic_year": "2026/2027",
+                "items": [
+                    {"college": "ENG", "level": "UG", "cohort": "2024", "price_per_hr": 5000.0},
+                    {"college": "ENG", "level": "UG", "cohort": "<2023", "price_per_hr": 4100.0},
+                ],
+            },
+        )
+
+        # Register 24100999 with NO admit_year -> automatically inferred as 2024
+        r_reg = self.client.post(
+            "/api/registration/",
+            headers=editor_hdr,
+            json={
+                "id": 24100999,
+                "name": "Auto Cohort 2024",
+                "level": "UG",
+                "college": "ENG",
+                "nationality": "Egyptian",
+            },
+        )
+        self.assertEqual(r_reg.status_code, 200, r_reg.content)
+        with SessionLocal() as db:
+            st = db.get(Student, 24100999)
+            self.assertEqual(st.admit_year, 2024)
+            # Also seed an older student 19100888 with admit_year=None (e.g. legacy row)
+            db.add(Student(id=19100888, name="Legacy Null Admit", college="ENG", level="UG", nationality="Egyptian", admit_year=None, price_per_hr=0.0))
+            db.commit()
+
+        p_new = self.client.get("/api/operations/preview/24100999?term=Fall&year=2026", headers=editor_hdr).json()
+        self.assertEqual(p_new["price_per_hr"], 5000.0)
+
+        p_old = self.client.get("/api/operations/preview/19100888?term=Fall&year=2026", headers=editor_hdr).json()
+        self.assertEqual(p_old["price_per_hr"], 4100.0)
