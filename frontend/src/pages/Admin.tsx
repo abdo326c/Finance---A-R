@@ -14,6 +14,8 @@ interface SystemUserItem {
   username: string;
   email?: string;
   role: string;
+  ar_role?: string;
+  payments_role?: string;
   is_active: boolean;
   has_role?: boolean;
   last_sign_in_at?: string | null;
@@ -56,7 +58,8 @@ export default function Admin() {
   // New user state
   const [newUsername, setNewUsername] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  const [newRole, setNewRole] = useState('viewer');
+  const [newArRole, setNewArRole] = useState('viewer');
+  const [newPaymentsRole, setNewPaymentsRole] = useState('viewer');
 
   const [scholarshipMappings, setScholarshipMappings] = useState<ScholarshipMappingItem[]>([]);
   const [scholarshipTypes, setScholarshipTypes] = useState<ScholarshipTypeItem[]>([]);
@@ -260,10 +263,21 @@ export default function Admin() {
     }
   ];
 
-  const handleUpdateUser = async (userId: string, role: string, isActive: boolean, password?: string) => {
+  const handleUpdateUser = async (
+    userId: string,
+    arRole: string,
+    paymentsRole: string,
+    isActive: boolean,
+    password?: string
+  ) => {
+    if (isActive && arRole === 'none' && paymentsRole === 'none') {
+      toast.warning('Assign at least one app role (Finance A/R or Payments) or deactivate the account.');
+      return;
+    }
     try {
       await api.put(`/api/admin/users/${userId}`, {
-        role,
+        ar_role: arRole,
+        payments_role: paymentsRole,
         is_active: isActive,
         password: password || undefined
       });
@@ -279,14 +293,21 @@ export default function Admin() {
       toast.warning("Email and Password required");
       return;
     }
+    if (newArRole === 'none' && newPaymentsRole === 'none') {
+      toast.warning('Assign at least one app role (Finance A/R or Payments).');
+      return;
+    }
     try {
       await api.post('/api/admin/users', {
         username: newUsername,
         password: newPassword,
-        role: newRole
+        ar_role: newArRole,
+        payments_role: newPaymentsRole
       });
       setNewUsername('');
       setNewPassword('');
+      setNewArRole('viewer');
+      setNewPaymentsRole('viewer');
       toast.success('User created successfully');
       void fetchUsers();
     } catch (e: unknown) {
@@ -425,7 +446,7 @@ export default function Admin() {
             <div className="alert-body">
               <Users size={15} />
               <span>
-                Users and roles are unified with Student Payments Database (<strong>viewer</strong>, <strong>operator</strong>, <strong>accountant</strong>, <strong>admin</strong>). Changes here apply across both systems immediately.
+                Users and per-app roles (<strong>Finance A/R Role</strong> &amp; <strong>Payments Role</strong>) are shared with Student Payments Database. Set either side to <strong>No Access</strong> to restrict a user to a single app; changes apply across both systems immediately.
               </span>
             </div>
           </div>
@@ -453,13 +474,24 @@ export default function Admin() {
                   onChange={e => setNewPassword(e.target.value)}
                 />
               </div>
-              <div className="form-group" style={{ maxWidth: '180px' }}>
-                <label>Role</label>
-                <select value={newRole} onChange={e => setNewRole(e.target.value)}>
-                  <option value="admin">Admin</option>
-                  <option value="accountant">Accountant</option>
-                  <option value="operator">Operator</option>
+              <div className="form-group" style={{ maxWidth: '175px' }}>
+                <label>Finance A/R Role</label>
+                <select value={newArRole} onChange={e => setNewArRole(e.target.value)}>
+                  <option value="none">No Access</option>
                   <option value="viewer">Viewer</option>
+                  <option value="operator">Operator</option>
+                  <option value="accountant">Accountant</option>
+                  <option value="admin">Admin</option>
+                </select>
+              </div>
+              <div className="form-group" style={{ maxWidth: '175px' }}>
+                <label>Payments Role</label>
+                <select value={newPaymentsRole} onChange={e => setNewPaymentsRole(e.target.value)}>
+                  <option value="none">No Access</option>
+                  <option value="viewer">Viewer</option>
+                  <option value="operator">Operator</option>
+                  <option value="accountant">Accountant</option>
+                  <option value="admin">Admin</option>
                 </select>
               </div>
               <button type="button" className="btn-primary" onClick={handleCreateUser}>Create User</button>
@@ -470,7 +502,14 @@ export default function Admin() {
             <h3 className="card-title">Existing Users</h3>
             <div className="adm-users-grid">
               {users.map(u => {
-                const effectiveRole = u.role === 'none' ? 'viewer' : u.role;
+                const effAr = u.ar_role || (u.role === 'none' ? 'viewer' : u.role);
+                const effPay = u.payments_role || (u.role === 'none' ? 'viewer' : u.role);
+                const scopeBadge =
+                  effAr === 'none' && effPay !== 'none'
+                    ? 'Payments Only'
+                    : effPay === 'none' && effAr !== 'none'
+                    ? 'A/R Only'
+                    : null;
                 return (
                 <div key={u.id} className="card stack-md">
                   <div className="row-between">
@@ -481,6 +520,9 @@ export default function Admin() {
                       {u.is_primary_admin && (
                         <span className="badge badge-active">Primary Admin</span>
                       )}
+                      {scopeBadge && (
+                        <span className="badge badge-info">{scopeBadge}</span>
+                      )}
                       <span className={`badge ${u.is_active ? 'badge-active' : 'badge-inactive'}`}>
                         {u.is_active ? 'Active' : 'Disabled'}
                       </span>
@@ -488,18 +530,36 @@ export default function Admin() {
                   </div>
 
                   <div className="stack-sm">
-                    <div className="form-group">
-                      <label>Role</label>
-                      <select
-                        value={effectiveRole}
-                        disabled={Boolean(u.is_primary_admin)}
-                        onChange={(e) => handleUpdateUser(u.id, e.target.value, u.is_active)}
-                      >
-                        <option value="admin">Admin</option>
-                        <option value="accountant">Accountant</option>
-                        <option value="operator">Operator</option>
-                        <option value="viewer">Viewer</option>
-                      </select>
+                    <div className="adm-role-split">
+                      <div className="form-group">
+                        <label>Finance A/R Role</label>
+                        <select
+                          value={effAr}
+                          disabled={Boolean(u.is_primary_admin)}
+                          onChange={(e) => handleUpdateUser(u.id, e.target.value, effPay, u.is_active)}
+                        >
+                          <option value="none">No Access</option>
+                          <option value="viewer">Viewer</option>
+                          <option value="operator">Operator</option>
+                          <option value="accountant">Accountant</option>
+                          <option value="admin">Admin</option>
+                        </select>
+                      </div>
+
+                      <div className="form-group">
+                        <label>Payments Role</label>
+                        <select
+                          value={effPay}
+                          disabled={Boolean(u.is_primary_admin)}
+                          onChange={(e) => handleUpdateUser(u.id, effAr, e.target.value, u.is_active)}
+                        >
+                          <option value="none">No Access</option>
+                          <option value="viewer">Viewer</option>
+                          <option value="operator">Operator</option>
+                          <option value="accountant">Accountant</option>
+                          <option value="admin">Admin</option>
+                        </select>
+                      </div>
                     </div>
 
                     <label className="checkbox-label">
@@ -507,7 +567,7 @@ export default function Admin() {
                         type="checkbox"
                         checked={u.is_active}
                         disabled={Boolean(u.is_primary_admin)}
-                        onChange={(e) => handleUpdateUser(u.id, effectiveRole, e.target.checked)}
+                        onChange={(e) => handleUpdateUser(u.id, effAr, effPay, e.target.checked)}
                       />
                       Account Active
                     </label>
@@ -522,7 +582,7 @@ export default function Admin() {
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
                               const val = (e.target as HTMLInputElement).value;
-                              if (val) handleUpdateUser(u.id, effectiveRole, u.is_active, val);
+                              if (val) handleUpdateUser(u.id, effAr, effPay, u.is_active, val);
                             }
                           }}
                         />
@@ -531,7 +591,7 @@ export default function Admin() {
                           className="btn-secondary"
                           onClick={() => {
                             const val = (document.getElementById(`pwd-${u.id}`) as HTMLInputElement).value;
-                            if (val) handleUpdateUser(u.id, effectiveRole, u.is_active, val);
+                            if (val) handleUpdateUser(u.id, effAr, effPay, u.is_active, val);
                           }}
                         >
                           Save

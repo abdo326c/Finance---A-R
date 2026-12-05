@@ -7,7 +7,7 @@ import { ThemeProvider } from './context/ThemeContext';
 import { ToastProvider } from './context/ToastContext';
 import { LookupsProvider } from './context/LookupsContext';
 import { api } from './utils/api';
-import { clearAuthStorage, getToken, isTokenExpired, logoutSession, normalizeRole } from './utils/auth';
+import { clearAuthStorage, getToken, isTokenExpired, logoutSession, normalizeAppRole, normalizeRole } from './utils/auth';
 import { exchangeIncomingSsoTicket } from './utils/sso';
 
 const Dashboard = lazy(() => import('./pages/Dashboard'));
@@ -38,6 +38,7 @@ const AppLayout = ({ children }: { children: React.ReactNode }) => {
     () => localStorage.getItem('nu-ar-sidebar-collapsed') === 'true'
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [, setAuthSyncTick] = useState(0);
   const lastActivityRef = useRef<number>(0);
 
   useEffect(() => {
@@ -53,10 +54,16 @@ const AppLayout = ({ children }: { children: React.ReactNode }) => {
   // Verify live session against backend on app mount (enforces token_version revocation)
   useEffect(() => {
     api
-      .get<{ username: string; role: string }>('/api/auth/me')
+      .get<{ username: string; role: string; ar_role?: string; payments_role?: string }>('/api/auth/me')
       .then((res) => {
-        if (res.data?.role) localStorage.setItem('user_role', normalizeRole(res.data.role));
+        if (res.data?.role || res.data?.ar_role) {
+          localStorage.setItem('user_role', normalizeRole(res.data.ar_role || res.data.role));
+        }
+        if (res.data?.payments_role) {
+          localStorage.setItem('payments_role', normalizeAppRole(res.data.payments_role));
+        }
         if (res.data?.username) localStorage.setItem('username', res.data.username);
+        setAuthSyncTick((t) => t + 1);
       })
       .catch(() => {
         // 401 interceptor handles clearing storage and redirecting to /login

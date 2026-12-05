@@ -1,12 +1,14 @@
 import { api, clearApiCache } from './api';
 
 export type UserRole = 'admin' | 'accountant' | 'operator' | 'viewer';
+export type AppRole = UserRole | 'none';
 
-const ROLE_LABELS: Record<UserRole, string> = {
+const ROLE_LABELS: Record<AppRole, string> = {
   admin: 'Admin',
   accountant: 'Accountant',
   operator: 'Operator',
   viewer: 'Viewer',
+  none: 'No Access',
 };
 
 export function normalizeRole(raw?: string | null): UserRole {
@@ -17,7 +19,16 @@ export function normalizeRole(raw?: string | null): UserRole {
   return 'viewer';
 }
 
-export function formatRoleLabel(role: UserRole): string {
+export function normalizeAppRole(raw?: string | null): AppRole {
+  const r = String(raw || '').trim().toLowerCase();
+  if (r === 'none') return 'none';
+  if (r === 'admin') return 'admin';
+  if (r === 'accountant') return 'accountant';
+  if (r === 'operator' || r === 'editor') return 'operator';
+  return 'viewer';
+}
+
+export function formatRoleLabel(role: AppRole): string {
   return ROLE_LABELS[role] ?? 'Viewer';
 }
 
@@ -29,6 +40,7 @@ export function clearAuthStorage(): void {
   clearApiCache();
   localStorage.removeItem('token');
   localStorage.removeItem('user_role');
+  localStorage.removeItem('payments_role');
   localStorage.removeItem('username');
 }
 
@@ -85,4 +97,16 @@ export function isAccountantOrAdmin(): boolean {
 export function isEditorOrAdmin(): boolean {
   const role = getUserRole();
   return role === 'admin' || role === 'accountant' || role === 'operator';
+}
+
+export function getPaymentsRole(): AppRole {
+  const raw = localStorage.getItem('payments_role');
+  if (raw) {
+    return normalizeAppRole(raw);
+  }
+  return getUserRole();
+}
+
+export function hasPaymentsAccess(): boolean {
+  return getPaymentsRole() !== 'none';
 }

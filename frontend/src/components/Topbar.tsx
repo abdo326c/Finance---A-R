@@ -19,7 +19,7 @@ import {
 import { useTheme } from '../context/useTheme';
 import { useToast } from '../context/useToast';
 import { useLookups } from '../context/useLookups';
-import { formatRoleLabel, getUserRole, isAdmin as checkIsAdmin, isEditorOrAdmin, logoutSession } from '../utils/auth';
+import { formatRoleLabel, getUserRole, hasPaymentsAccess, isAdmin as checkIsAdmin, isEditorOrAdmin, logoutSession } from '../utils/auth';
 import { switchToFawryApp } from '../utils/sso';
 import { api } from '../utils/api';
 import { getApiErrorMessage } from '../utils/apiError';
@@ -354,24 +354,26 @@ export default function Topbar({
             </div>
           )}
 
-          <button
-            type="button"
-            className="suite-switch-btn"
-            disabled={switchingApp}
-            onClick={async () => {
-              setSwitchingApp(true);
-              try {
-                await switchToFawryApp();
-              } catch (err: unknown) {
-                toast.error(getApiErrorMessage(err, 'Unable to switch to Student Payments Database.'));
-                setSwitchingApp(false);
-              }
-            }}
-            title="Switch seamlessly to Student Payments Database without logging in again"
-          >
-            <span>Student Payments Database</span>
-            <ArrowUpRight size={13} />
-          </button>
+          {hasPaymentsAccess() && (
+            <button
+              type="button"
+              className="suite-switch-btn"
+              disabled={switchingApp}
+              onClick={async () => {
+                setSwitchingApp(true);
+                try {
+                  await switchToFawryApp();
+                } catch (err: unknown) {
+                  toast.error(getApiErrorMessage(err, 'Unable to switch to Student Payments Database.'));
+                  setSwitchingApp(false);
+                }
+              }}
+              title="Switch seamlessly to Student Payments Database without logging in again"
+            >
+              <span>Student Payments Database</span>
+              <ArrowUpRight size={13} />
+            </button>
+          )}
 
           <div className="user-profile-topbar">
             <div className="user-avatar-mini" aria-hidden="true">
