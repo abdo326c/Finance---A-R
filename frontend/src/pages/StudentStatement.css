@@ -87,3 +87,13 @@
   background: var(--bg-subtle);
   font-variant-numeric: tabular-nums;
 }
+
+/* One row of cards per currency (non-Egyptian students can carry USD and EGP balances). */
+.soa-summary-stack {
+  display: flex;
+  flex-direction: column;
+}
+
+.soa-summary-stack .soa-summary-grid + .soa-summary-grid {
+  padding-top: 0.5rem;
+}

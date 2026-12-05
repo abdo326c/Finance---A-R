@@ -23,7 +23,20 @@ interface Transaction {
   "Description": string;
   "Debit": number;
   "Credit": number;
+  "Currency": string;
 }
+
+interface CurrencyTotals {
+  currency: string;
+  total_debit: number;
+  total_credit: number;
+  net_balance: number;
+}
+
+type BalanceTone = 'due' | 'credit' | 'settled';
+
+const balanceToneOf = (net: number): BalanceTone =>
+  net > 0.01 ? 'due' : net < -0.01 ? 'credit' : 'settled';
 
 export default function StudentStatement() {
   const [searchParams] = useSearchParams();
@@ -33,7 +46,7 @@ export default function StudentStatement() {
 
   const [loading, setLoading] = useState(false);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [metrics, setMetrics] = useState({ total_debit: 0, total_credit: 0, net_balance: 0 });
+  const [currencyTotals, setCurrencyTotals] = useState<CurrencyTotals[]>([]);
   const [hasSearched, setHasSearched] = useState(false);
 
   // Form State
@@ -63,7 +76,7 @@ export default function StudentStatement() {
       });
       
       setTransactions(response.data.transactions);
-      setMetrics(response.data.metrics);
+      setCurrencyTotals(response.data.currency_totals || []);
     } catch (error: unknown) {
       console.error("Error fetching statement", error);
       setTransactions([]);
@@ -79,7 +92,7 @@ export default function StudentStatement() {
         void executeSearch();
       } else if (!sid && !sysRef && !bankRef && hasSearched) {
         setTransactions([]);
-        setMetrics({ total_debit: 0, total_credit: 0, net_balance: 0 });
+        setCurrencyTotals([]);
       }
     }, 400);
     return () => clearTimeout(delayDebounceFn);
@@ -111,8 +124,12 @@ export default function StudentStatement() {
     }
   };
 
-  const formatCurrency = (value: number) => {
-    return new Intl.NumberFormat('en-EG', { style: 'currency', currency: 'EGP', maximumFractionDigits: 2 }).format(value);
+  const formatCurrency = (value: number, currency = 'EGP') => {
+    try {
+      return new Intl.NumberFormat('en-EG', { style: 'currency', currency, maximumFractionDigits: 2 }).format(value);
+    } catch {
+      return `${currency} ${value.toFixed(2)}`;
+    }
   };
 
   const getTypeDot = (type: string) => {
@@ -122,9 +139,6 @@ export default function StudentStatement() {
     if (t.includes('discount') || t.includes('scholarship')) return 'is-info';
     return 'is-warning';
   };
-
-  const balanceTone: 'due' | 'credit' | 'settled' =
-    metrics.net_balance > 0.01 ? 'due' : metrics.net_balance < -0.01 ? 'credit' : 'settled';
 
   return (
     <div className="page-container">
@@ -187,29 +201,37 @@ export default function StudentStatement() {
         {transactions.length > 0 && (
           <div className="animate-fade-in">
             {sid && (
-              <div className="soa-summary-grid">
-                <div className="soa-stat-card">
-                  <span className="soa-stat-label"><span className="kpi-dot is-primary" /> Total Debits</span>
-                  <span className="soa-stat-value">{formatCurrency(metrics.total_debit)}</span>
-                </div>
-                <div className="soa-stat-card">
-                  <span className="soa-stat-label"><span className="kpi-dot is-success" /> Total Credits</span>
-                  <span className="soa-stat-value">{formatCurrency(metrics.total_credit)}</span>
-                </div>
-                <div className="soa-stat-card">
-                  <div className="soa-stat-head">
-                    <span className="soa-stat-label">
-                      <span className={`kpi-dot ${balanceTone === 'due' ? 'is-danger' : 'is-success'}`} />
-                      {balanceTone === 'due' ? 'Balance Due' : balanceTone === 'credit' ? 'Credit Balance' : 'Net Balance'}
-                    </span>
-                    <span className={`soa-stat-pill is-${balanceTone}`}>
-                      {balanceTone === 'due' ? 'Payable' : balanceTone === 'credit' ? 'In credit' : 'Settled'}
-                    </span>
-                  </div>
-                  <span className={`soa-stat-value ${balanceTone === 'due' ? 'is-due' : ''}`}>
-                    {formatCurrency(Math.abs(metrics.net_balance))}
-                  </span>
-                </div>
+              <div className="soa-summary-stack">
+                {currencyTotals.map(ct => {
+                  const tone = balanceToneOf(ct.net_balance);
+                  const tag = currencyTotals.length > 1 ? ` · ${ct.currency}` : '';
+                  return (
+                    <div className="soa-summary-grid" key={ct.currency}>
+                      <div className="soa-stat-card">
+                        <span className="soa-stat-label"><span className="kpi-dot is-primary" /> Total Debits{tag}</span>
+                        <span className="soa-stat-value">{formatCurrency(ct.total_debit, ct.currency)}</span>
+                      </div>
+                      <div className="soa-stat-card">
+                        <span className="soa-stat-label"><span className="kpi-dot is-success" /> Total Credits{tag}</span>
+                        <span className="soa-stat-value">{formatCurrency(ct.total_credit, ct.currency)}</span>
+                      </div>
+                      <div className="soa-stat-card">
+                        <div className="soa-stat-head">
+                          <span className="soa-stat-label">
+                            <span className={`kpi-dot ${tone === 'due' ? 'is-danger' : 'is-success'}`} />
+                            {tone === 'due' ? 'Balance Due' : tone === 'credit' ? 'Credit Balance' : 'Net Balance'}{tag}
+                          </span>
+                          <span className={`soa-stat-pill is-${tone}`}>
+                            {tone === 'due' ? 'Payable' : tone === 'credit' ? 'In credit' : 'Settled'}
+                          </span>
+                        </div>
+                        <span className={`soa-stat-value ${tone === 'due' ? 'is-due' : ''}`}>
+                          {formatCurrency(Math.abs(ct.net_balance), ct.currency)}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
             <div className="ledger-telemetry">
@@ -268,21 +290,25 @@ export default function StudentStatement() {
                       <td><span className="badge badge-neutral"><span className={`kpi-dot ${getTypeDot(t.Type)}`} />{t.Type}</span></td>
                       <td>{t.Description}</td>
                       <td className={`num-col numeric ${t.Debit > 0 ? 'soa-amount' : 'text-muted'}`}>
-                        {t.Debit > 0 ? formatCurrency(t.Debit) : '—'}
+                        {t.Debit > 0 ? formatCurrency(t.Debit, t.Currency) : '—'}
                       </td>
                       <td className={`num-col numeric ${t.Credit > 0 ? 'soa-amount' : 'text-muted'}`}>
-                        {t.Credit > 0 ? formatCurrency(t.Credit) : '—'}
+                        {t.Credit > 0 ? formatCurrency(t.Credit, t.Currency) : '—'}
                       </td>
                     </tr>
                   ))}
                 </tbody>
                 {sid && (
                   <tfoot>
-                    <tr className="soa-table-totals">
-                      <td colSpan={5} style={{ textAlign: 'right' }}>TOTALS</td>
-                      <td className="num-col numeric">{formatCurrency(metrics.total_debit)}</td>
-                      <td className="num-col numeric">{formatCurrency(metrics.total_credit)}</td>
-                    </tr>
+                    {currencyTotals.map(ct => (
+                      <tr className="soa-table-totals" key={ct.currency}>
+                        <td colSpan={5} style={{ textAlign: 'right' }}>
+                          {currencyTotals.length > 1 ? `TOTALS (${ct.currency})` : 'TOTALS'}
+                        </td>
+                        <td className="num-col numeric">{formatCurrency(ct.total_debit, ct.currency)}</td>
+                        <td className="num-col numeric">{formatCurrency(ct.total_credit, ct.currency)}</td>
+                      </tr>
+                    ))}
                   </tfoot>
                 )}
               </table>

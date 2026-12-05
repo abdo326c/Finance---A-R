@@ -736,6 +736,7 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
                     "bank_name": "CIB",
                     "bank_ref": ref,
                     "amount_paid": amt,
+                    "currency": "USD" if sid == 940002 else "EGP",
                 },
             )
             self.assertEqual(r_pay.status_code, 200, r_pay.content)
@@ -767,7 +768,9 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
         self.assertEqual(intl["Balance"], 1400.0)
         self.assertEqual(intl["Balance (EGP)"], 70000.0)
 
-        total_row = next(r for r in rep["data"] if r.get("Student Name") == "TOTAL")
+        # Mixed EGP/USD rows: only the (EGP) columns are totalled.
+        total_row = next(r for r in rep["data"] if str(r.get("Student Name") or "").startswith("TOTAL"))
+        self.assertEqual(total_row["Tuition Billed"], "")
         self.assertEqual(total_row["Tuition Billed (EGP)"], 160000.0)
         self.assertEqual(total_row["Payments (EGP)"], 60000.0)
         self.assertEqual(total_row["Balance (EGP)"], 100000.0)
@@ -1587,3 +1590,109 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
         df_xlsx = pd.read_excel(io.BytesIO(r_xlsx.content))
         self.assertIn("Remedial Price/Hr", df_xlsx.columns)
         self.assertIn("Remedial Credit Hours", df_xlsx.columns)
+
+    def test_13_transaction_currency_per_row(self):
+        """Non-Egyptian: tuition + scholarships in USD, fees EGP, payments as stated;
+        statement keeps separate balances per currency and clearance checks each."""
+        admin_hdr = self._auth_header("policy_admin@nu.edu.eg", "AdminPass123!")
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+
+        self.client.put("/api/lookups/usd-rate", headers=admin_hdr, json={"usd_to_egp": 50.0})
+        self.client.put(
+            "/api/lookups/active-period",
+            headers=admin_hdr,
+            json={"academic_year": "2027/2028", "term": "Fall"},
+        )
+        r_pol = self.client.put(
+            "/api/policies/pricing",
+            headers=admin_hdr,
+            json={
+                "academic_year": "2027/2028",
+                "items": [{"college": "EEE", "level": "UG", "price_per_hr": 2000.0, "price_per_hr_usd": 100.0}],
+            },
+        )
+        self.assertEqual(r_pol.status_code, 200, r_pol.content)
+
+        sid = 991001
+        with SessionLocal() as db:
+            db.add(Student(id=sid, name="Currency Intl", college="EEE", level="UG", nationality="Jordanian", price_per_hr=0.0))
+            db.commit()
+
+        def upload(b_type, rows):
+            r = self.client.post(
+                "/api/bulk/upload",
+                headers=editor_hdr,
+                data={"b_type": b_type, "use_active_period": "true"},
+                files={"file": ("cur.xlsx", _excel_bytes(rows), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+            )
+            self.assertEqual(r.status_code, 200, r.content)
+            return r.json()
+
+        # 3 CH @ 100 USD -> 300 USD tuition
+        upload("Bulk Invoices (Tuition)", [{"ID": sid, "Hours": 3, "Remedial_Hours": 0, "Date": "2027-09-10"}])
+        with SessionLocal() as db:
+            inv = db.query(Transaction).filter_by(student_id=sid, transaction_type="Bulk Invoices (Tuition)").one()
+            self.assertEqual(inv.currency, "USD")
+            self.assertEqual(inv.debit, 300.0)
+            term_v, year_v = inv.term, inv.academic_year
+
+        # 50% scholarship -> retroactive 150 USD discount
+        upload("Bulk Scholarships", [{"ID": sid, "Scholarship Name": "Merit Scholarship", "Percentage": 50.0,
+                                      "Date": "2027-09-11", "Term": term_v, "Year": year_v}])
+        # Other fee with no Currency column -> EGP
+        upload("Bulk Other Fees", [{"ID": sid, "Fee Amount": 1500.0, "Description": "Bus", "Date": "2027-09-12",
+                                    "Term": term_v, "Year": year_v}])
+        # Payments: 100 USD, 1500 EGP (blank currency), and an invalid currency row
+        res = upload("Bulk Payments", [
+            {"ID": sid, "Bank Name": "CIB", "Bank Ref": "CUR-USD", "Amount": 100.0, "Currency": "usd",
+             "Mapping": "Tuition", "Item Name": "", "Date": "2027-09-13", "Term": term_v, "Year": year_v},
+            {"ID": sid, "Bank Name": "CIB", "Bank Ref": "CUR-EGP", "Amount": 1500.0, "Currency": "",
+             "Mapping": "Tuition", "Item Name": "", "Date": "2027-09-13", "Term": term_v, "Year": year_v},
+            {"ID": sid, "Bank Name": "CIB", "Bank Ref": "CUR-EUR", "Amount": 10.0, "Currency": "EUR",
+             "Mapping": "Tuition", "Item Name": "", "Date": "2027-09-13", "Term": term_v, "Year": year_v},
+        ])
+        self.assertEqual(res["success_count"], 2)
+        self.assertEqual(res["failed_count"], 1)
+        self.assertIn("Unsupported currency", res["failed_rows"][0]["Error Reason"])
+
+        with SessionLocal() as db:
+            by_type = {}
+            for tx in db.query(Transaction).filter_by(student_id=sid).all():
+                by_type.setdefault(tx.transaction_type, set()).add(tx.currency)
+        self.assertEqual(by_type["Bulk Other Fees"], {"EGP"})
+        self.assertEqual(by_type["Bulk Payments"], {"USD", "EGP"})
+        self.assertTrue(
+            by_type.get("Discount", set()) | by_type.get("Bulk Scholarships", set()) <= {"USD"},
+            by_type,
+        )
+
+        r_stmt = self.client.get(f"/api/statement/search?sid={sid}", headers=editor_hdr)
+        self.assertEqual(r_stmt.status_code, 200, r_stmt.content)
+        body = r_stmt.json()
+        totals = {t["currency"]: t for t in body["currency_totals"]}
+        self.assertEqual(list(totals), ["EGP", "USD"])
+        self.assertEqual(totals["EGP"]["total_debit"], 1500.0)
+        self.assertEqual(totals["EGP"]["total_credit"], 1500.0)
+        self.assertEqual(totals["EGP"]["net_balance"], 0.0)
+        self.assertEqual(totals["USD"]["total_debit"], 300.0)
+        self.assertEqual(totals["USD"]["total_credit"], 250.0)
+        self.assertEqual(totals["USD"]["net_balance"], 50.0)
+        self.assertTrue(all(row["Currency"] in ("EGP", "USD") for row in body["transactions"]))
+
+        # PDF / Excel statements render with mixed currencies
+        self.assertEqual(self.client.get(f"/api/statement/pdf?sid={sid}", headers=editor_hdr).status_code, 200)
+        r_xl = self.client.get(f"/api/statement/excel?sid={sid}", headers=editor_hdr)
+        self.assertEqual(r_xl.status_code, 200)
+        self.assertIn("Currency", pd.read_excel(io.BytesIO(r_xl.content)).columns)
+
+        # EGP is settled but 50 USD is still owed -> no clearance
+        r_clear = self.client.get(f"/api/explorer/clearance/{sid}", headers=editor_hdr)
+        self.assertEqual(r_clear.status_code, 400, r_clear.content)
+        self.assertIn("50.00 USD", r_clear.json()["detail"])
+
+        # Dashboard converts per transaction: 300 USD tuition -> 15,000 EGP; EGP fee not inflated
+        r_dash = self.client.get(f"/api/dashboard/metrics?college=EEE&term={term_v}&year={year_v}", headers=editor_hdr)
+        self.assertEqual(r_dash.status_code, 200, r_dash.content)
+        m = r_dash.json()["metrics"]
+        self.assertEqual(m["gross_billed"], 300.0 * 50 + 1500.0)
+        self.assertEqual(m["total_payments"], 100.0 * 50 + 1500.0)

@@ -109,7 +109,9 @@ def generate_d365_export(
             "FREETEXTNUMBER": current_fti,
             "LINENUMBER": 1, 
             "AMOUNTCUR": amount,
-            "CURRENCYCODE": currency_code,
+            # Each line carries its own transaction currency (USD tuition for
+            # non-Egyptian students); the form value is only a fallback.
+            "CURRENCYCODE": (tx.currency or currency_code or "EGP").upper(),
             "CUSTOMERACCOUNT": student_id_str,
             "CUSTOMERREFERENCE": customer_ref,
             "DEFAULTDIMENSIONDISPLAYVALUE": dim_val,
