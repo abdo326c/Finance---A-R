@@ -41,7 +41,7 @@ def create_landscape_pdf(student_id, student_name, student_college, rows, curren
             unique_terms.append(t_name)
     terms_display = " | ".join(unique_terms) if unique_terms else "All Terms"
     
-    story.append(Paragraph("Nile University - Finance Department", title_style))
+    story.append(Paragraph("Finance Department", title_style))
     story.append(Paragraph("Official Student Statement of Account", subtitle_style))
     story.append(Spacer(1, 5))
     
@@ -125,7 +125,7 @@ def create_landscape_pdf(student_id, student_name, student_college, rows, curren
         canvas.saveState()
         canvas.setFont('Helvetica-Bold', 10)
         canvas.setFillColor(colors.HexColor(NAVY_HEX))
-        canvas.drawCentredString(doc.pagesize[0]/2, 20, "Nile University Finance Department | Accounts Receivable Team")
+        canvas.drawCentredString(doc.pagesize[0]/2, 20, "Finance Department | Accounts Receivable Team")
         canvas.restoreState()
 
     doc.build(story, onFirstPage=add_footer, onLaterPages=add_footer)

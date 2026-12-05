@@ -1,1 +1,132 @@
-/* StudentStatement relies on shared primitives in index.css */
+/* StudentStatement relies on shared primitives in index.css; the rules below add the prominent summary cards. */
+
+.soa-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.9rem;
+  padding: 1rem 1.15rem 0.4rem;
+}
+
+@media (max-width: 800px) {
+  .soa-summary-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.soa-stat-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+  padding: 1rem 1.2rem 1rem 1.4rem;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+
+.soa-stat-card::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 5px;
+  background: var(--border-color);
+}
+
+.soa-stat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.soa-stat-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.soa-stat-value {
+  font-size: 1.45rem;
+  font-weight: 800;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.soa-stat-sub {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.soa-stat-pill {
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+}
+
+.soa-stat-debit {
+  border-color: var(--danger);
+}
+.soa-stat-debit::before {
+  background: var(--danger);
+}
+.soa-stat-debit .soa-stat-value {
+  color: var(--danger);
+}
+
+.soa-stat-credit {
+  border-color: var(--success);
+}
+.soa-stat-credit::before {
+  background: var(--success);
+}
+.soa-stat-credit .soa-stat-value {
+  color: var(--success);
+}
+
+.soa-stat-balance-due {
+  border: 2px solid var(--danger);
+  background: rgba(244, 63, 94, 0.1);
+}
+.soa-stat-balance-due::before {
+  background: var(--danger);
+  width: 8px;
+}
+.soa-stat-balance-due .soa-stat-value {
+  font-size: 1.7rem;
+  color: var(--danger);
+}
+.soa-stat-balance-due .soa-stat-pill {
+  color: var(--danger);
+}
+
+.soa-stat-balance-clear {
+  border: 2px solid var(--success);
+  background: rgba(34, 197, 94, 0.1);
+}
+.soa-stat-balance-clear::before {
+  background: var(--success);
+  width: 8px;
+}
+.soa-stat-balance-clear .soa-stat-value {
+  font-size: 1.7rem;
+  color: var(--success);
+}
+.soa-stat-balance-clear .soa-stat-pill {
+  color: var(--success);
+}
+
+.soa-table-totals td {
+  border-top: 2px solid var(--border-color);
+  font-weight: 800;
+  font-size: 0.92rem;
+  background: var(--primary-soft);
+  font-variant-numeric: tabular-nums;
+}
