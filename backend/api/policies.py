@@ -1,16 +1,482 @@
+import datetime
 import mimetypes
+from typing import List, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
+from pydantic import BaseModel
+from sqlalchemy import func
 from sqlalchemy.orm import Session, defer
 
-from api.auth import get_current_user, require_admin
-from models import PolicyDocument, get_db, write_audit
+from api.auth import get_current_user, require_admin, require_editor
+from api.lookups import get_db_config_list
+from config import VALID_COLLEGES, VALID_LEVELS, VALID_TERMS
+from helpers import (
+    TUITION_TX_TYPES,
+    academic_year_label_to_tx_year,
+    build_scholarship_recalc_transactions,
+    get_active_academic_period,
+    load_policy_map_for_year,
+    normalize_academic_year_label,
+    normalize_student_level,
+    resolve_student_tuition_rate,
+)
+from models import (
+    PolicyDocument,
+    ScholarshipType,
+    Student,
+    StudentScholarship,
+    Transaction,
+    TuitionPricePolicy,
+    get_db,
+    get_static_lookups,
+    next_ref_block,
+    write_audit,
+)
 from security import read_upload_bounded, safe_filename
 
 router = APIRouter()
 
 MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB
 ALLOWED_POLICY_EXTS = (".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".png", ".jpg", ".jpeg", ".txt")
+
+
+class PricePolicyItem(BaseModel):
+    college: str
+    level: str
+    price_per_hr: float
+    notes: Optional[str] = None
+
+
+class PricePolicyBulkUpsert(BaseModel):
+    academic_year: str
+    items: List[PricePolicyItem]
+
+
+class CopyPricePolicyRequest(BaseModel):
+    source_year: str
+    target_year: str
+    percent_change: float = 0.0
+    overwrite: bool = False
+
+
+class RecalcTermRequest(BaseModel):
+    academic_year: Optional[str] = None
+    term: Optional[str] = None
+
+
+@router.get("/pricing/years")
+def get_pricing_years(current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+    active_period = get_active_academic_period(db)
+    db_years = [r[0] for r in db.query(TuitionPricePolicy.academic_year).distinct().all() if r[0]]
+    all_years = sorted(set(db_years) | {active_period["academic_year"]}, reverse=True)
+    return all_years
+
+
+@router.get("/pricing")
+def get_pricing_policies(
+    academic_year: Optional[str] = None,
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    active_period = get_active_academic_period(db)
+    target_ay = academic_year if academic_year else active_period["academic_year"]
+    try:
+        ay_label = normalize_academic_year_label(target_ay)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    colleges = get_db_config_list(db, "VALID_COLLEGES", VALID_COLLEGES)
+    levels = get_db_config_list(db, "VALID_LEVELS", VALID_LEVELS)
+
+    rows = (
+        db.query(TuitionPricePolicy)
+        .filter(TuitionPricePolicy.academic_year == ay_label)
+        .order_by(TuitionPricePolicy.college.asc(), TuitionPricePolicy.level.asc())
+        .all()
+    )
+
+    return {
+        "academic_year": ay_label,
+        "active_academic_year": active_period["academic_year"],
+        "active_term": active_period["term"],
+        "active_tx_year": active_period["tx_year"],
+        "colleges": colleges,
+        "levels": levels,
+        "policies": [
+            {
+                "id": p.id,
+                "academic_year": p.academic_year,
+                "college": p.college,
+                "level": p.level,
+                "price_per_hr": float(p.price_per_hr),
+                "notes": p.notes,
+                "updated_by": p.updated_by,
+                "updated_at": p.updated_at.isoformat() if p.updated_at else None,
+            }
+            for p in rows
+        ],
+    }
+
+
+@router.put("/pricing")
+def upsert_pricing_policies(
+    req: PricePolicyBulkUpsert,
+    current_user=Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    try:
+        ay_label = normalize_academic_year_label(req.academic_year)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    valid_colleges = {c.strip().upper(): c.strip() for c in get_db_config_list(db, "VALID_COLLEGES", VALID_COLLEGES)}
+    valid_levels = {lv.strip().upper() for lv in get_db_config_list(db, "VALID_LEVELS", VALID_LEVELS)}
+
+    existing_rows = (
+        db.query(TuitionPricePolicy)
+        .filter(TuitionPricePolicy.academic_year == ay_label)
+        .all()
+    )
+    existing_map = {
+        (p.college.strip().upper(), p.level.strip().upper()): p
+        for p in existing_rows
+    }
+
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    saved_count = 0
+
+    for item in req.items:
+        col_key = (item.college or "").strip().upper()
+        if col_key not in valid_colleges:
+            raise HTTPException(status_code=400, detail=f"Invalid college code '{item.college}'.")
+        lvl_norm = normalize_student_level(item.level) or (item.level or "").strip().upper()
+        if lvl_norm not in valid_levels:
+            raise HTTPException(status_code=400, detail=f"Invalid level '{item.level}'.")
+        if item.price_per_hr < 0:
+            raise HTTPException(status_code=400, detail="Price per hour cannot be negative.")
+
+        canonical_college = valid_colleges[col_key]
+        price_val = round(float(item.price_per_hr), 2)
+        notes_val = item.notes.strip() if item.notes and item.notes.strip() else None
+
+        existing = existing_map.get((col_key, lvl_norm))
+        if existing:
+            existing.price_per_hr = price_val
+            existing.notes = notes_val
+            existing.updated_by = current_user.username
+            existing.updated_at = now_utc
+        else:
+            new_policy = TuitionPricePolicy(
+                academic_year=ay_label,
+                college=canonical_college,
+                level=lvl_norm,
+                price_per_hr=price_val,
+                notes=notes_val,
+                updated_by=current_user.username,
+                updated_at=now_utc,
+            )
+            db.add(new_policy)
+            existing_map[(col_key, lvl_norm)] = new_policy
+        saved_count += 1
+
+    write_audit(
+        db,
+        current_user.username,
+        "UPSERT_PRICE_POLICY",
+        f"academic_year={ay_label}",
+        f"Saved {saved_count} college/level rate(s)",
+    )
+    db.commit()
+
+    return {
+        "message": f"Saved {saved_count} tuition price policy entries for {ay_label}.",
+        "saved_count": saved_count,
+        "academic_year": ay_label,
+    }
+
+
+@router.post("/pricing/copy")
+def copy_pricing_policies(
+    req: CopyPricePolicyRequest,
+    current_user=Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    try:
+        src_ay = normalize_academic_year_label(req.source_year)
+        tgt_ay = normalize_academic_year_label(req.target_year)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if src_ay == tgt_ay:
+        raise HTTPException(status_code=400, detail="Source and target academic years must be different.")
+
+    src_rows = (
+        db.query(TuitionPricePolicy)
+        .filter(TuitionPricePolicy.academic_year == src_ay)
+        .all()
+    )
+    if not src_rows:
+        raise HTTPException(status_code=404, detail=f"No price policies found for source year {src_ay}.")
+
+    tgt_rows = (
+        db.query(TuitionPricePolicy)
+        .filter(TuitionPricePolicy.academic_year == tgt_ay)
+        .all()
+    )
+    tgt_map = {(p.college.strip().upper(), p.level.strip().upper()): p for p in tgt_rows}
+
+    factor = 1.0 + (float(req.percent_change or 0.0) / 100.0)
+    if factor < 0:
+        raise HTTPException(status_code=400, detail="Percent change results in negative tuition rates.")
+
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    copied_count = 0
+
+    for src in src_rows:
+        key = (src.college.strip().upper(), src.level.strip().upper())
+        new_price = round(float(src.price_per_hr) * factor, 2)
+        existing = tgt_map.get(key)
+        if existing:
+            if not req.overwrite:
+                continue
+            existing.price_per_hr = new_price
+            existing.notes = src.notes
+            existing.updated_by = current_user.username
+            existing.updated_at = now_utc
+        else:
+            db.add(
+                TuitionPricePolicy(
+                    academic_year=tgt_ay,
+                    college=src.college,
+                    level=src.level,
+                    price_per_hr=new_price,
+                    notes=src.notes,
+                    updated_by=current_user.username,
+                    updated_at=now_utc,
+                )
+            )
+        copied_count += 1
+
+    write_audit(
+        db,
+        current_user.username,
+        "COPY_PRICE_POLICY",
+        f"{src_ay} -> {tgt_ay}",
+        f"Copied {copied_count} policy rows (pct_change={req.percent_change}%, overwrite={req.overwrite})",
+    )
+    db.commit()
+
+    return {
+        "message": f"Copied {copied_count} policy rate(s) from {src_ay} to {tgt_ay}.",
+        "copied_count": copied_count,
+        "target_year": tgt_ay,
+    }
+
+
+@router.delete("/pricing/{policy_id}")
+def delete_pricing_policy(
+    policy_id: int,
+    current_user=Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    policy = db.get(TuitionPricePolicy, policy_id)
+    if not policy:
+        raise HTTPException(status_code=404, detail="Price policy entry not found")
+
+    detail = f"{policy.academic_year} {policy.college} ({policy.level}) = {policy.price_per_hr}"
+    db.delete(policy)
+    write_audit(db, current_user.username, "DELETE_PRICE_POLICY", f"policy_id={policy_id}", detail)
+    db.commit()
+    return {"message": "Price policy entry deleted"}
+
+
+@router.post("/pricing/recalculate-term")
+def recalculate_term_from_policy(
+    req: Optional[RecalcTermRequest] = None,
+    current_user=Depends(require_editor),
+    db: Session = Depends(get_db),
+):
+    active_period = get_active_academic_period(db)
+    raw_ay = req.academic_year if (req and req.academic_year) else active_period["academic_year"]
+    try:
+        ay_label = normalize_academic_year_label(raw_ay)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    target_term = (req.term if (req and req.term) else active_period["term"]).strip()
+    valid_terms = get_db_config_list(db, "VALID_TERMS", VALID_TERMS)
+    if target_term not in valid_terms:
+        raise HTTPException(status_code=400, detail=f"Invalid term '{target_term}'.")
+
+    tx_year = academic_year_label_to_tx_year(ay_label, target_term)
+    policy_map = load_policy_map_for_year(db, ay_label)
+
+    tuition_rows = (
+        db.query(
+            Transaction.student_id,
+            func.coalesce(func.sum(Transaction.hours_change), 0.0),
+            func.coalesce(func.sum(Transaction.debit - Transaction.credit), 0.0),
+        )
+        .filter(
+            Transaction.term == target_term,
+            Transaction.academic_year == tx_year,
+            Transaction.transaction_type.in_(TUITION_TX_TYPES),
+        )
+        .group_by(Transaction.student_id)
+        .all()
+    )
+
+    if not tuition_rows:
+        return {
+            "message": f"No billed students found for {target_term} {tx_year} ({ay_label}).",
+            "batch_id": None,
+            "students_scanned": 0,
+            "recalculated_count": 0,
+            "scholarship_adjustments_count": 0,
+            "skipped_missing_rate": 0,
+        }
+
+    student_ids = [int(r[0]) for r in tuition_rows]
+    students_map: dict[int, Student] = {}
+    schs_by_student: dict[int, list[dict]] = {}
+    disc_by_student: dict[int, dict[int, float]] = {}
+
+    for i in range(0, len(student_ids), 500):
+        chunk = student_ids[i:i + 500]
+        for st in db.query(Student).filter(Student.id.in_(chunk)).all():
+            students_map[st.id] = st
+
+        sch_rows = (
+            db.query(StudentScholarship, ScholarshipType)
+            .join(ScholarshipType)
+            .filter(
+                StudentScholarship.student_id.in_(chunk),
+                StudentScholarship.term == target_term,
+                StudentScholarship.academic_year == tx_year,
+                StudentScholarship.is_active == True,
+            )
+            .order_by(StudentScholarship.id.asc())
+            .all()
+        )
+        for ss, st_type in sch_rows:
+            schs_by_student.setdefault(ss.student_id, []).append({
+                "scholarship_type_id": ss.scholarship_type_id,
+                "name": st_type.name,
+                "percentage": float(ss.percentage or 0.0),
+                "internal_note": ss.internal_note,
+            })
+
+        disc_rows = (
+            db.query(
+                Transaction.student_id,
+                Transaction.scholarship_type_id,
+                func.coalesce(func.sum(Transaction.credit - Transaction.debit), 0.0),
+            )
+            .filter(
+                Transaction.student_id.in_(chunk),
+                Transaction.term == target_term,
+                Transaction.academic_year == tx_year,
+                Transaction.reference_no.like("SCH-%"),
+                Transaction.scholarship_type_id.isnot(None),
+            )
+            .group_by(Transaction.student_id, Transaction.scholarship_type_id)
+            .all()
+        )
+        for sid_r, st_r, val_r in disc_rows:
+            disc_by_student.setdefault(int(sid_r), {})[int(st_r)] = float(val_r or 0.0)
+
+    sch_name_map = {st.id: st.name for st in db.query(ScholarshipType).all()}
+    batch_id = f"BCH-RECALC-{datetime.datetime.now().strftime('%y%m%d-%H%M%S')}"
+    today = datetime.date.today()
+
+    pending_txs: list[tuple[str, Transaction]] = []
+    recalculated_count = 0
+    scholarship_adjustments_count = 0
+    skipped_missing_rate = 0
+
+    for sid_r, hrs_r, billed_r in tuition_rows:
+        sid = int(sid_r)
+        student = students_map.get(sid)
+        if not student:
+            skipped_missing_rate += 1
+            continue
+
+        rate, _source = resolve_student_tuition_rate(student, ay_label, policy_map)
+        if rate is None:
+            skipped_missing_rate += 1
+            continue
+
+        existing_hours = max(0.0, float(hrs_r or 0.0))
+        existing_tuition = float(billed_r or 0.0)
+        target_tuition = round(existing_hours * rate, 2)
+        tuition_delta = round(target_tuition - existing_tuition, 2)
+
+        if abs(tuition_delta) > 0.01:
+            pending_txs.append((
+                "ADJ",
+                Transaction(
+                    reference_no="",
+                    batch_id=batch_id,
+                    student_id=sid,
+                    scholarship_type_id=None,
+                    transaction_type="Credit Hours Adjustments",
+                    description=f"Tuition Policy Rate Recalc ({existing_hours:g} CH @ {rate:,.2f} EGP | {ay_label})",
+                    hours_change=0.0,
+                    debit=tuition_delta if tuition_delta > 0 else 0.0,
+                    credit=abs(tuition_delta) if tuition_delta < 0 else 0.0,
+                    entry_date=today,
+                    term=target_term,
+                    academic_year=tx_year,
+                ),
+            ))
+            recalculated_count += 1
+
+        sch_txs = build_scholarship_recalc_transactions(
+            student_id=sid,
+            target_tuition=target_tuition,
+            term=target_term,
+            academic_year=tx_year,
+            entry_date=today,
+            active_scholarships=schs_by_student.get(sid, []),
+            existing_disc_by_type=disc_by_student.get(sid, {}),
+            sch_name_map=sch_name_map,
+            batch_id=batch_id,
+        )
+        if sch_txs:
+            pending_txs.extend(sch_txs)
+            scholarship_adjustments_count += len(sch_txs)
+
+    if pending_txs:
+        start_ref = next_ref_block(db, len(pending_txs))
+        objs = []
+        for idx, (pfx, tx) in enumerate(pending_txs):
+            tx.reference_no = f"{pfx}-{(start_ref + idx):06d}"
+            objs.append(tx)
+        for idx_c in range(0, len(objs), 500):
+            db.bulk_save_objects(objs[idx_c:idx_c + 500])
+
+        write_audit(
+            db,
+            current_user.username,
+            "RECALC_TERM_TUITION",
+            batch_id,
+            f"{ay_label} {target_term} ({tx_year}) | tuition_adj={recalculated_count} | sch_adj={scholarship_adjustments_count}",
+        )
+        db.commit()
+        get_static_lookups.cache_clear()
+
+    return {
+        "message": (
+            f"Recalculated {recalculated_count} tuition record(s) and {scholarship_adjustments_count} scholarship adjustment(s)"
+            if pending_txs
+            else f"All {len(tuition_rows)} billed student(s) are already aligned with {ay_label} policy."
+        ),
+        "batch_id": batch_id if pending_txs else None,
+        "students_scanned": len(tuition_rows),
+        "recalculated_count": recalculated_count,
+        "scholarship_adjustments_count": scholarship_adjustments_count,
+        "skipped_missing_rate": skipped_missing_rate,
+    }
 
 
 @router.get("/")

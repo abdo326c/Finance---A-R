@@ -32,12 +32,14 @@ export default function Reports() {
   const rowsPerPage = 100;
 
   const availableColleges = lookups.colleges;
+  const availableLevels = lookups.levels || ['UG', 'PG'];
   const availableTerms = lookups.terms;
   const availableYears = lookups.years;
 
   // Filters
   const [format, setFormat] = useState(FORMATS[0]);
   const [colleges, setColleges] = useState<string[]>([]);
+  const [levels, setLevels] = useState<string[]>([]);
   const [terms, setTerms] = useState<string[]>([]);
   const [years, setYears] = useState<number[]>([]);
   const [startDate, setStartDate] = useState('');
@@ -50,6 +52,7 @@ export default function Reports() {
   const buildParams = () => {
     const params: Record<string, string | string[] | number[]> = { format };
     if (colleges.length) params.colleges = colleges;
+    if (levels.length) params.levels = levels;
     if (terms.length) params.terms = terms;
     if (years.length) params.years = years;
     if (startDate) params.start_date = startDate;
@@ -295,6 +298,18 @@ export default function Reports() {
                       <label key={c} className="checkbox-label">
                         <input type="checkbox" checked={colleges.includes(c)} onChange={() => handleMultiSelect(setColleges, c)} />
                         <span>{c}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="rep-check-group">
+                  <span className="form-label">Levels</span>
+                  <div className="rep-check-row">
+                    {availableLevels.map(l => (
+                      <label key={l} className="checkbox-label">
+                        <input type="checkbox" checked={levels.includes(l)} onChange={() => handleMultiSelect(setLevels, l)} />
+                        <span>{l}</span>
                       </label>
                     ))}
                   </div>

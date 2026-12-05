@@ -40,6 +40,8 @@ interface DashboardData {
     net_balance: number;
     net_adjustments: number;
     total_students: number;
+    ug_count?: number;
+    pg_count?: number;
     active_count: number;
   };
   breakdown: Array<{
@@ -62,6 +64,7 @@ export default function Dashboard() {
   const [term, setTerm] = useState('All Terms');
   const [year, setYear] = useState('All Years');
   const [college, setCollege] = useState('All Colleges');
+  const [level, setLevel] = useState('All Levels');
 
   useEffect(() => {
     const controller = new AbortController();
@@ -70,7 +73,7 @@ export default function Dashboard() {
       try {
         const result = await cachedGet<DashboardData>(
           '/api/dashboard/metrics',
-          { params: { term, year, college }, signal: controller.signal },
+          { params: { term, year, college, level }, signal: controller.signal },
           30_000
         );
         if (!controller.signal.aborted) setData(result);
@@ -86,7 +89,7 @@ export default function Dashboard() {
     return () => {
       controller.abort();
     };
-  }, [term, year, college, toast]);
+  }, [term, year, college, level, toast]);
 
   const formatNumber = (value: number) =>
     new Intl.NumberFormat('en-EG', { maximumFractionDigits: 0 }).format(value || 0);
@@ -94,7 +97,7 @@ export default function Dashboard() {
   const formatCurrency = (value: number) => `EGP ${formatNumber(value)}`;
 
   const PIE_COLORS = ['#c2410c', '#ea580c', '#eab308', '#60a5fa', '#a78bfa'];
-  const hasFilters = term !== 'All Terms' || year !== 'All Years' || college !== 'All Colleges';
+  const hasFilters = term !== 'All Terms' || year !== 'All Years' || college !== 'All Colleges' || level !== 'All Levels';
 
   const breakdown = data?.breakdown ?? [];
   const totals = breakdown.reduce(
@@ -184,6 +187,16 @@ export default function Dashboard() {
             </select>
           </div>
 
+          <div className="form-group">
+            <label htmlFor="dash-level">Level</label>
+            <select id="dash-level" value={level} onChange={(e) => setLevel(e.target.value)}>
+              <option value="All Levels">All Levels</option>
+              {(lookups.levels || ['UG', 'PG']).map((l: string) => (
+                <option key={l} value={l}>{l === 'PG' ? 'PG (Postgraduate)' : l === 'UG' ? 'UG (Undergraduate)' : l}</option>
+              ))}
+            </select>
+          </div>
+
           {hasFilters && (
             <button
               type="button"
@@ -192,6 +205,7 @@ export default function Dashboard() {
                 setTerm('All Terms');
                 setYear('All Years');
                 setCollege('All Colleges');
+                setLevel('All Levels');
               }}
             >
               <RotateCcw size={14} />
@@ -296,7 +310,9 @@ export default function Dashboard() {
                   {data.metrics.active_count.toLocaleString()}
                 </div>
                 <div className="kpi-sub">
-                  of {data.metrics.total_students.toLocaleString()} enrolled students
+                  {data.metrics.ug_count !== undefined && data.metrics.pg_count !== undefined
+                    ? `UG: ${data.metrics.ug_count.toLocaleString()} · PG: ${data.metrics.pg_count.toLocaleString()}`
+                    : `of ${data.metrics.total_students.toLocaleString()} enrolled students`}
                 </div>
               </div>
             </div>
@@ -322,6 +338,7 @@ export default function Dashboard() {
                       setTerm('All Terms');
                       setYear('All Years');
                       setCollege('All Colleges');
+                      setLevel('All Levels');
                     }}
                   >
                     Clear Filters

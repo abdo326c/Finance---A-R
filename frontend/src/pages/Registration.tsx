@@ -32,26 +32,32 @@ export default function Registration() {
       </div>
 
       <div className="card">
-        {activeTab === 'manual' && <ManualEntryTab colleges={colleges} showFlash={showFlash} />}
+        {activeTab === 'manual' && <ManualEntryTab colleges={colleges} defaultAdmitYear={lookups.active_tx_year} showFlash={showFlash} />}
         {activeTab === 'bulk' && <BulkUploadTab showFlash={showFlash} />}
       </div>
     </div>
   );
 }
 
-function ManualEntryTab({ colleges, showFlash }: { colleges: string[], showFlash: (m: string, t: 'success'|'error') => void }) {
+function ManualEntryTab({ colleges, defaultAdmitYear, showFlash }: { colleges: string[], defaultAdmitYear: number, showFlash: (m: string, t: 'success'|'error') => void }) {
   const [formData, setFormData] = useState({
     id: '',
     name: '',
+    level: 'UG',
+    arabic_name: '',
     college: '',
     program: '',
     price_per_hr: '',
+    use_custom_rate: false,
     email: '',
+    personal_email: '',
     mobile: '',
     national_id: '',
     nationality: 'Egyptian',
     birth_date: '',
-    admit_year: new Date().getFullYear().toString()
+    admit_year: String(defaultAdmitYear || new Date().getFullYear()),
+    guardian_name: '',
+    guardian_mobile: ''
   });
   const [submitting, setSubmitting] = useState(false);
 
@@ -70,21 +76,28 @@ function ManualEntryTab({ colleges, showFlash }: { colleges: string[], showFlash
       await api.post('/api/registration', {
         id: Number(formData.id),
         name: formData.name,
+        level: formData.level || 'UG',
+        arabic_name: formData.arabic_name || null,
         college: selectedCollege,
         program: formData.program || null,
-        price_per_hr: Number(formData.price_per_hr),
+        price_per_hr: formData.price_per_hr ? Number(formData.price_per_hr) : 0,
+        use_custom_rate: formData.use_custom_rate,
         email: formData.email || null,
+        personal_email: formData.personal_email || null,
         mobile: formData.mobile || null,
         national_id: formData.national_id || null,
         nationality: formData.nationality,
         birth_date: formData.birth_date || null,
-        admit_year: Number(formData.admit_year)
+        admit_year: Number(formData.admit_year),
+        guardian_name: formData.guardian_name || null,
+        guardian_mobile: formData.guardian_mobile || null
       });
       
       showFlash(`Student ${formData.name} registered successfully!`, 'success');
       setFormData({
-        id: '', name: '', college: colleges[0] || '', program: '', price_per_hr: '',
-        email: '', mobile: '', national_id: '', nationality: 'Egyptian', birth_date: '', admit_year: new Date().getFullYear().toString()
+        id: '', name: '', level: 'UG', arabic_name: '', college: colleges[0] || '', program: '', price_per_hr: '', use_custom_rate: false,
+        email: '', personal_email: '', mobile: '', national_id: '', nationality: 'Egyptian', birth_date: '',
+        admit_year: String(defaultAdmitYear || new Date().getFullYear()), guardian_name: '', guardian_mobile: ''
       });
     } catch (err: unknown) {
       showFlash(getApiErrorMessage(err, 'Registration failed'), 'error');
@@ -105,6 +118,17 @@ function ManualEntryTab({ colleges, showFlash }: { colleges: string[], showFlash
           <input type="text" name="name" required value={formData.name} onChange={handleChange} />
         </div>
         <div className="form-group">
+          <label>Academic Level *</label>
+          <select name="level" required value={formData.level} onChange={handleChange}>
+            <option value="UG">UG — Undergraduate</option>
+            <option value="PG">PG — Postgraduate</option>
+          </select>
+        </div>
+        <div className="form-group">
+          <label>Arabic Name</label>
+          <input type="text" name="arabic_name" dir="rtl" value={formData.arabic_name} onChange={handleChange} />
+        </div>
+        <div className="form-group">
           <label>College *</label>
           <select name="college" required value={selectedCollege} onChange={handleChange}>
             <option value="">Select College</option>
@@ -116,12 +140,24 @@ function ManualEntryTab({ colleges, showFlash }: { colleges: string[], showFlash
           <input type="text" name="program" value={formData.program} onChange={handleChange} />
         </div>
         <div className="form-group">
-          <label>Price / Credit Hour (EGP) *</label>
-          <input type="number" name="price_per_hr" required min="0" step="100" value={formData.price_per_hr} onChange={handleChange} />
+          <label>Custom / Fallback Price / Hr (EGP)</label>
+          <input type="number" name="price_per_hr" min="0" step="100" placeholder="Optional — uses College Policy" value={formData.price_per_hr} onChange={handleChange} />
+          <label className="checkbox-label" style={{ marginTop: '6px' }}>
+            <input
+              type="checkbox"
+              checked={formData.use_custom_rate}
+              onChange={(e) => setFormData(prev => ({ ...prev, use_custom_rate: e.target.checked }))}
+            />
+            Use Custom Override Rate (otherwise College + Level Policy applies)
+          </label>
         </div>
         <div className="form-group">
           <label>University Email</label>
           <input type="email" name="email" value={formData.email} onChange={handleChange} />
+        </div>
+        <div className="form-group">
+          <label>Personal Email</label>
+          <input type="email" name="personal_email" value={formData.personal_email} onChange={handleChange} />
         </div>
         <div className="form-group">
           <label>Mobile</label>
@@ -142,6 +178,14 @@ function ManualEntryTab({ colleges, showFlash }: { colleges: string[], showFlash
         <div className="form-group">
           <label>Admit Year *</label>
           <input type="number" name="admit_year" required value={formData.admit_year} onChange={handleChange} />
+        </div>
+        <div className="form-group">
+          <label>Guardian Name</label>
+          <input type="text" name="guardian_name" value={formData.guardian_name} onChange={handleChange} />
+        </div>
+        <div className="form-group">
+          <label>Guardian Mobile</label>
+          <input type="text" name="guardian_mobile" value={formData.guardian_mobile} onChange={handleChange} />
         </div>
       </div>
 
@@ -171,8 +215,8 @@ function BulkUploadTab({ showFlash }: { showFlash: (m: string, t: 'success'|'err
   const handleDownloadTemplate = async () => {
     if (bType === "New Students Registration") {
       // Generate dummy CSV template for student registration
-      const headers = ["ID", "Name", "College", "Program", "Price Per Hr", "Email", "Mobile", "National ID", "Nationality", "Admit Year", "Birth Date"];
-      const example = ["26100123", "Ahmed Ali", "ENG", "Computer Eng", "4600.0", "ahmed@nu.edu.eg", "01000000000", "29901010000000", "Egyptian", new Date().getFullYear().toString(), "2005-01-01"];
+      const headers = ["ID", "Level", "Name", "Arabic Name", "College", "Program", "Price Per Hr", "Email", "Personal Email", "Mobile", "National ID", "Nationality", "Admit Year", "Birth Date", "Guardian Name", "Guardian Mobile"];
+      const example = ["26100123", "UG", "Ahmed Ali", "أحمد علي", "ENG", "Computer Eng", "4600.0", "ahmed@nu.edu.eg", "ahmed.personal@gmail.com", "01000000000", "29901010000000", "Egyptian", new Date().getFullYear().toString(), "2005-01-01", "Ali Hassan", "01011111111"];
       
       const csv = [headers.join(','), example.map(x => `"${x}"`).join(',')].join('\n');
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -255,7 +299,7 @@ function BulkUploadTab({ showFlash }: { showFlash: (m: string, t: 'success'|'err
       </div>
 
       <div className="reg-template-box">
-        <p>Download the template and fill it with data. Ensure codes match system lookups.</p>
+        <p>Download the template and fill it with data. Supports PG/UG level labels and PowerCampus Master Export columns.</p>
         <button type="button" className="btn-secondary" onClick={handleDownloadTemplate}>
           <FileSpreadsheet size={16} /> Download Template
         </button>

@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { UploadCloud, Download, AlertTriangle, CheckCircle, FileSpreadsheet, Server } from 'lucide-react';
+import { UploadCloud, Download, AlertTriangle, CheckCircle, FileSpreadsheet, Server, Calendar, Info } from 'lucide-react';
 import './BulkOperations.css';
 import PowerCampusSync from '../components/PowerCampusSync';
 import { api } from '../utils/api';
 import { useToast } from '../context/useToast';
+import { useLookups } from '../context/useLookups';
 import { downloadRowsAsExcel } from '../utils/exportExcel';
 import { getApiErrorMessage } from '../utils/apiError';
 import PageHeader from '../components/PageHeader';
@@ -13,6 +14,10 @@ interface BulkResult {
   success_count: number;
   failed_count: number;
   failed_rows: Array<Record<string, unknown>>;
+  invoiced_count?: number;
+  recalculated_count?: number;
+  unchanged_count?: number;
+  scholarship_adjustments_count?: number;
 }
 
 const BULK_TYPES = [
@@ -31,8 +36,10 @@ const BULK_TYPES = [
 
 export default function BulkOperations() {
   const { toast } = useToast();
+  const { lookups } = useLookups();
   const [bType, setBType] = useState(BULK_TYPES[0]);
   const [file, setFile] = useState<File | null>(null);
+  const [useActivePeriod, setUseActivePeriod] = useState(true);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<BulkResult | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
@@ -66,6 +73,7 @@ export default function BulkOperations() {
 
     const formData = new FormData();
     formData.append('b_type', bType);
+    formData.append('use_active_period', useActivePeriod ? 'true' : 'false');
     formData.append('file', file);
 
     try {
@@ -135,11 +143,39 @@ export default function BulkOperations() {
             </div>
 
             <div className="bulk-template-bar">
-              <p><strong>Note:</strong> Delete the example row (ID: 0) before uploading.</p>
+              <div className="row-gap" style={{ flexWrap: 'wrap' }}>
+                <span className="badge badge-info">
+                  <Calendar size={12} /> Active Period: {lookups.active_academic_year} &middot; {lookups.active_term} ({lookups.active_tx_year})
+                </span>
+                <p style={{ margin: 0 }}><strong>Note:</strong> Delete the example row (ID: 0) before uploading.</p>
+              </div>
               <button type="button" onClick={handleDownloadTemplate} className="btn-secondary">
                 <Download size={15} /> Download Template
               </button>
             </div>
+
+            {bType === 'Bulk Invoices (Tuition)' && (
+              <div className="alert alert-info" style={{ marginBottom: 0 }}>
+                <div className="alert-body" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '8px' }}>
+                  <div className="row-gap">
+                    <Info size={16} />
+                    <span>
+                      <strong>Policy-Driven Billing &amp; Recalculation:</strong> Uploaded billing hours are multiplied by the{' '}
+                      <strong>{lookups.active_academic_year}</strong> College + Level Price Policy. If a student already has billed hours in this term,
+                      the system posts only the tuition delta and automatically recalculates active scholarships.
+                    </span>
+                  </div>
+                  <label className="checkbox-label">
+                    <input
+                      type="checkbox"
+                      checked={useActivePeriod}
+                      onChange={(e) => setUseActivePeriod(e.target.checked)}
+                    />
+                    Apply Active Academic Year &amp; Term ({lookups.active_academic_year} &middot; {lookups.active_term}) to all uploaded rows
+                  </label>
+                </div>
+              </div>
+            )}
 
             <div>
               <h3 className="bulk-section-heading">2. Upload Excel File</h3>
@@ -192,6 +228,27 @@ export default function BulkOperations() {
                   <div className={`kpi-value ${result.failed_count > 0 ? 'text-danger' : ''}`}>{result.failed_count}</div>
                 </div>
               </div>
+
+              {result.invoiced_count !== undefined && (
+                <div className="kpi-grid kpi-grid-4" style={{ marginBottom: 0 }}>
+                  <div className="kpi-card">
+                    <span className="kpi-label">New Invoices</span>
+                    <div className="kpi-value">{result.invoiced_count}</div>
+                  </div>
+                  <div className="kpi-card">
+                    <span className="kpi-label">Tuition Recalculated</span>
+                    <div className="kpi-value text-primary">{result.recalculated_count ?? 0}</div>
+                  </div>
+                  <div className="kpi-card">
+                    <span className="kpi-label">Unchanged</span>
+                    <div className="kpi-value text-muted">{result.unchanged_count ?? 0}</div>
+                  </div>
+                  <div className="kpi-card">
+                    <span className="kpi-label">Scholarship Recalcs</span>
+                    <div className="kpi-value text-success">{result.scholarship_adjustments_count ?? 0}</div>
+                  </div>
+                </div>
+              )}
 
               {result.failed_count > 0 && (
                 <div className="stack-md">

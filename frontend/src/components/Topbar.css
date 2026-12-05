@@ -101,6 +101,36 @@
   position: relative;
 }
 
+.active-period-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  height: 34px;
+  padding: 0 0.7rem;
+  border-radius: 8px;
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-border);
+  color: var(--primary);
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.active-period-pill.is-editable {
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.active-period-pill.is-editable:hover {
+  filter: brightness(1.06);
+  border-color: var(--primary);
+}
+
+.active-period-popover {
+  right: 140px;
+}
+
 /* Horizontal User Chip matching Fawry Query */
 .user-profile-topbar {
   display: flex;

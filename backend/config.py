@@ -23,9 +23,12 @@ def get_dynamic_configs():
     defaults = {
         "VALID_TERMS": '["Fall", "Spring", "Summer"]',
         "VALID_STATUSES": '["Active", "Inactive", "Graduated", "Program Withdraw", "Semester Withdraw"]',
-        "VALID_COLLEGES": '["ENG", "BBA", "IT_CS", "BIO_TECH"]',
+        "VALID_COLLEGES": '["ENG", "BBA", "IT_CS", "BIO_TECH", "MOT", "EDU", "EXEC", "UNASSIGNED"]',
+        "VALID_LEVELS": '["UG", "PG"]',
         "VALID_ROLES": '["Admin", "Editor", "Viewer"]',
-        "DEFAULT_YEAR": "2026"
+        "DEFAULT_YEAR": "2026",
+        "ACTIVE_ACADEMIC_YEAR": "2025/2026",
+        "ACTIVE_TERM": "Spring",
     }
     
     configs = {}
@@ -56,8 +59,11 @@ def get_dynamic_configs():
         "VALID_TERMS": _parse_list(configs["VALID_TERMS"]),
         "VALID_STATUSES": _parse_list(configs["VALID_STATUSES"]),
         "VALID_COLLEGES": _parse_list(configs["VALID_COLLEGES"]),
+        "VALID_LEVELS": _parse_list(configs["VALID_LEVELS"]),
         "VALID_ROLES": _parse_list(configs["VALID_ROLES"]),
-        "DEFAULT_YEAR": int(configs["DEFAULT_YEAR"])
+        "DEFAULT_YEAR": int(configs["DEFAULT_YEAR"]),
+        "ACTIVE_ACADEMIC_YEAR": str(configs["ACTIVE_ACADEMIC_YEAR"]).strip(),
+        "ACTIVE_TERM": str(configs["ACTIVE_TERM"]).strip(),
     }
 
 
@@ -71,5 +77,8 @@ _cfg = get_dynamic_configs()
 VALID_TERMS    = _cfg["VALID_TERMS"]
 VALID_STATUSES = _cfg["VALID_STATUSES"]
 VALID_COLLEGES = _cfg["VALID_COLLEGES"]
+VALID_LEVELS   = _cfg["VALID_LEVELS"]
 VALID_ROLES    = _cfg["VALID_ROLES"]
 DEFAULT_YEAR   = _cfg["DEFAULT_YEAR"]
+ACTIVE_ACADEMIC_YEAR = _cfg["ACTIVE_ACADEMIC_YEAR"]
+ACTIVE_TERM    = _cfg["ACTIVE_TERM"]

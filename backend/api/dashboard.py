@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql import func
 
 from api.auth import get_current_user
+from helpers import normalize_student_level
 from models import Student, StudentStatus, get_db
 from security import with_db_retry
 
@@ -15,6 +16,7 @@ def get_dashboard_data(
     term: str = "All Terms",
     year: str = "All Years",
     college: str = "All Colleges",
+    level: str = "All Levels",
     current_user=Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -26,6 +28,12 @@ def get_dashboard_data(
     else:
         year_val = 0
 
+    if level != "All Levels":
+        norm_level = normalize_student_level(level)
+        if not norm_level:
+            raise HTTPException(status_code=400, detail="Invalid level filter")
+        level = norm_level
+
     # Query 1: Single CTE pass returning all college breakdowns AND aggregate totals
     breakdown_sql = text("""
         WITH latest_status AS (
@@ -35,6 +43,8 @@ def get_dashboard_data(
         )
         SELECT s.college AS "College",
             COUNT(DISTINCT s.id) AS "Students",
+            COUNT(DISTINCT CASE WHEN s.level = 'UG' THEN s.id END) AS "UG_Students",
+            COUNT(DISTINCT CASE WHEN s.level = 'PG' THEN s.id END) AS "PG_Students",
             COALESCE(SUM(CASE WHEN t.transaction_type IN ('Invoice','Bulk Invoices (Tuition)') THEN t.debit ELSE 0 END), 0.0) AS "Tuition_Billed",
             COALESCE(SUM(CASE WHEN t.transaction_type IN ('Other Fees','Bulk Other Fees') THEN t.debit ELSE 0 END), 0.0) AS "Other_Fees",
             COALESCE(SUM(CASE WHEN t.transaction_type IN ('Discount','Bulk Scholarships') THEN t.credit - t.debit ELSE 0 END), 0.0) AS "Discounts",
@@ -48,12 +58,13 @@ def get_dashboard_data(
             AND (:tf = 'All Terms' OR t.term = :tf)
             AND (:yf = 'All Years' OR t.academic_year = :yv)
         WHERE (:cf = 'All Colleges' OR s.college = :cf)
+            AND (:lf = 'All Levels' OR s.level = :lf)
             AND COALESCE(ls.status, 'Not Set') != 'Test'
         GROUP BY s.college
         ORDER BY s.college
     """)
 
-    params = {"tf": term, "yf": year, "yv": year_val, "cf": college}
+    params = {"tf": term, "yf": year, "yv": year_val, "cf": college, "lf": level}
     rows = with_db_retry(lambda: db.execute(breakdown_sql, params).mappings().all())
 
     gross_billed = 0.0
@@ -62,6 +73,8 @@ def get_dashboard_data(
     total_debit = 0.0
     total_credit = 0.0
     total_students = 0
+    ug_count = 0
+    pg_count = 0
     breakdown = []
 
     for r in rows:
@@ -73,6 +86,8 @@ def get_dashboard_data(
         row_credit = float(r["Total_Credit"] or 0.0)
         net_row = float(r["Net_Balance"] or 0.0)
         stud_cnt = int(r["Students"] or 0)
+        ug_cnt = int(r["UG_Students"] or 0)
+        pg_cnt = int(r["PG_Students"] or 0)
 
         gross_billed += tuition_billed + other_fees
         total_discounts += discounts
@@ -80,6 +95,8 @@ def get_dashboard_data(
         total_debit += row_debit
         total_credit += row_credit
         total_students += stud_cnt
+        ug_count += ug_cnt
+        pg_count += pg_cnt
 
         breakdown.append({
             "College": r["College"],
@@ -99,8 +116,12 @@ def get_dashboard_data(
         status_q = status_q.filter(StudentStatus.term == term)
     if year != "All Years":
         status_q = status_q.filter(StudentStatus.academic_year == year_val)
-    if college != "All Colleges":
-        status_q = status_q.join(Student, StudentStatus.student_id == Student.id).filter(Student.college == college)
+    if college != "All Colleges" or level != "All Levels":
+        status_q = status_q.join(Student, StudentStatus.student_id == Student.id)
+        if college != "All Colleges":
+            status_q = status_q.filter(Student.college == college)
+        if level != "All Levels":
+            status_q = status_q.filter(Student.level == level)
 
     active_count = int(
         with_db_retry(lambda: status_q.with_entities(func.count(func.distinct(StudentStatus.student_id))).scalar()) or 0
@@ -113,6 +134,8 @@ def get_dashboard_data(
         "net_balance": net_balance,
         "net_adjustments": net_adjustments,
         "total_students": total_students,
+        "ug_count": ug_count,
+        "pg_count": pg_count,
         "active_count": active_count,
     }
 

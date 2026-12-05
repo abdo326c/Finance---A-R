@@ -1,0 +1,517 @@
+import asyncio
+import gzip
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+from urllib.parse import urlencode
+
+import pandas as pd
+
+# Configure isolated temp SQLite database BEFORE importing backend modules (if not already set by another test module)
+_OWN_TEMP_DB_PATH = None
+if "models" not in sys.modules:
+    _TEMP_DB = tempfile.NamedTemporaryFile(prefix="fin_ar_policy_test_", suffix=".db", delete=False)
+    _OWN_TEMP_DB_PATH = _TEMP_DB.name
+    _TEMP_DB.close()
+    os.environ["TURSO_DATABASE_URL"] = ""
+    os.environ["TURSO_AUTH_TOKEN"] = ""
+    os.environ["DB_URL"] = f"sqlite:///{_OWN_TEMP_DB_PATH}"
+    os.environ["JWT_SECRET"] = "test-secret-key-for-policy-billing-tests-only"
+
+BACKEND_DIR = str(Path(__file__).resolve().parents[1])
+if BACKEND_DIR not in sys.path:
+    sys.path.insert(0, BACKEND_DIR)
+
+from sqlalchemy import func  # noqa: E402
+
+import main  # noqa: E402
+from api.auth import hash_pw  # noqa: E402
+from config import get_dynamic_configs  # noqa: E402
+from helpers import (  # noqa: E402
+    TUITION_TX_TYPES,
+    academic_year_label_to_tx_year,
+    tx_year_to_academic_year_label,
+)
+from models import (  # noqa: E402
+    ScholarshipType,
+    SessionLocal,
+    Student,
+    StudentScholarship,
+    SystemUser,
+    Transaction,
+    engine,
+    get_static_lookups,
+    init_db,
+)
+
+
+class _Response:
+    def __init__(self, status_code: int, headers: list[tuple[bytes, bytes]], body: bytes):
+        self.status_code = status_code
+        self.headers = {k.decode("latin1").lower(): v.decode("latin1") for k, v in headers}
+        self._raw = body
+        if self.headers.get("content-encoding") == "gzip":
+            self.content = gzip.decompress(body)
+        else:
+            self.content = body
+
+    def json(self):
+        return json.loads(self.content.decode("utf-8"))
+
+
+class _AsgiClient:
+    def __init__(self, app):
+        self.app = app
+
+    def request(self, method: str, path: str, headers=None, json=None, data=None, files=None):
+        import json as _json
+
+        hdrs = {k.lower(): v for k, v in (headers or {}).items()}
+        body = b""
+        if json is not None:
+            body = _json.dumps(json).encode("utf-8")
+            hdrs.setdefault("content-type", "application/json")
+        elif files is not None:
+            boundary = f"----FinArBoundary{uuid.uuid4().hex}"
+            parts = []
+            for k, v in (data or {}).items():
+                parts.append(
+                    f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode("utf-8")
+                )
+            for k, file_tuple in files.items():
+                fname, fobj, ctype = file_tuple
+                fbytes = fobj.read() if hasattr(fobj, "read") else bytes(fobj)
+                parts.append(
+                    f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"; filename="{fname}"\r\n'
+                    f"Content-Type: {ctype}\r\n\r\n".encode("utf-8")
+                    + fbytes
+                    + b"\r\n"
+                )
+            parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+            body = b"".join(parts)
+            hdrs["content-type"] = f"multipart/form-data; boundary={boundary}"
+        elif data is not None:
+            body = urlencode(data).encode("utf-8")
+            hdrs.setdefault("content-type", "application/x-www-form-urlencoded")
+
+        raw_headers = [(k.encode("latin1"), str(v).encode("latin1")) for k, v in hdrs.items()]
+        path_only, _, query_part = path.partition("?")
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": method.upper(),
+            "scheme": "http",
+            "path": path_only,
+            "raw_path": path_only.encode("ascii"),
+            "query_string": query_part.encode("ascii"),
+            "headers": raw_headers,
+            "client": ("127.0.0.1", 50000),
+            "server": ("testserver", 80),
+        }
+
+        async def _run():
+            sent_body = False
+            status_code = 500
+            resp_headers = []
+            chunks = []
+
+            async def receive():
+                nonlocal sent_body
+                if not sent_body:
+                    sent_body = True
+                    return {"type": "http.request", "body": body, "more_body": False}
+                return {"type": "http.disconnect"}
+
+            async def send(message):
+                nonlocal status_code, resp_headers
+                if message["type"] == "http.response.start":
+                    status_code = message["status"]
+                    resp_headers = message.get("headers", [])
+                elif message["type"] == "http.response.body":
+                    chunks.append(message.get("body", b""))
+
+            await self.app(scope, receive, send)
+            return _Response(status_code, resp_headers, b"".join(chunks))
+
+        return asyncio.run(_run())
+
+    def get(self, path, **kwargs):
+        return self.request("GET", path, **kwargs)
+
+    def post(self, path, **kwargs):
+        return self.request("POST", path, **kwargs)
+
+    def put(self, path, **kwargs):
+        return self.request("PUT", path, **kwargs)
+
+    def delete(self, path, **kwargs):
+        return self.request("DELETE", path, **kwargs)
+
+
+def _excel_bytes(rows: list[dict]) -> io.BytesIO:
+    buf = io.BytesIO()
+    pd.DataFrame(rows).to_excel(buf, index=False)
+    buf.seek(0)
+    return buf
+
+
+class TuitionPolicyAndBillingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+        get_dynamic_configs.cache_clear()
+        get_static_lookups.cache_clear()
+        with SessionLocal() as db:
+            for uname, pw, role in (
+                ("policy_admin", "AdminPass123!", "Admin"),
+                ("policy_editor", "EditorPass123!", "Editor"),
+            ):
+                if not db.query(SystemUser).filter_by(username=uname).first():
+                    db.add(
+                        SystemUser(
+                            username=uname,
+                            password_hash=hash_pw(pw),
+                            role=role,
+                            is_active=True,
+                            token_version=0,
+                        )
+                    )
+            for sname in ("Merit Scholarship", "Sibling Discount", "Full Grant"):
+                if not db.query(ScholarshipType).filter_by(name=sname).first():
+                    db.add(ScholarshipType(name=sname))
+            db.commit()
+        cls.client = _AsgiClient(main.app)
+        cls._cached_headers = {}
+
+    @classmethod
+    def tearDownClass(cls):
+        engine.dispose()
+        if _OWN_TEMP_DB_PATH:
+            try:
+                os.remove(_OWN_TEMP_DB_PATH)
+            except OSError:
+                pass
+
+    def _auth_header(self, username: str, password: str) -> dict:
+        if username not in self._cached_headers:
+            res = self.client.post(
+                "/api/auth/token",
+                data={"username": username, "password": password},
+            )
+            self.assertEqual(res.status_code, 200, res.content)
+            self._cached_headers[username] = {"Authorization": f"Bearer {res.json()['access_token']}"}
+        return self._cached_headers[username]
+
+    def _ledger_totals(self, student_id: int, term: str, year: int) -> tuple[float, float, float]:
+        with SessionLocal() as db:
+            tuition_hours, tuition_net = (
+                db.query(
+                    func.coalesce(func.sum(Transaction.hours_change), 0.0),
+                    func.coalesce(func.sum(Transaction.debit - Transaction.credit), 0.0),
+                )
+                .filter(
+                    Transaction.student_id == student_id,
+                    Transaction.term == term,
+                    Transaction.academic_year == year,
+                    Transaction.transaction_type.in_(TUITION_TX_TYPES),
+                )
+                .first()
+            )
+            discount_net = (
+                db.query(func.coalesce(func.sum(Transaction.credit - Transaction.debit), 0.0))
+                .filter(
+                    Transaction.student_id == student_id,
+                    Transaction.term == term,
+                    Transaction.academic_year == year,
+                    Transaction.reference_no.like("SCH-%"),
+                )
+                .scalar()
+                or 0.0
+            )
+        return float(tuition_hours), float(tuition_net), float(discount_net)
+
+    def test_01_active_period_mapping_and_validation(self):
+        self.assertEqual(academic_year_label_to_tx_year("2025/2026", "Fall"), 2025)
+        self.assertEqual(academic_year_label_to_tx_year("2025/2026", "Spring"), 2026)
+        self.assertEqual(academic_year_label_to_tx_year("2025/2026", "Summer"), 2026)
+        self.assertEqual(tx_year_to_academic_year_label("Fall", 2025), "2025/2026")
+        self.assertEqual(tx_year_to_academic_year_label("Spring", 2026), "2025/2026")
+        self.assertEqual(tx_year_to_academic_year_label("Summer", 2026), "2025/2026")
+
+        admin_hdr = self._auth_header("policy_admin", "AdminPass123!")
+        editor_hdr = self._auth_header("policy_editor", "EditorPass123!")
+
+        # Non-admin cannot change active period
+        r_forbid = self.client.put(
+            "/api/lookups/active-period",
+            headers=editor_hdr,
+            json={"academic_year": "2025/2026", "term": "Fall"},
+        )
+        self.assertEqual(r_forbid.status_code, 403)
+
+        # Invalid year format rejected
+        r_bad_yr = self.client.put(
+            "/api/lookups/active-period",
+            headers=admin_hdr,
+            json={"academic_year": "2025/2027", "term": "Fall"},
+        )
+        self.assertEqual(r_bad_yr.status_code, 400)
+
+        # Set active period to Fall 2025/2026 -> tx_year 2025
+        r_set = self.client.put(
+            "/api/lookups/active-period",
+            headers=admin_hdr,
+            json={"academic_year": "2025-2026", "term": "Fall"},
+        )
+        self.assertEqual(r_set.status_code, 200, r_set.content)
+        self.assertEqual(r_set.json()["academic_year"], "2025/2026")
+        self.assertEqual(r_set.json()["term"], "Fall")
+        self.assertEqual(r_set.json()["tx_year"], 2025)
+
+        r_lookups = self.client.get("/api/lookups/", headers=editor_hdr)
+        self.assertEqual(r_lookups.status_code, 200)
+        data = r_lookups.json()
+        self.assertEqual(data["active_academic_year"], "2025/2026")
+        self.assertEqual(data["active_term"], "Fall")
+        self.assertEqual(data["active_tx_year"], 2025)
+        self.assertIn(2025, data["years"])
+
+        # Switch to Spring 2025/2026 -> tx_year 2026
+        r_set2 = self.client.put(
+            "/api/lookups/active-period",
+            headers=admin_hdr,
+            json={"academic_year": "2025/2026", "term": "Spring"},
+        )
+        self.assertEqual(r_set2.status_code, 200)
+        self.assertEqual(r_set2.json()["tx_year"], 2026)
+
+    def test_02_price_policy_crud_copy_and_rate_precedence(self):
+        admin_hdr = self._auth_header("policy_admin", "AdminPass123!")
+        editor_hdr = self._auth_header("policy_editor", "EditorPass123!")
+
+        r_set = self.client.put(
+            "/api/lookups/active-period",
+            headers=admin_hdr,
+            json={"academic_year": "2025/2026", "term": "Spring"},
+        )
+        self.assertEqual(r_set.status_code, 200)
+
+        # Upsert price policy for 2025/2026
+        r_save = self.client.put(
+            "/api/policies/pricing",
+            headers=admin_hdr,
+            json={
+                "academic_year": "2025/2026",
+                "items": [
+                    {"college": "ENG", "level": "UG", "price_per_hr": 5000.0, "notes": "FY26 UG"},
+                    {"college": "ENG", "level": "PG", "price_per_hr": 6500.0, "notes": "FY26 PG"},
+                    {"college": "BBA", "level": "UG", "price_per_hr": 4000.0},
+                ],
+            },
+        )
+        self.assertEqual(r_save.status_code, 200, r_save.content)
+        self.assertEqual(r_save.json()["saved_count"], 3)
+
+        # Copy to 2026/2027 with +10% adjustment
+        r_copy = self.client.post(
+            "/api/policies/pricing/copy",
+            headers=admin_hdr,
+            json={"source_year": "2025/2026", "target_year": "2026/2027", "percent_change": 10.0, "overwrite": True},
+        )
+        self.assertEqual(r_copy.status_code, 200, r_copy.content)
+        self.assertEqual(r_copy.json()["copied_count"], 3)
+
+        r_get_27 = self.client.get("/api/policies/pricing?academic_year=2026/2027", headers=editor_hdr)
+        self.assertEqual(r_get_27.status_code, 200)
+        rates_27 = {(p["college"], p["level"]): p["price_per_hr"] for p in r_get_27.json()["policies"]}
+        self.assertEqual(rates_27[("ENG", "UG")], 5500.0)
+        self.assertEqual(rates_27[("ENG", "PG")], 7150.0)
+        self.assertEqual(rates_27[("BBA", "UG")], 4400.0)
+
+        # Test precedence:
+        # 1) ENG UG student with old stored price_per_hr=3200 -> policy 5000 wins
+        # 2) ENG UG student with use_custom_rate=True, price_per_hr=3200 -> override 3200 wins
+        # 3) IT_CS UG student (no policy for IT_CS) with stored price_per_hr=4200 -> fallback 4200 wins
+        # 4) IT_CS PG student (no policy) with stored price_per_hr=0 -> missing (HTTP 400 on invoice)
+        with SessionLocal() as db:
+            db.add_all([
+                Student(id=910001, name="Policy Student", college="ENG", level="UG", price_per_hr=3200.0, use_custom_rate=False),
+                Student(id=910002, name="Override Student", college="ENG", level="UG", price_per_hr=3200.0, use_custom_rate=True),
+                Student(id=910003, name="Fallback Student", college="IT_CS", level="UG", price_per_hr=4200.0, use_custom_rate=False),
+                Student(id=910004, name="Missing Rate Student", college="IT_CS", level="PG", price_per_hr=0.0, use_custom_rate=False),
+            ])
+            db.commit()
+
+        p1 = self.client.get("/api/operations/preview/910001?term=Spring&year=2026", headers=editor_hdr).json()
+        self.assertEqual(p1["price_per_hr"], 5000.0)
+        self.assertEqual(p1["rate_source"], "policy")
+
+        p2 = self.client.get("/api/operations/preview/910002?term=Spring&year=2026", headers=editor_hdr).json()
+        self.assertEqual(p2["price_per_hr"], 3200.0)
+        self.assertEqual(p2["rate_source"], "student_override")
+
+        p3 = self.client.get("/api/operations/preview/910003?term=Spring&year=2026", headers=editor_hdr).json()
+        self.assertEqual(p3["price_per_hr"], 4200.0)
+        self.assertEqual(p3["rate_source"], "student_fallback")
+
+        p4 = self.client.get("/api/operations/preview/910004?term=Spring&year=2026", headers=editor_hdr).json()
+        self.assertEqual(p4["price_per_hr"], 0.0)
+        self.assertEqual(p4["rate_source"], "missing")
+
+        r_fail_inv = self.client.post(
+            "/api/operations/transaction",
+            headers=editor_hdr,
+            json={
+                "action_type": "Invoice",
+                "student_id": 910004,
+                "date": "2026-03-01",
+                "term": "Spring",
+                "year": 2026,
+                "reg_hours": 12,
+                "description": "Test missing rate",
+            },
+        )
+        self.assertEqual(r_fail_inv.status_code, 400)
+
+        r_ok_inv = self.client.post(
+            "/api/operations/transaction",
+            headers=editor_hdr,
+            json={
+                "action_type": "Invoice",
+                "student_id": 910001,
+                "date": "2026-03-01",
+                "term": "Spring",
+                "year": 2026,
+                "reg_hours": 10,
+                "description": "Manual policy invoice",
+            },
+        )
+        self.assertEqual(r_ok_inv.status_code, 200, r_ok_inv.content)
+        hrs, billed, _ = self._ledger_totals(910001, "Spring", 2026)
+        self.assertEqual(hrs, 10.0)
+        self.assertEqual(billed, 50000.0)
+
+    def test_03_billing_hours_recalculation_and_scholarship_deltas(self):
+        admin_hdr = self._auth_header("policy_admin", "AdminPass123!")
+        editor_hdr = self._auth_header("policy_editor", "EditorPass123!")
+
+        self.client.put(
+            "/api/lookups/active-period",
+            headers=admin_hdr,
+            json={"academic_year": "2025/2026", "term": "Spring"},
+        )
+        self.client.put(
+            "/api/policies/pricing",
+            headers=admin_hdr,
+            json={
+                "academic_year": "2025/2026",
+                "items": [
+                    {"college": "ENG", "level": "UG", "price_per_hr": 5000.0},
+                    {"college": "ENG", "level": "PG", "price_per_hr": 7000.0},
+                ],
+            },
+        )
+
+        # Create two students:
+        # 920001: ENG UG with 20% + 10% scholarships (= 30% total)
+        # 920002: ENG PG with 60% + 50% scholarships (capped at 100%)
+        with SessionLocal() as db:
+            merit_id = db.query(ScholarshipType.id).filter_by(name="Merit Scholarship").scalar()
+            sibling_id = db.query(ScholarshipType.id).filter_by(name="Sibling Discount").scalar()
+            grant_id = db.query(ScholarshipType.id).filter_by(name="Full Grant").scalar()
+            db.add_all([
+                Student(id=920001, name="Stacking UG", college="ENG", level="UG", price_per_hr=1000.0),
+                Student(id=920002, name="Capped PG", college="ENG", level="PG", price_per_hr=1000.0),
+            ])
+            db.flush()
+            db.add_all([
+                StudentScholarship(student_id=920001, scholarship_type_id=merit_id, percentage=20.0, term="Spring", academic_year=2026, is_active=True),
+                StudentScholarship(student_id=920001, scholarship_type_id=sibling_id, percentage=10.0, term="Spring", academic_year=2026, is_active=True),
+                StudentScholarship(student_id=920002, scholarship_type_id=grant_id, percentage=60.0, term="Spring", academic_year=2026, is_active=True),
+                StudentScholarship(student_id=920002, scholarship_type_id=merit_id, percentage=50.0, term="Spring", academic_year=2026, is_active=True),
+            ])
+            db.commit()
+
+        def upload_hours(rows: list[dict]):
+            return self.client.post(
+                "/api/bulk/upload",
+                headers=editor_hdr,
+                data={"b_type": "Bulk Invoices (Tuition)", "use_active_period": "true"},
+                files={
+                    "file": (
+                        "hours.xlsx",
+                        _excel_bytes(rows),
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    )
+                },
+            )
+
+        # 1) Initial billing upload: 15 CH for UG (75,000 EGP, 30% = 22,500), 10 CH for PG (70,000 EGP, 100% = 70,000)
+        r1 = upload_hours([
+            {"ID": 920001, "Hours": 15, "Date": "2026-03-10"},
+            {"ID": 920002, "Hours": 10, "Date": "2026-03-10"},
+        ])
+        self.assertEqual(r1.status_code, 200, r1.content)
+        j1 = r1.json()
+        self.assertEqual(j1["invoiced_count"], 2)
+        self.assertEqual(j1["recalculated_count"], 0)
+        self.assertEqual(j1["scholarship_adjustments_count"], 4)
+
+        self.assertEqual(self._ledger_totals(920001, "Spring", 2026), (15.0, 75000.0, 22500.0))
+        self.assertEqual(self._ledger_totals(920002, "Spring", 2026), (10.0, 70000.0, 70000.0))
+
+        # 2) Idempotent re-upload of identical hours
+        r2 = upload_hours([
+            {"ID": 920001, "Hours": 15, "Date": "2026-03-11"},
+            {"ID": 920002, "Hours": 10, "Date": "2026-03-11"},
+        ])
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(r2.json()["unchanged_count"], 2)
+        self.assertEqual(r2.json()["recalculated_count"], 0)
+        self.assertEqual(r2.json()["scholarship_adjustments_count"], 0)
+
+        # 3) Add hours: UG 15 -> 18 CH (+3 CH = +15,000; 30% discount -> 27,000)
+        r3 = upload_hours([{"ID": 920001, "Hours": 18, "Date": "2026-03-15"}])
+        self.assertEqual(r3.status_code, 200)
+        self.assertEqual(r3.json()["recalculated_count"], 1)
+        self.assertEqual(r3.json()["scholarship_adjustments_count"], 2)
+        self.assertEqual(self._ledger_totals(920001, "Spring", 2026), (18.0, 90000.0, 27000.0))
+
+        # 4) Drop hours: UG 18 -> 12 CH (-6 CH = -30,000; 30% discount -> 18,000)
+        r4 = upload_hours([{"ID": 920001, "Hours": 12, "Date": "2026-03-20"}])
+        self.assertEqual(r4.status_code, 200)
+        self.assertEqual(r4.json()["recalculated_count"], 1)
+        self.assertEqual(self._ledger_totals(920001, "Spring", 2026), (12.0, 60000.0, 18000.0))
+
+        # 5) Policy rate change for ENG UG from 5000 -> 5500 + Recalculate Term
+        r_upd_pol = self.client.put(
+            "/api/policies/pricing",
+            headers=admin_hdr,
+            json={
+                "academic_year": "2025/2026",
+                "items": [{"college": "ENG", "level": "UG", "price_per_hr": 5500.0}],
+            },
+        )
+        self.assertEqual(r_upd_pol.status_code, 200)
+
+        r_recalc = self.client.post(
+            "/api/policies/pricing/recalculate-term",
+            headers=editor_hdr,
+            json={"academic_year": "2025/2026", "term": "Spring"},
+        )
+        self.assertEqual(r_recalc.status_code, 200, r_recalc.content)
+        # 12 CH * 5500 = 66,000; 30% discount = 19,800
+        self.assertEqual(self._ledger_totals(920001, "Spring", 2026), (12.0, 66000.0, 19800.0))
+        # PG unchanged (70,000)
+        self.assertEqual(self._ledger_totals(920002, "Spring", 2026), (10.0, 70000.0, 70000.0))
+
+        # 6) Drop to 0 hours -> full tuition & scholarship reversal
+        r5 = upload_hours([{"ID": 920001, "Hours": 0, "Date": "2026-03-25"}])
+        self.assertEqual(r5.status_code, 200)
+        self.assertEqual(self._ledger_totals(920001, "Spring", 2026), (0.0, 0.0, 0.0))

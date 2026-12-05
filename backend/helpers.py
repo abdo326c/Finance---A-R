@@ -9,7 +9,14 @@ import re
 from sqlalchemy.sql import func
 from models import (
     Student, StudentScholarship, ScholarshipType,
-    Transaction, next_ref_block,
+    Transaction, SystemConfig, TuitionPricePolicy, next_ref_block,
+)
+
+TUITION_TX_TYPES = (
+    "Invoice",
+    "Bulk Invoices (Tuition)",
+    "Credit Hours Adjustment",
+    "Credit Hours Adjustments",
 )
 
 
@@ -139,15 +146,11 @@ def get_retroactive_scholarship_tx(
                 Transaction.student_id    == student_id,
                 Transaction.term          == term,
                 Transaction.academic_year == academic_year,
-                Transaction.transaction_type.in_([
-                    "Invoice", "Bulk Invoices (Tuition)",
-                    "Credit Hours Adjustment", "Credit Hours Adjustments",
-                ]),
+                Transaction.transaction_type.in_(TUITION_TX_TYPES),
             )
             .scalar() or 0.0
         )
-    if net_billed <= 0:
-        return None
+    net_billed = max(0.0, float(net_billed or 0.0))
 
     if pre_fetched_other_pct is not None:
         other_pct = pre_fetched_other_pct
@@ -243,3 +246,344 @@ def enforce_scholarship_cap(db, student_id, term, academic_year):
         else:
             running += pct
     return deactivated
+
+
+# ── Student Master Data Normalization & College Mapping ──
+STANDARD_COLLEGE_CODES = [
+    "ENG",
+    "BBA",
+    "IT_CS",
+    "BIO_TECH",
+    "MOT",
+    "EDU",
+    "EXEC",
+    "UNASSIGNED",
+]
+
+COLLEGE_EXACT_MAP = {
+    # IT_CS
+    "information technology and computer scie": "IT_CS",
+    "computer science": "IT_CS",
+    "artificial intelligence": "IT_CS",
+    "computer_science-25": "IT_CS",
+    "artificial_intelligence-25": "IT_CS",
+    "biomedical informatics": "IT_CS",
+    "cs-cyber_security-25": "IT_CS",
+    "informatics": "IT_CS",
+    "information security": "IT_CS",
+    "software engineering": "IT_CS",
+    "biomedical_informatics-25": "IT_CS",
+    "bioinformatics professional diploma": "IT_CS",
+    "big data and data science professiona": "IT_CS",
+    "ph.d:informatics": "IT_CS",
+    "ph.d:software engineering": "IT_CS",
+    "ph.d:informationsecurity": "IT_CS",
+    "information security professional diplom": "IT_CS",
+    "informatics-professional master": "IT_CS",
+    # ENG
+    "engineering and applied sciences": "ENG",
+    "electronics&computerengineering-23": "ENG",
+    "mechanicalengineering-23": "ENG",
+    "electronics & computer engineering-ece": "ENG",
+    "meng- mechatronics": "ENG",
+    "architecture&urbandesign-23": "ENG",
+    "architecture and urban design": "ENG",
+    "civil & infrastructure engineering & mgt": "ENG",
+    "civil&constructionengineering-23": "ENG",
+    "data and environmental engineering": "ENG",
+    "industrialengineering-23": "ENG",
+    "electronics & computer engineering-ce": "ENG",
+    "industrial engineering": "ENG",
+    "microelectronic system design-msc": "ENG",
+    "msd master of engineering": "ENG",
+    "mechatronics engineering": "ENG",
+    "meng-thermal science and energy": "ENG",
+    "ece-electronics&communicationengineeri23": "ENG",
+    "ece-computerengineering-23": "ENG",
+    "smart energy systems engineering": "ENG",
+    # BBA
+    "business administration": "BBA",
+    "bba-management&entrepreneurship20": "BBA",
+    "business administration-20": "BBA",
+    "exec master of business administration": "BBA",
+    "fintech diploma": "BBA",
+    "business and big data analytics diploma": "BBA",
+    "master of science in banking & finance": "BBA",
+    "bba-integrated marketing communication20": "BBA",
+    # BIO_TECH
+    "biotechnology-applied": "BIO_TECH",
+    "biotechnology": "BIO_TECH",
+    "food safety management prof. diploma": "BIO_TECH",
+    "computational drug discovery&development": "BIO_TECH",
+    # MOT
+    "management of technology": "MOT",
+    "professional master in mot": "MOT",
+    "management of technology diploma": "MOT",
+    "mot diploma wastewater treatment tech.": "MOT",
+    "management of technology-phd": "MOT",
+    # EDU
+    "graduate school of education": "EDU",
+    # EXEC
+    "executive education": "EXEC",
+}
+
+
+def clean_excel_str(val) -> str | None:
+    """Normalize an Excel cell value to a stripped string or None."""
+    if val is None:
+        return None
+    if isinstance(val, float):
+        import math
+        if math.isnan(val) or math.isinf(val):
+            return None
+        if val.is_integer():
+            return str(int(val))
+        return str(val).strip()
+    s = str(val).strip()
+    if not s or s.lower() == "nan":
+        return None
+    return s
+
+
+def normalize_student_level(raw) -> str | None:
+    """Normalize student academic level values like '(PG)', 'UG', 'Graduate' to 'PG' or 'UG'."""
+    cleaned = clean_excel_str(raw)
+    if not cleaned:
+        return None
+    token = cleaned.strip("()[] ").upper()
+    if token in {"UG", "UNDERGRADUATE"}:
+        return "UG"
+    if token in {"PG", "POSTGRADUATE", "GRADUATE", "MASTER", "PHD", "PH.D", "DIPLOMA"}:
+        return "PG"
+    return None
+
+
+def map_college_code(raw_college, valid_colleges=None) -> str:
+    """Map raw college/major names from PowerCampus exports to standardized NU school codes."""
+    cleaned = clean_excel_str(raw_college)
+    if not cleaned:
+        return "UNASSIGNED"
+
+    if valid_colleges:
+        upper = cleaned.upper()
+        for vc in valid_colleges:
+            if vc.upper() == upper:
+                return vc
+
+    lowered = cleaned.lower()
+    if lowered in COLLEGE_EXACT_MAP:
+        return COLLEGE_EXACT_MAP[lowered]
+
+    # Fallback keyword matching for future PowerCampus exports
+    if "biotech" in lowered or "food safety" in lowered or "drug discovery" in lowered:
+        return "BIO_TECH"
+    if "mot" in lowered or "management of tech" in lowered:
+        return "MOT"
+    if any(k in lowered for k in ("business", "bba", "mba", "banking", "fintech")):
+        return "BBA"
+    if any(k in lowered for k in ("computer", "informatics", "artificial intelligence", "cyber", "software", "big data", "information security", "information technology")):
+        return "IT_CS"
+    if any(k in lowered for k in ("engineering", "architecture", "mechatronics", "ece", "meng", "microelectronic", "msd ")):
+        return "ENG"
+    if "executive education" in lowered:
+        return "EXEC"
+    if "education" in lowered:
+        return "EDU"
+
+    return cleaned.upper()
+
+
+# ── Academic Period & Yearly Tuition Price Policy Helpers ──
+_AY_RE = re.compile(r"^(\d{4})/(\d{4})$")
+
+
+def normalize_academic_year_label(raw: str) -> str:
+    """Normalize and validate an academic year label like '2025/2026' or '2025-2026'."""
+    cleaned = str(raw or "").strip().replace("-", "/")
+    match = _AY_RE.match(cleaned)
+    if not match:
+        raise ValueError(f"Invalid academic year '{raw}'. Expected format YYYY/YYYY+1 (e.g. 2025/2026).")
+    start_year = int(match.group(1))
+    end_year = int(match.group(2))
+    if end_year != start_year + 1:
+        raise ValueError(f"Invalid academic year '{raw}'. End year must equal start year + 1 (e.g. 2025/2026).")
+    return f"{start_year}/{end_year}"
+
+
+def academic_year_label_to_tx_year(ay_label: str, term: str) -> int:
+    """
+    Map an academic year label (e.g. '2025/2026') and term to the integer ledger year:
+      - Fall -> start_year (2025)
+      - Spring / Summer / others -> end_year (2026)
+    """
+    norm = normalize_academic_year_label(ay_label)
+    start_str, end_str = norm.split("/")
+    if (term or "").strip().title() == "Fall":
+        return int(start_str)
+    return int(end_str)
+
+
+def tx_year_to_academic_year_label(term: str, tx_year: int) -> str:
+    """Map an integer ledger year and term back to an academic year label (e.g. '2025/2026')."""
+    yr = int(tx_year)
+    if (term or "").strip().title() == "Fall":
+        return f"{yr}/{yr + 1}"
+    return f"{yr - 1}/{yr}"
+
+
+def get_active_academic_period(db) -> dict:
+    """Read the live active academic year and term from system_configs."""
+    rows = (
+        db.query(SystemConfig)
+        .filter(SystemConfig.key.in_(["ACTIVE_ACADEMIC_YEAR", "ACTIVE_TERM"]))
+        .all()
+    )
+    cfg = {r.key: r.value for r in rows}
+    raw_ay = cfg.get("ACTIVE_ACADEMIC_YEAR", "2025/2026")
+    raw_term = str(cfg.get("ACTIVE_TERM", "Spring") or "Spring").strip()
+    try:
+        ay_label = normalize_academic_year_label(raw_ay)
+    except ValueError:
+        ay_label = "2025/2026"
+    tx_year = academic_year_label_to_tx_year(ay_label, raw_term)
+    return {
+        "academic_year": ay_label,
+        "term": raw_term,
+        "tx_year": tx_year,
+    }
+
+
+def load_policy_map_for_year(db, ay_label: str) -> dict[tuple[str, str], float]:
+    """Load {(COLLEGE, LEVEL): price_per_hr} for a given academic year label."""
+    norm_ay = normalize_academic_year_label(ay_label)
+    rows = (
+        db.query(TuitionPricePolicy)
+        .filter(TuitionPricePolicy.academic_year == norm_ay)
+        .all()
+    )
+    return {
+        ((p.college or "").strip().upper(), (p.level or "").strip().upper()): float(p.price_per_hr)
+        for p in rows
+    }
+
+
+def resolve_student_tuition_rate(
+    student: Student,
+    ay_label: str,
+    policy_map: dict[tuple[str, str], float],
+) -> tuple[float | None, str]:
+    """
+    Resolve effective hourly tuition rate for a student in the given academic year:
+      1. Explicit custom override on student (`use_custom_rate=True` and `price_per_hr > 0`)
+      2. Active College + Level price policy
+      3. Legacy student without level -> `(college, 'UG')` policy if present
+      4. Legacy fallback to `student.price_per_hr` if `> 0`
+      5. `(None, 'missing')`
+    """
+    stored_rate = float(student.price_per_hr or 0.0)
+    if bool(getattr(student, "use_custom_rate", False)) and stored_rate > 0:
+        return stored_rate, "student_override"
+
+    college_key = (student.college or "").strip().upper()
+    if student.level:
+        lvl = normalize_student_level(student.level)
+        if lvl and (college_key, lvl) in policy_map:
+            return float(policy_map[(college_key, lvl)]), "policy"
+    else:
+        if (college_key, "UG") in policy_map:
+            return float(policy_map[(college_key, "UG")]), "policy_default_ug"
+
+    if stored_rate > 0:
+        return stored_rate, "student_fallback"
+
+    return None, "missing"
+
+
+def get_student_effective_rate(db, student: Student, ay_label: str) -> tuple[float | None, str]:
+    """Single-student wrapper around load_policy_map_for_year + resolve_student_tuition_rate."""
+    policy_map = load_policy_map_for_year(db, ay_label)
+    return resolve_student_tuition_rate(student, ay_label, policy_map)
+
+
+def build_scholarship_recalc_transactions(
+    student_id: int,
+    target_tuition: float,
+    term: str,
+    academic_year: int,
+    entry_date,
+    active_scholarships: list[dict],
+    existing_disc_by_type: dict[int, float],
+    sch_name_map: dict[int, str],
+    batch_id: str | None = None,
+) -> list[tuple[str, Transaction]]:
+    """
+    Reconcile all active scholarships (and reverse stale discounts if target_tuition == 0)
+    by computing target discount = target_tuition * actual_pct / 100 and emitting delta
+    Discount transactions with placeholder reference_no='' for atomic sequence assignment.
+    """
+    effective_tuition = max(0.0, float(target_tuition))
+    accumulated_pct = 0.0
+    handled_ids: set[int] = set()
+    results: list[tuple[str, Transaction]] = []
+
+    for sch in active_scholarships:
+        st_id = int(sch["scholarship_type_id"])
+        requested_pct = max(0.0, float(sch.get("percentage") or 0.0))
+        actual_pct = min(requested_pct, max(0.0, 100.0 - accumulated_pct))
+        accumulated_pct += actual_pct
+        handled_ids.add(st_id)
+
+        target_disc = round(effective_tuition * (actual_pct / 100.0), 2)
+        existing_disc = round(float(existing_disc_by_type.get(st_id, 0.0)), 2)
+        diff = round(target_disc - existing_disc, 2)
+
+        if abs(diff) > 0.01:
+            capped = actual_pct < requested_pct
+            sch_name = sch.get("name") or sch_name_map.get(st_id, f"Scholarship #{st_id}")
+            recalc_tag = " [Recalc]" if abs(existing_disc) > 0.01 else ""
+            desc = (
+                f"{sch_name} ({actual_pct:.1f}%)"
+                + (f" (Capped from {requested_pct:.1f}%)" if capped else "")
+                + recalc_tag
+            )
+            tx = Transaction(
+                reference_no="",
+                batch_id=batch_id,
+                student_id=student_id,
+                scholarship_type_id=st_id,
+                transaction_type="Discount",
+                description=desc,
+                internal_note=sch.get("internal_note"),
+                hours_change=0.0,
+                debit=abs(diff) if diff < 0 else 0.0,
+                credit=diff if diff > 0 else 0.0,
+                entry_date=entry_date,
+                term=term,
+                academic_year=academic_year,
+            )
+            results.append(("SCH", tx))
+
+    if effective_tuition <= 0.01:
+        for st_id, raw_existing in existing_disc_by_type.items():
+            if st_id in handled_ids:
+                continue
+            existing_disc = round(float(raw_existing or 0.0), 2)
+            if existing_disc > 0.01:
+                sch_name = sch_name_map.get(st_id, f"Scholarship #{st_id}")
+                tx = Transaction(
+                    reference_no="",
+                    batch_id=batch_id,
+                    student_id=student_id,
+                    scholarship_type_id=st_id,
+                    transaction_type="Discount",
+                    description=f"Reversal: {sch_name} (0.0 CH billed) [Recalc]",
+                    hours_change=0.0,
+                    debit=existing_disc,
+                    credit=0.0,
+                    entry_date=entry_date,
+                    term=term,
+                    academic_year=academic_year,
+                )
+                results.append(("SCH", tx))
+
+    return results

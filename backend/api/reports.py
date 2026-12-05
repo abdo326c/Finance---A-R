@@ -32,6 +32,7 @@ def generate_report_df(
     terms: List[str] = [],
     years: List[int] = [],
     stats: List[str] = [],
+    levels: List[str] = [],
     start_date: Optional[str] = None,
     end_date: Optional[str] = None
 ) -> pd.DataFrame:
@@ -41,6 +42,7 @@ def generate_report_df(
         "t_cnt": len(terms),  "trms": tuple(terms) if terms else ("",),
         "y_cnt": len(years),  "yrs":  tuple(years) if years else (-1,),
         "s_cnt": len(stats),  "stats":tuple(stats) if stats else ("",),
+        "l_cnt": len(levels), "lvls": tuple(levels) if levels else ("",),
     }
 
     if rep_format == "Student Academic Status Report":
@@ -51,12 +53,13 @@ def generate_report_df(
                 FROM student_statuses
             )
             SELECT s.id AS "Student ID", s.name AS "Student Name",
-                s.college AS "College", s.program AS "Program",
+                s.level AS "Level", s.college AS "College", s.program AS "Program",
                 ss.term AS "Term", ss.academic_year AS "Year", ss.status AS "Academic Status"
             FROM student_statuses ss 
             JOIN students s ON ss.student_id=s.id
             LEFT JOIN latest_status ls ON ls.student_id = s.id AND ls.rn = 1
             WHERE (:c_cnt=0 OR s.college IN :cls)
+                AND (:l_cnt=0 OR s.level IN :lvls)
                 AND (:t_cnt=0 OR ss.term IN :trms)
                 AND (:y_cnt=0 OR ss.academic_year IN :yrs)
                 AND (
@@ -68,7 +71,8 @@ def generate_report_df(
             bindparam('cls', expanding=True),
             bindparam('trms', expanding=True),
             bindparam('yrs', expanding=True),
-            bindparam('stats', expanding=True)
+            bindparam('stats', expanding=True),
+            bindparam('lvls', expanding=True)
         )
         return fetch_df(db, sql, common)
 
@@ -79,7 +83,7 @@ def generate_report_df(
                        ROW_NUMBER() OVER (PARTITION BY student_id ORDER BY id DESC) AS rn
                 FROM student_statuses
             )
-            SELECT s.id AS "ID", s.name AS "Student Name", s.college AS "College",
+            SELECT s.id AS "ID", s.name AS "Student Name", s.level AS "Level", s.college AS "College",
                 s.email AS "Email",
                 COALESCE(ls.status,'Not Set') AS "Current Status",
                 s.price_per_hr AS "Price/Hr",
@@ -96,18 +100,20 @@ def generate_report_df(
                 AND (:t_cnt=0 OR t.term IN :trms)
                 AND (:y_cnt=0 OR t.academic_year IN :yrs)
             WHERE (:c_cnt=0 OR s.college IN :cls)
+                AND (:l_cnt=0 OR s.level IN :lvls)
                 AND (
                     (:s_cnt=0 AND COALESCE(ls.status,'Not Set') != 'Test')
                     OR (:s_cnt>0 AND COALESCE(ls.status,'Not Set') IN :stats)
                 )
-            GROUP BY s.id,s.name,s.college,s.email,s.price_per_hr,ls.status
+            GROUP BY s.id,s.name,s.level,s.college,s.email,s.price_per_hr,ls.status
             HAVING COUNT(t.id) > 0 OR (:t_cnt=0 AND :y_cnt=0 AND COALESCE(SUM(t.debit)-SUM(t.credit),0) != 0)
             ORDER BY s.id
         """).bindparams(
             bindparam('cls', expanding=True),
             bindparam('trms', expanding=True),
             bindparam('yrs', expanding=True),
-            bindparam('stats', expanding=True)
+            bindparam('stats', expanding=True),
+            bindparam('lvls', expanding=True)
         )
         df = fetch_df(db, sql, common)
         if not df.empty:
@@ -137,7 +143,7 @@ def generate_report_df(
                        ROW_NUMBER() OVER (PARTITION BY student_id ORDER BY id DESC) AS rn
                 FROM student_statuses
             )
-            SELECT s.id AS "ID", s.name AS "Student Name", s.college AS "College",
+            SELECT s.id AS "ID", s.name AS "Student Name", s.level AS "Level", s.college AS "College",
                 COALESCE(ls.status,'Not Set') AS "Current Status",
                 COALESCE(SUM(t.hours_change),0) AS "CH Changed",
                 COALESCE(SUM(CASE WHEN t.transaction_type IN ('Invoice','Bulk Invoices (Tuition)') THEN t.debit ELSE 0 END),0) AS "Tuition Billed",
@@ -150,6 +156,7 @@ def generate_report_df(
             JOIN students s ON t.student_id=s.id
             LEFT JOIN latest_status ls ON ls.student_id=s.id AND ls.rn = 1
             WHERE (:c_cnt=0 OR s.college IN :cls)
+                AND (:l_cnt=0 OR s.level IN :lvls)
                 AND (:t_cnt=0 OR t.term IN :trms)
                 AND (:y_cnt=0 OR t.academic_year IN :yrs)
                 AND (
@@ -157,14 +164,15 @@ def generate_report_df(
                     OR (:s_cnt>0 AND COALESCE(ls.status,'Not Set') IN :stats)
                 )
                 AND t.entry_date BETWEEN :s_date AND :e_date
-            GROUP BY s.id,s.name,s.college,ls.status
+            GROUP BY s.id,s.name,s.level,s.college,ls.status
             HAVING COALESCE(SUM(t.debit),0)>0 OR COALESCE(SUM(t.credit),0)>0
             ORDER BY s.id
         """).bindparams(
             bindparam('cls', expanding=True),
             bindparam('trms', expanding=True),
             bindparam('yrs', expanding=True),
-            bindparam('stats', expanding=True)
+            bindparam('stats', expanding=True),
+            bindparam('lvls', expanding=True)
         )
         df = fetch_df(db, sql, params)
         if not df.empty:
@@ -194,7 +202,7 @@ def generate_report_df(
                        ROW_NUMBER() OVER (PARTITION BY student_id ORDER BY id DESC) AS rn
                 FROM student_statuses
             )
-            SELECT t.student_id AS "Student ID", s.name AS "Student Name", s.college AS "College",
+            SELECT t.student_id AS "Student ID", s.name AS "Student Name", s.level AS "Level", s.college AS "College",
                 COALESCE(ls.status,'Not Set') AS "Current Status",
                 t.reference_no AS "Ref No", t.entry_date AS "Date", t.term AS "Term", t.academic_year AS "Year",
                 t.description AS "Description", t.hours_change AS "Hours", t.debit AS "Debit", t.credit AS "Credit"
@@ -202,6 +210,7 @@ def generate_report_df(
             JOIN students s ON t.student_id=s.id
             LEFT JOIN latest_status ls ON ls.student_id=s.id AND ls.rn = 1
             WHERE (:c_cnt=0 OR s.college IN :cls)
+                AND (:l_cnt=0 OR s.level IN :lvls)
                 AND (:t_cnt=0 OR t.term IN :trms)
                 AND (:y_cnt=0 OR t.academic_year IN :yrs)
                 AND (
@@ -214,7 +223,8 @@ def generate_report_df(
             bindparam('cls', expanding=True),
             bindparam('trms', expanding=True),
             bindparam('yrs', expanding=True),
-            bindparam('stats', expanding=True)
+            bindparam('stats', expanding=True),
+            bindparam('lvls', expanding=True)
         )
         return fetch_df(db, sql, params)
         
@@ -229,6 +239,7 @@ def get_report_data(
     terms: Optional[List[str]] = Query([]),
     years: Optional[List[int]] = Query([]),
     statuses: Optional[List[str]] = Query([]),
+    levels: Optional[List[str]] = Query([]),
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     current_user = Depends(get_current_user),
@@ -238,7 +249,7 @@ def get_report_data(
         raise HTTPException(status_code=400, detail="Invalid report format.")
         
     try:
-        df = generate_report_df(db, format, colleges, terms, years, statuses, start_date, end_date)
+        df = generate_report_df(db, format, colleges, terms, years, statuses, levels, start_date, end_date)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
         
@@ -255,6 +266,7 @@ def download_report_excel(
     terms: Optional[List[str]] = Query([]),
     years: Optional[List[int]] = Query([]),
     statuses: Optional[List[str]] = Query([]),
+    levels: Optional[List[str]] = Query([]),
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     current_user = Depends(get_current_user),
@@ -264,7 +276,7 @@ def download_report_excel(
         raise HTTPException(status_code=400, detail="Invalid report format.")
         
     try:
-        df = generate_report_df(db, format, colleges, terms, years, statuses, start_date, end_date)
+        df = generate_report_df(db, format, colleges, terms, years, statuses, levels, start_date, end_date)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
         

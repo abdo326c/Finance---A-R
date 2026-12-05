@@ -112,22 +112,28 @@ class Student(Base):
     __tablename__ = "students"
     id            = Column(Integer, primary_key=True)
     name          = Column(String)
+    level         = Column(String, nullable=True)  # "UG" or "PG"
+    arabic_name   = Column(String, nullable=True)
     college       = Column(String)
     program       = Column(String)
     birth_date    = Column(Date)
     email         = Column(String)
+    personal_email = Column(String, nullable=True)
     mobile        = Column(String)
     national_id   = Column(String)
     nationality   = Column(String)
     admit_year    = Column(Integer)
     price_per_hr  = Column(Float)
     financial_dimension = Column(String, nullable=True)
+    guardian_name = Column(String, nullable=True)
+    guardian_mobile = Column(String, nullable=True)
     
     # 🟢 التعديلات الجديدة في الـ Master Data للطالب
     is_sponsored  = Column(Boolean, default=False)
     sponsor_name  = Column(String, nullable=True)
     general_notes = Column(String, nullable=True)
     sibling_id    = Column(Integer, ForeignKey("students.id"), nullable=True)
+    use_custom_rate = Column(Boolean, default=False, server_default="0")
 class ScholarshipType(Base):
     __tablename__ = "scholarship_types"
     id   = Column(Integer, primary_key=True, autoincrement=True)
@@ -259,6 +265,18 @@ class SystemConfig(Base):
     value         = Column(String, nullable=False)
 
 
+class TuitionPricePolicy(Base):
+    __tablename__ = "tuition_price_policies"
+    id            = Column(Integer, primary_key=True, autoincrement=True)
+    academic_year = Column(String, nullable=False)
+    college       = Column(String, nullable=False)
+    level         = Column(String, nullable=False)
+    price_per_hr  = Column(Float, nullable=False)
+    notes         = Column(String, nullable=True)
+    updated_by    = Column(String, nullable=True)
+    updated_at    = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
 # ── Indexes (performance) ─────────────────────
 Index("ix_tx_student",  Transaction.student_id)
 Index("ix_tx_batch",    Transaction.batch_id)
@@ -268,6 +286,7 @@ Index("ix_stat_student",StudentStatus.student_id)
 
 # ⚡ Performance optimizations compound & search indices
 Index("ix_student_name",        Student.name)
+Index("ix_student_level",       Student.level)
 Index("ix_student_college",     Student.college)
 Index("ix_student_email",       Student.email)
 Index("ix_stat_student_id",     StudentStatus.student_id, StudentStatus.id)
@@ -283,6 +302,8 @@ Index("ix_dispute_student",     DisputeLog.student_id)
 Index("ix_del_batch_at",        DeletedBatchLog.deleted_at)
 Index("ix_audit_created_at",    AuditLog.created_at)
 Index("ix_audit_user_action",   AuditLog.username, AuditLog.action)
+Index("ux_tuition_policy_yr_col_lvl", TuitionPricePolicy.academic_year, TuitionPricePolicy.college, TuitionPricePolicy.level, unique=True)
+Index("ix_tuition_policy_yr", TuitionPricePolicy.academic_year)
 
 
 # ── Dynamic Schema Migrations & Init ──────────
@@ -304,6 +325,16 @@ def run_migrations():
                 if "token_version" not in user_cols:
                     conn.execute(text("ALTER TABLE system_users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0"))
                     
+        if "students" in table_names:
+            student_cols = [c["name"] for c in inspector.get_columns("students")]
+            with engine.begin() as conn:
+                for col_name in ("level", "arabic_name", "personal_email", "guardian_name", "guardian_mobile"):
+                    if col_name not in student_cols:
+                        conn.execute(text(f"ALTER TABLE students ADD COLUMN {col_name} VARCHAR NULL"))
+                if "use_custom_rate" not in student_cols:
+                    conn.execute(text("ALTER TABLE students ADD COLUMN use_custom_rate BOOLEAN DEFAULT FALSE"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_student_level ON students (level)"))
+
         if "student_scholarships" in table_names:
             columns = [c["name"] for c in inspector.get_columns("student_scholarships")]
             if "internal_note" not in columns:
