@@ -8,6 +8,7 @@ from sqlalchemy import text, func
 
 from models import get_db, Transaction, Student
 from api.auth import get_current_user
+from auth_store import has_min_role
 from config import VALID_TERMS
 from security import escape_pdf_text, safe_filename, sanitize_dataframe_for_excel
 
@@ -195,7 +196,7 @@ def search_statement(
     rows = base_q.order_by(Transaction.entry_date.asc()).limit(5000).all()
     
     results = []
-    is_staff = current_user.role in ['Admin', 'Editor']
+    is_staff = has_min_role(current_user.role, "operator")
     for t, s in rows:
         row = {
             "Student ID": s.id, "Name": s.name, "College": s.college,
@@ -275,7 +276,7 @@ def download_statement_excel(
     if not rows:
         raise HTTPException(status_code=404, detail="No transactions found")
         
-    is_staff = current_user.role in ['Admin', 'Editor']
+    is_staff = has_min_role(current_user.role, "operator")
     data = []
     for t, s in rows:
         row = {

@@ -10,10 +10,14 @@ import { getApiErrorMessage } from '../utils/apiError';
 import PageHeader from '../components/PageHeader';
 
 interface SystemUserItem {
-  id: number;
+  id: string;
   username: string;
+  email?: string;
   role: string;
   is_active: boolean;
+  has_role?: boolean;
+  last_sign_in_at?: string | null;
+  is_primary_admin?: boolean;
 }
 
 interface AuditLogItem {
@@ -52,7 +56,7 @@ export default function Admin() {
   // New user state
   const [newUsername, setNewUsername] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  const [newRole, setNewRole] = useState('Editor');
+  const [newRole, setNewRole] = useState('viewer');
 
   const [scholarshipMappings, setScholarshipMappings] = useState<ScholarshipMappingItem[]>([]);
   const [scholarshipTypes, setScholarshipTypes] = useState<ScholarshipTypeItem[]>([]);
@@ -230,7 +234,7 @@ export default function Admin() {
     }
   ];
 
-  const handleUpdateUser = async (userId: number, role: string, isActive: boolean, password?: string) => {
+  const handleUpdateUser = async (userId: string, role: string, isActive: boolean, password?: string) => {
     try {
       await api.put(`/api/admin/users/${userId}`, {
         role,
@@ -246,7 +250,7 @@ export default function Admin() {
 
   const handleCreateUser = async () => {
     if (!newUsername || !newPassword) {
-      toast.warning("Username and Password required");
+      toast.warning("Email and Password required");
       return;
     }
     try {
@@ -391,25 +395,45 @@ export default function Admin() {
 
       {activeTab === 'users' && (
         <div className="stack-lg animate-fade-in">
+          <div className="alert alert-info" role="status">
+            <div className="alert-body">
+              <Users size={15} />
+              <span>
+                Users and roles are unified with Fawry Query (<strong>viewer</strong>, <strong>operator</strong>, <strong>accountant</strong>, <strong>admin</strong>). Changes here apply across both systems immediately.
+              </span>
+            </div>
+          </div>
+
           <div className="card stack-md">
             <div className="card-header" style={{ marginBottom: 0 }}>
               <h3 className="card-title"><UserPlus size={17} /> Add New User</h3>
             </div>
             <div className="filter-bar">
               <div className="form-group">
-                <label>Username</label>
-                <input type="text" value={newUsername} onChange={e => setNewUsername(e.target.value)} />
+                <label>Email</label>
+                <input
+                  type="email"
+                  placeholder="name@nu.edu.eg"
+                  value={newUsername}
+                  onChange={e => setNewUsername(e.target.value)}
+                />
               </div>
               <div className="form-group">
                 <label>Password</label>
-                <input type="password" value={newPassword} onChange={e => setNewPassword(e.target.value)} />
+                <input
+                  type="password"
+                  placeholder="Min 8 characters"
+                  value={newPassword}
+                  onChange={e => setNewPassword(e.target.value)}
+                />
               </div>
               <div className="form-group" style={{ maxWidth: '180px' }}>
                 <label>Role</label>
                 <select value={newRole} onChange={e => setNewRole(e.target.value)}>
-                  <option value="Admin">Admin</option>
-                  <option value="Editor">Editor</option>
-                  <option value="Viewer">Viewer</option>
+                  <option value="admin">Admin</option>
+                  <option value="accountant">Accountant</option>
+                  <option value="operator">Operator</option>
+                  <option value="viewer">Viewer</option>
                 </select>
               </div>
               <button type="button" className="btn-primary" onClick={handleCreateUser}>Create User</button>
@@ -419,35 +443,45 @@ export default function Admin() {
           <div className="stack-md">
             <h3 className="card-title">Existing Users</h3>
             <div className="adm-users-grid">
-              {users.map(u => (
+              {users.map(u => {
+                const effectiveRole = u.role === 'none' ? 'viewer' : u.role;
+                return (
                 <div key={u.id} className="card stack-md">
                   <div className="row-between">
                     <div className="card-title">
-                      <User size={17} className="text-primary" /> {u.username}
+                      <User size={17} className="text-primary" /> {u.email || u.username}
                     </div>
-                    <span className={`badge ${u.is_active ? 'badge-active' : 'badge-inactive'}`}>
-                      {u.is_active ? 'Active' : 'Disabled'}
-                    </span>
+                    <div className="row-gap">
+                      {u.is_primary_admin && (
+                        <span className="badge badge-active">Primary Admin</span>
+                      )}
+                      <span className={`badge ${u.is_active ? 'badge-active' : 'badge-inactive'}`}>
+                        {u.is_active ? 'Active' : 'Disabled'}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="stack-sm">
                     <div className="form-group">
                       <label>Role</label>
                       <select
-                        defaultValue={u.role}
+                        value={effectiveRole}
+                        disabled={Boolean(u.is_primary_admin)}
                         onChange={(e) => handleUpdateUser(u.id, e.target.value, u.is_active)}
                       >
-                        <option value="Admin">Admin</option>
-                        <option value="Editor">Editor</option>
-                        <option value="Viewer">Viewer</option>
+                        <option value="admin">Admin</option>
+                        <option value="accountant">Accountant</option>
+                        <option value="operator">Operator</option>
+                        <option value="viewer">Viewer</option>
                       </select>
                     </div>
 
                     <label className="checkbox-label">
                       <input
                         type="checkbox"
-                        defaultChecked={u.is_active}
-                        onChange={(e) => handleUpdateUser(u.id, u.role, e.target.checked)}
+                        checked={u.is_active}
+                        disabled={Boolean(u.is_primary_admin)}
+                        onChange={(e) => handleUpdateUser(u.id, effectiveRole, e.target.checked)}
                       />
                       Account Active
                     </label>
@@ -462,7 +496,7 @@ export default function Admin() {
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
                               const val = (e.target as HTMLInputElement).value;
-                              if (val) handleUpdateUser(u.id, u.role, u.is_active, val);
+                              if (val) handleUpdateUser(u.id, effectiveRole, u.is_active, val);
                             }
                           }}
                         />
@@ -471,7 +505,7 @@ export default function Admin() {
                           className="btn-secondary"
                           onClick={() => {
                             const val = (document.getElementById(`pwd-${u.id}`) as HTMLInputElement).value;
-                            if (val) handleUpdateUser(u.id, u.role, u.is_active, val);
+                            if (val) handleUpdateUser(u.id, effectiveRole, u.is_active, val);
                           }}
                         >
                           Save
@@ -480,7 +514,8 @@ export default function Admin() {
                     </div>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>

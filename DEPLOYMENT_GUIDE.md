@@ -52,9 +52,12 @@ This guide covers the zero-cost deployment stack for the Finance A/R system usin
 5. Under **Variables & Secrets**, add these **Environment Variables**:
    - `TURSO_DATABASE_URL` = `libsql://your-db-name-your-org.turso.io`
    - `TURSO_AUTH_TOKEN` = *(your Turso auth token from `backend/.env`)*
+   - `AUTH_TURSO_DATABASE_URL` = `libsql://your-fawry-query-db.turso.io` *(Fawry Query's Turso DB — single source of truth for unified users & roles across both apps)*
+   - `AUTH_TURSO_AUTH_TOKEN` = *(Fawry Query's Turso auth token)*
+   - `PRIMARY_ADMIN_EMAIL` = `ammahmoud@nu.edu.eg`
    - `JWT_SECRET` = *(a long random secret string)*
    - `CORS_ORIGINS` = `https://your-vercel-app.vercel.app,http://localhost:5173`
-   - `SEED_ADMIN_PW` / `SEED_EDITOR_PW` = *(optional initial passwords for first boot)*
+   - `SEED_ADMIN_PW` / `SEED_EDITOR_PW` = *(only used in local SQLite mode when `AUTH_TURSO_DATABASE_URL` is unset)*
 6. Click **Create**. Wait a couple of minutes for Cloud Build to build and start the container, then copy your new Cloud Run URL (e.g. `https://finance-ar-api-xxxx-ew.a.run.app`).
 
 ---

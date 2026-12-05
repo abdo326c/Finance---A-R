@@ -1,0 +1,737 @@
+"""
+Unified authentication & RBAC store targeting Fawry Query's Turso schema
+(app_users, user_roles, login_attempts), with local SQLAlchemy fallback.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from functools import lru_cache
+from typing import Any, Optional
+
+import requests
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.engine import Engine
+
+from security import with_db_retry, with_db_write_retry
+
+logger = logging.getLogger(__name__)
+
+PRIMARY_ADMIN_EMAIL = os.environ.get("PRIMARY_ADMIN_EMAIL", "ammahmoud@nu.edu.eg").strip().lower()
+
+VALID_ROLES = ("viewer", "operator", "accountant", "admin")
+
+ROLE_LEVELS: dict[str, int] = {
+    "none": 0,
+    "deactivated": 0,
+    "viewer": 1,
+    "operator": 2,
+    "accountant": 3,
+    "admin": 4,
+}
+
+
+def normalize_role(role: Optional[str]) -> str:
+    """Normalize any legacy or mixed-case role name to canonical lowercase."""
+    raw = str(role or "").strip().lower()
+    if raw == "editor":
+        return "operator"
+    if raw in ROLE_LEVELS:
+        return raw
+    return "none"
+
+
+def role_level(role: Optional[str]) -> int:
+    return ROLE_LEVELS.get(normalize_role(role), 0)
+
+
+def has_min_role(user_role: Optional[str], required_role: str) -> bool:
+    req = normalize_role(required_role)
+    if req not in ROLE_LEVELS or ROLE_LEVELS[req] == 0:
+        return False
+    return role_level(user_role) >= ROLE_LEVELS[req]
+
+
+def is_admin_role(user_role: Optional[str]) -> bool:
+    return normalize_role(user_role) == "admin"
+
+
+def _utc_now_str() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _is_missing_table_error(exc: BaseException) -> bool:
+    return "no such table" in str(exc).lower()
+
+
+def _is_missing_column_error(exc: BaseException) -> bool:
+    return "no such column" in str(exc).lower()
+
+
+@dataclass
+class AuthUser:
+    id: str
+    username: str
+    email: str
+    role: str
+    is_active: bool
+    token_version: int = 0
+    is_primary_admin: bool = False
+
+
+@dataclass
+class LoginRecord:
+    id: str
+    email: str
+    password_hash: str
+    token_version: int
+    has_role_row: bool
+    role: Optional[str]
+    is_active: Optional[bool]
+    last_sign_in_at: Optional[str] = None
+
+
+@dataclass
+class AttemptRecord:
+    key: str
+    count: int
+    window_start: str
+    locked_until: Optional[str]
+
+
+class TursoQueryError(RuntimeError):
+    """Raised when Turso HTTP /v2/pipeline returns an execution error."""
+
+
+def _turso_pipeline_url(raw_url: str) -> str:
+    host = raw_url.strip()
+    for prefix in ("libsql://", "https://", "http://", "sqlite+libsql://"):
+        if host.startswith(prefix):
+            host = host[len(prefix):]
+            break
+    host = host.split("?")[0].rstrip("/")
+    return f"https://{host}/v2/pipeline"
+
+
+def _encode_turso_arg(value: Any) -> dict[str, Any]:
+    if value is None:
+        return {"type": "null"}
+    if isinstance(value, bool):
+        return {"type": "integer", "value": "1" if value else "0"}
+    if isinstance(value, int):
+        return {"type": "integer", "value": str(value)}
+    if isinstance(value, float):
+        return {"type": "float", "value": float(value)}
+    return {"type": "text", "value": str(value)}
+
+
+def _decode_turso_cell(cell: dict[str, Any]) -> Any:
+    ctype = cell.get("type")
+    if ctype == "null" or "value" not in cell:
+        return None
+    val = cell["value"]
+    if ctype == "integer":
+        return int(val)
+    if ctype == "float":
+        return float(val)
+    return str(val)
+
+
+def _parse_turso_result(item: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
+    result = (item.get("response") or {}).get("result") or {}
+    cols = [c.get("name", f"col_{idx}") for idx, c in enumerate(result.get("cols") or [])]
+    rows: list[dict[str, Any]] = []
+    for raw_row in result.get("rows") or []:
+        rows.append({cols[i]: _decode_turso_cell(cell) for i, cell in enumerate(raw_row) if i < len(cols)})
+    affected = int(result.get("affected_row_count") or 0)
+    return rows, affected
+
+
+class _TursoHttpAuthStore:
+    """Auth backend talking directly to Fawry Query's Turso DB over HTTPS /v2/pipeline."""
+
+    is_remote_turso = True
+
+    def __init__(self, turso_url: str, auth_token: str):
+        if not auth_token:
+            raise RuntimeError("AUTH_TURSO_AUTH_TOKEN is required when AUTH_TURSO_DATABASE_URL is set.")
+        self.pipeline_url = _turso_pipeline_url(turso_url)
+        self.session = requests.Session()
+        self.session.headers.update({
+            "Authorization": f"Bearer {auth_token}",
+            "Content-Type": "application/json",
+        })
+
+    def init_schema(self) -> None:
+        # Remote Fawry Query Turso schema is managed by Fawry Query; never run DDL against it.
+        return
+
+    def _post_pipeline(self, stmts: list[dict[str, Any]]) -> list[tuple[list[dict[str, Any]], int]]:
+        reqs: list[dict[str, Any]] = [{"type": "execute", "stmt": s} for s in stmts]
+        reqs.append({"type": "close"})
+        resp = self.session.post(self.pipeline_url, json={"requests": reqs}, timeout=15)
+        resp.raise_for_status()
+        payload = resp.json()
+        results = payload.get("results") or []
+        parsed: list[tuple[list[dict[str, Any]], int]] = []
+        for idx, item in enumerate(results):
+            if item.get("type") == "close":
+                continue
+            if item.get("type") == "error":
+                err = item.get("error") or {}
+                raise TursoQueryError(err.get("message") or str(err))
+            if item.get("type") == "ok":
+                parsed.append(_parse_turso_result(item))
+        return parsed
+
+    def query(self, sql: str, args: Optional[list[Any]] = None) -> list[dict[str, Any]]:
+        stmt = {"sql": sql, "args": [_encode_turso_arg(a) for a in (args or [])]}
+        res = with_db_retry(lambda: self._post_pipeline([stmt]))
+        return res[0][0] if res else []
+
+    def execute_write(self, sql: str, args: Optional[list[Any]] = None) -> tuple[list[dict[str, Any]], int]:
+        stmt = {"sql": sql, "args": [_encode_turso_arg(a) for a in (args or [])]}
+        res = with_db_write_retry(lambda: self._post_pipeline([stmt]))
+        return res[0] if res else ([], 0)
+
+    def execute_batch_tx(self, stmts: list[tuple[str, list[Any]]]) -> list[tuple[list[dict[str, Any]], int]]:
+        if not stmts:
+            return []
+        pipeline_stmts: list[dict[str, Any]] = [{"sql": "BEGIN IMMEDIATE", "args": []}]
+        for sql, args in stmts:
+            pipeline_stmts.append({"sql": sql, "args": [_encode_turso_arg(a) for a in args]})
+        pipeline_stmts.append({"sql": "COMMIT", "args": []})
+        try:
+            res = with_db_write_retry(lambda: self._post_pipeline(pipeline_stmts))
+            return res[1:-1]
+        except Exception:
+            try:
+                self._post_pipeline([{"sql": "ROLLBACK", "args": []}])
+            except Exception:
+                pass
+            raise
+
+
+class _SqlAlchemyAuthStore:
+    """Auth backend for local SQLite / test DBs using Fawry Query's exact table schema."""
+
+    is_remote_turso = False
+
+    def __init__(self, engine: Engine):
+        self._engine = engine
+
+    def init_schema(self) -> None:
+        ddl_stmts = [
+            """
+            CREATE TABLE IF NOT EXISTS app_users (
+              id              TEXT PRIMARY KEY,
+              email           TEXT UNIQUE NOT NULL,
+              password_hash   TEXT NOT NULL,
+              last_sign_in_at TEXT,
+              created_at      TEXT NOT NULL DEFAULT (datetime('now')),
+              token_version   INTEGER NOT NULL DEFAULT 0
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_app_users_email_lower ON app_users (LOWER(TRIM(email)))",
+            """
+            CREATE TABLE IF NOT EXISTS login_attempts (
+              key          TEXT PRIMARY KEY,
+              count        INTEGER NOT NULL DEFAULT 0,
+              window_start TEXT NOT NULL,
+              locked_until TEXT
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS user_roles (
+              email       TEXT PRIMARY KEY,
+              role        TEXT NOT NULL DEFAULT 'viewer' CHECK (role IN ('viewer', 'operator', 'accountant', 'admin')),
+              is_active   INTEGER NOT NULL DEFAULT 1,
+              updated_by  TEXT,
+              updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_user_roles_email_lower ON user_roles (LOWER(TRIM(email)))",
+        ]
+        with self._engine.begin() as conn:
+            for ddl in ddl_stmts:
+                conn.execute(text(ddl))
+
+    @staticmethod
+    def _bind(sql: str, args: list[Any]) -> tuple[str, dict[str, Any]]:
+        params: dict[str, Any] = {}
+        parts = sql.split("?")
+        if len(parts) - 1 != len(args):
+            raise ValueError(f"SQL placeholder count ({len(parts) - 1}) does not match args ({len(args)})")
+        rebuilt: list[str] = []
+        for idx, part in enumerate(parts[:-1]):
+            key = f"p{idx}"
+            rebuilt.append(part)
+            rebuilt.append(f":{key}")
+            params[key] = args[idx]
+        rebuilt.append(parts[-1])
+        return "".join(rebuilt), params
+
+    def query(self, sql: str, args: Optional[list[Any]] = None) -> list[dict[str, Any]]:
+        bound_sql, params = self._bind(sql, args or [])
+
+        def _run():
+            with self._engine.connect() as conn:
+                res = conn.execute(text(bound_sql), params)
+                return [dict(r) for r in res.mappings().all()]
+
+        return with_db_retry(_run)
+
+    def execute_write(self, sql: str, args: Optional[list[Any]] = None) -> tuple[list[dict[str, Any]], int]:
+        bound_sql, params = self._bind(sql, args or [])
+
+        def _run():
+            with self._engine.begin() as conn:
+                res = conn.execute(text(bound_sql), params)
+                rows = [dict(r) for r in res.mappings().all()] if res.returns_rows else []
+                return rows, int(res.rowcount or 0)
+
+        return with_db_write_retry(_run)
+
+    def execute_batch_tx(self, stmts: list[tuple[str, list[Any]]]) -> list[tuple[list[dict[str, Any]], int]]:
+        if not stmts:
+            return []
+
+        def _run():
+            out: list[tuple[list[dict[str, Any]], int]] = []
+            with self._engine.begin() as conn:
+                for sql, args in stmts:
+                    bound_sql, params = self._bind(sql, args)
+                    res = conn.execute(text(bound_sql), params)
+                    rows = [dict(r) for r in res.mappings().all()] if res.returns_rows else []
+                    out.append((rows, int(res.rowcount or 0)))
+            return out
+
+        return with_db_write_retry(_run)
+
+
+class AuthStore:
+    """High-level auth & RBAC operations shared across Turso HTTP and SQLAlchemy backends."""
+
+    def __init__(self, backend: _TursoHttpAuthStore | _SqlAlchemyAuthStore):
+        self._backend = backend
+
+    @property
+    def is_remote_turso(self) -> bool:
+        return self._backend.is_remote_turso
+
+    def init_schema(self) -> None:
+        self._backend.init_schema()
+
+    def get_login_by_email(self, email: str) -> Optional[LoginRecord]:
+        norm = str(email or "").strip().lower()
+        if not norm:
+            return None
+        try:
+            rows = self._backend.query(
+                """
+                SELECT u.id, u.email, u.password_hash,
+                       COALESCE(u.token_version, 0) AS tv,
+                       u.last_sign_in_at,
+                       r.role AS role, r.is_active AS is_active
+                FROM app_users u
+                LEFT JOIN user_roles r ON LOWER(TRIM(r.email)) = LOWER(TRIM(u.email))
+                WHERE LOWER(TRIM(u.email)) = ?
+                LIMIT 1
+                """,
+                [norm],
+            )
+        except Exception as exc:
+            if not _is_missing_column_error(exc):
+                raise
+            rows = self._backend.query(
+                """
+                SELECT u.id, u.email, u.password_hash,
+                       0 AS tv,
+                       u.last_sign_in_at,
+                       r.role AS role, r.is_active AS is_active
+                FROM app_users u
+                LEFT JOIN user_roles r ON LOWER(TRIM(r.email)) = LOWER(TRIM(u.email))
+                WHERE LOWER(TRIM(u.email)) = ?
+                LIMIT 1
+                """,
+                [norm],
+            )
+        if not rows:
+            return None
+        row = rows[0]
+        return self._row_to_login_record(row)
+
+    def get_user_by_id_or_email(self, identifier: str) -> Optional[LoginRecord]:
+        ident = str(identifier or "").strip()
+        if not ident:
+            return None
+        try:
+            rows = self._backend.query(
+                """
+                SELECT u.id, u.email, u.password_hash,
+                       COALESCE(u.token_version, 0) AS tv,
+                       u.last_sign_in_at,
+                       r.role AS role, r.is_active AS is_active
+                FROM app_users u
+                LEFT JOIN user_roles r ON LOWER(TRIM(r.email)) = LOWER(TRIM(u.email))
+                WHERE u.id = ? OR LOWER(TRIM(u.email)) = ?
+                LIMIT 1
+                """,
+                [ident, ident.lower()],
+            )
+        except Exception as exc:
+            if not _is_missing_column_error(exc):
+                raise
+            rows = self._backend.query(
+                """
+                SELECT u.id, u.email, u.password_hash,
+                       0 AS tv,
+                       u.last_sign_in_at,
+                       r.role AS role, r.is_active AS is_active
+                FROM app_users u
+                LEFT JOIN user_roles r ON LOWER(TRIM(r.email)) = LOWER(TRIM(u.email))
+                WHERE u.id = ? OR LOWER(TRIM(u.email)) = ?
+                LIMIT 1
+                """,
+                [ident, ident.lower()],
+            )
+        if not rows:
+            return None
+        return self._row_to_login_record(rows[0])
+
+    @staticmethod
+    def _row_to_login_record(row: dict[str, Any]) -> LoginRecord:
+        has_role_row = row.get("role") is not None
+        raw_active = row.get("is_active")
+        is_active: Optional[bool]
+        if raw_active is None:
+            is_active = None
+        else:
+            is_active = raw_active not in (0, False, "0")
+        return LoginRecord(
+            id=str(row["id"]),
+            email=str(row["email"]).strip().lower(),
+            password_hash=str(row.get("password_hash") or ""),
+            token_version=int(row.get("tv") or 0),
+            has_role_row=has_role_row,
+            role=str(row["role"]) if row.get("role") is not None else None,
+            is_active=is_active,
+            last_sign_in_at=row.get("last_sign_in_at"),
+        )
+
+    def resolve_auth_user(self, record: LoginRecord) -> AuthUser:
+        email = record.email.strip().lower()
+        is_primary = email == PRIMARY_ADMIN_EMAIL
+        if is_primary:
+            return AuthUser(
+                id=record.id,
+                username=email,
+                email=email,
+                role="admin",
+                is_active=True,
+                token_version=record.token_version,
+                is_primary_admin=True,
+            )
+        if not record.has_role_row:
+            return AuthUser(
+                id=record.id,
+                username=email,
+                email=email,
+                role="none",
+                is_active=False,
+                token_version=record.token_version,
+                is_primary_admin=False,
+            )
+        active = bool(record.is_active)
+        resolved_role = normalize_role(record.role) if active else "deactivated"
+        return AuthUser(
+            id=record.id,
+            username=email,
+            email=email,
+            role=resolved_role,
+            is_active=active,
+            token_version=record.token_version,
+            is_primary_admin=False,
+        )
+
+    def update_login_success(self, user_id: str, new_password_hash: Optional[str] = None) -> None:
+        now_str = _utc_now_str()
+        if new_password_hash:
+            self._backend.execute_write(
+                "UPDATE app_users SET password_hash = ?, last_sign_in_at = ? WHERE id = ?",
+                [new_password_hash, now_str, user_id],
+            )
+        else:
+            self._backend.execute_write(
+                "UPDATE app_users SET last_sign_in_at = ? WHERE id = ?",
+                [now_str, user_id],
+            )
+
+    def bump_token_version(self, email: str) -> int:
+        norm = str(email or "").strip().lower()
+        try:
+            self._backend.execute_write(
+                "UPDATE app_users SET token_version = COALESCE(token_version, 0) + 1 WHERE LOWER(TRIM(email)) = ?",
+                [norm],
+            )
+            rows = self._backend.query(
+                "SELECT COALESCE(token_version, 0) AS tv FROM app_users WHERE LOWER(TRIM(email)) = ? LIMIT 1",
+                [norm],
+            )
+            return int(rows[0]["tv"] or 0) if rows else 0
+        except Exception as exc:
+            if _is_missing_column_error(exc):
+                logger.warning("app_users.token_version column missing; session revocation skipped.")
+                return 0
+            raise
+
+    def update_password_and_bump(self, user_id: str, email: str, new_password_hash: str) -> int:
+        norm = str(email or "").strip().lower()
+        try:
+            self._backend.execute_batch_tx([
+                ("UPDATE app_users SET password_hash = ? WHERE id = ?", [new_password_hash, user_id]),
+                (
+                    "UPDATE app_users SET token_version = COALESCE(token_version, 0) + 1 WHERE LOWER(TRIM(email)) = ?",
+                    [norm],
+                ),
+            ])
+            rows = self._backend.query(
+                "SELECT COALESCE(token_version, 0) AS tv FROM app_users WHERE id = ? LIMIT 1",
+                [user_id],
+            )
+            return int(rows[0]["tv"] or 0) if rows else 0
+        except Exception as exc:
+            if not _is_missing_column_error(exc):
+                raise
+            self._backend.execute_write(
+                "UPDATE app_users SET password_hash = ? WHERE id = ?",
+                [new_password_hash, user_id],
+            )
+            return 0
+
+    def list_users(self) -> list[dict[str, Any]]:
+        rows = self._backend.query(
+            """
+            SELECT u.id, u.email, u.last_sign_in_at,
+                   r.role AS role, r.is_active AS is_active
+            FROM app_users u
+            LEFT JOIN user_roles r ON LOWER(TRIM(r.email)) = LOWER(TRIM(u.email))
+            ORDER BY LOWER(TRIM(u.email)) ASC
+            """
+        )
+        users: list[dict[str, Any]] = []
+        for row in rows:
+            email = str(row["email"]).strip().lower()
+            is_primary = email == PRIMARY_ADMIN_EMAIL
+            has_role = (row.get("role") is not None) or is_primary
+            if is_primary:
+                role = "admin"
+                is_active = True
+            elif row.get("role") is None:
+                role = "none"
+                is_active = False
+            else:
+                role = normalize_role(row.get("role"))
+                is_active = row.get("is_active") not in (0, False, "0", None)
+            users.append({
+                "id": str(row["id"]),
+                "username": email,
+                "email": email,
+                "role": role,
+                "is_active": is_active,
+                "has_role": has_role,
+                "last_sign_in_at": row.get("last_sign_in_at"),
+                "is_primary_admin": is_primary,
+            })
+        return users
+
+    def count_other_active_admins(self, exclude_email: str) -> int:
+        excl = str(exclude_email or "").strip().lower()
+        rows = self._backend.query(
+            """
+            SELECT COUNT(*) AS cnt
+            FROM app_users u
+            LEFT JOIN user_roles r ON LOWER(TRIM(r.email)) = LOWER(TRIM(u.email))
+            WHERE LOWER(TRIM(u.email)) != ?
+              AND (
+                LOWER(TRIM(u.email)) = ?
+                OR (LOWER(TRIM(COALESCE(r.role, ''))) = 'admin' AND COALESCE(r.is_active, 0) != 0)
+              )
+            """,
+            [excl, PRIMARY_ADMIN_EMAIL],
+        )
+        return int(rows[0]["cnt"] or 0) if rows else 0
+
+    def has_any_users(self) -> bool:
+        rows = self._backend.query("SELECT COUNT(*) AS cnt FROM app_users")
+        return bool(rows and int(rows[0]["cnt"] or 0) > 0)
+
+    def create_user(self, email: str, password_hash: str, role: str, actor_email: str) -> str:
+        norm_email = str(email or "").strip().lower()
+        norm_role = normalize_role(role)
+        if norm_role not in VALID_ROLES:
+            raise ValueError(f"Invalid role: {role}")
+        user_id = str(uuid.uuid4())
+        now_str = _utc_now_str()
+        self._backend.execute_batch_tx([
+            (
+                """
+                INSERT INTO app_users (id, email, password_hash, created_at, token_version)
+                VALUES (?, ?, ?, ?, 0)
+                """,
+                [user_id, norm_email, password_hash, now_str],
+            ),
+            (
+                """
+                INSERT INTO user_roles (email, role, is_active, updated_by, updated_at)
+                VALUES (?, ?, 1, ?, ?)
+                ON CONFLICT(email) DO UPDATE SET
+                    role = excluded.role,
+                    is_active = 1,
+                    updated_by = excluded.updated_by,
+                    updated_at = excluded.updated_at
+                """,
+                [norm_email, norm_role, actor_email, now_str],
+            ),
+        ])
+        return user_id
+
+    def update_user(
+        self,
+        user_id: str,
+        email: str,
+        role: str,
+        is_active: bool,
+        actor_email: str,
+        new_password_hash: Optional[str],
+        revoke_sessions: bool,
+    ) -> None:
+        norm_email = str(email or "").strip().lower()
+        norm_role = normalize_role(role)
+        if norm_role not in VALID_ROLES:
+            raise ValueError(f"Invalid role: {role}")
+        now_str = _utc_now_str()
+        stmts: list[tuple[str, list[Any]]] = [
+            (
+                """
+                INSERT INTO user_roles (email, role, is_active, updated_by, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(email) DO UPDATE SET
+                    role = excluded.role,
+                    is_active = excluded.is_active,
+                    updated_by = excluded.updated_by,
+                    updated_at = excluded.updated_at
+                """,
+                [norm_email, norm_role, 1 if is_active else 0, actor_email, now_str],
+            )
+        ]
+        if new_password_hash:
+            stmts.append(
+                ("UPDATE app_users SET password_hash = ? WHERE id = ?", [new_password_hash, user_id])
+            )
+        if revoke_sessions:
+            stmts.append(
+                (
+                    "UPDATE app_users SET token_version = COALESCE(token_version, 0) + 1 WHERE LOWER(TRIM(email)) = ?",
+                    [norm_email],
+                )
+            )
+        try:
+            self._backend.execute_batch_tx(stmts)
+        except Exception as exc:
+            if not (revoke_sessions and _is_missing_column_error(exc)):
+                raise
+            self._backend.execute_batch_tx(stmts[:-1])
+
+    def get_login_attempts(self, keys: list[str]) -> dict[str, AttemptRecord]:
+        if not keys:
+            return {}
+        placeholders = ", ".join("?" for _ in keys)
+        try:
+            rows = self._backend.query(
+                f"SELECT key, count, window_start, locked_until FROM login_attempts WHERE key IN ({placeholders})",
+                keys,
+            )
+        except Exception as exc:
+            if _is_missing_table_error(exc):
+                logger.warning("login_attempts table missing; throttling skipped.")
+                return {}
+            raise
+        return {
+            str(r["key"]): AttemptRecord(
+                key=str(r["key"]),
+                count=int(r.get("count") or 0),
+                window_start=str(r.get("window_start") or ""),
+                locked_until=str(r["locked_until"]) if r.get("locked_until") else None,
+            )
+            for r in rows
+        }
+
+    def upsert_login_attempts(self, entries: list[tuple[str, int, str, Optional[str]]]) -> None:
+        if not entries:
+            return
+        stmts = [
+            (
+                """
+                INSERT INTO login_attempts (key, count, window_start, locked_until)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    count = excluded.count,
+                    window_start = excluded.window_start,
+                    locked_until = excluded.locked_until
+                """,
+                [key, count, window_start, locked_until],
+            )
+            for key, count, window_start, locked_until in entries
+        ]
+        try:
+            self._backend.execute_batch_tx(stmts)
+        except Exception as exc:
+            if not _is_missing_table_error(exc):
+                logger.warning("Failed to record login attempts: %s", exc)
+
+    def clear_login_attempt(self, key: str) -> None:
+        try:
+            self._backend.execute_write("DELETE FROM login_attempts WHERE key = ?", [key])
+        except Exception as exc:
+            if not _is_missing_table_error(exc):
+                logger.warning("Failed to clear login attempt: %s", exc)
+
+
+def _build_local_engine(db_url: str) -> Engine:
+    if db_url.startswith("sqlite"):
+        eng = create_engine(db_url, connect_args={"check_same_thread": False})
+
+        @event.listens_for(eng, "connect")
+        def _set_sqlite_pragma(dbapi_connection, _connection_record):
+            cur = dbapi_connection.cursor()
+            cur.execute("PRAGMA journal_mode=WAL")
+            cur.execute("PRAGMA synchronous=NORMAL")
+            cur.execute("PRAGMA busy_timeout=30000")
+            cur.close()
+
+        return eng
+    return create_engine(db_url, pool_pre_ping=True)
+
+
+@lru_cache(maxsize=1)
+def get_auth_store() -> AuthStore:
+    auth_turso_url = os.environ.get("AUTH_TURSO_DATABASE_URL", "").strip()
+    auth_turso_token = os.environ.get("AUTH_TURSO_AUTH_TOKEN", "").strip()
+    if auth_turso_url:
+        return AuthStore(_TursoHttpAuthStore(auth_turso_url, auth_turso_token))
+
+    auth_db_url = os.environ.get("AUTH_DB_URL", "").strip()
+    if auth_db_url:
+        return AuthStore(_SqlAlchemyAuthStore(_build_local_engine(auth_db_url)))
+
+    from models import engine as finance_engine
+
+    return AuthStore(_SqlAlchemyAuthStore(finance_engine))
+
+
+def reset_auth_store() -> None:
+    get_auth_store.cache_clear()

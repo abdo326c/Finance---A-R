@@ -43,7 +43,7 @@ DEFAULT_SYSTEM_CONFIGS = {
         "Active", "Inactive", "Graduated", "Program Withdraw", "Semester Withdraw"
     ]),
     "VALID_COLLEGES": json.dumps(["ENG", "BBA", "IT_CS", "BIO_TECH"]),
-    "VALID_ROLES": json.dumps(["Admin", "Editor", "Viewer"]),
+    "VALID_ROLES": json.dumps(["admin", "accountant", "operator", "viewer"]),
     "DEFAULT_YEAR": "2026",
 }
 

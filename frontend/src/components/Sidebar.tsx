@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -17,7 +16,7 @@ import {
   BookOpen,
 } from 'lucide-react';
 import './Sidebar.css';
-import { getUserRole } from '../utils/auth';
+import { isAdmin, isEditorOrAdmin } from '../utils/auth';
 
 export default function Sidebar({
   mobileOpen,
@@ -26,8 +25,8 @@ export default function Sidebar({
   mobileOpen: boolean;
   setMobileOpen: (val: boolean) => void;
 }) {
-  const [role] = useState(() => getUserRole());
-  const canWrite = role === 'Admin' || role === 'Editor';
+  const canWrite = isEditorOrAdmin();
+  const adminUser = isAdmin();
 
   const closeOnMobile = () => {
     if (window.innerWidth <= 768) {
@@ -189,7 +188,7 @@ export default function Sidebar({
             <span className="nav-label-text">Batch Management</span>
           </NavLink>
 
-          {role === 'Admin' && (
+          {adminUser && (
             <NavLink
               to="/admin"
               title="System Admin"
