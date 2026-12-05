@@ -4,8 +4,10 @@ Unified authentication & RBAC store targeting Fawry Query's Turso schema
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
+import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -254,6 +256,16 @@ class _SqlAlchemyAuthStore:
             )
             """,
             "CREATE INDEX IF NOT EXISTS idx_user_roles_email_lower ON user_roles (LOWER(TRIM(email)))",
+            """
+            CREATE TABLE IF NOT EXISTS sso_tickets (
+              token_hash TEXT PRIMARY KEY,
+              user_id    TEXT NOT NULL,
+              email      TEXT NOT NULL,
+              tv         INTEGER NOT NULL DEFAULT 0,
+              target     TEXT NOT NULL,
+              expires_at TEXT NOT NULL
+            )
+            """,
         ]
         with self._engine.begin() as conn:
             for ddl in ddl_stmts:
@@ -317,6 +329,7 @@ class AuthStore:
 
     def __init__(self, backend: _TursoHttpAuthStore | _SqlAlchemyAuthStore):
         self._backend = backend
+        self._sso_table_ensured = False
 
     @property
     def is_remote_turso(self) -> bool:
@@ -699,6 +712,71 @@ class AuthStore:
         except Exception as exc:
             if not _is_missing_table_error(exc):
                 logger.warning("Failed to clear login attempt: %s", exc)
+
+    def _ensure_sso_tickets_table(self) -> None:
+        if self._sso_table_ensured:
+            return
+        self._backend.execute_write(
+            """
+            CREATE TABLE IF NOT EXISTS sso_tickets (
+              token_hash TEXT PRIMARY KEY,
+              user_id    TEXT NOT NULL,
+              email      TEXT NOT NULL,
+              tv         INTEGER NOT NULL DEFAULT 0,
+              target     TEXT NOT NULL,
+              expires_at TEXT NOT NULL
+            )
+            """
+        )
+        self._sso_table_ensured = True
+
+    def create_sso_ticket(self, user_id: str, email: str, tv: int, target: str, ttl_seconds: int = 120) -> str:
+        self._ensure_sso_tickets_table()
+        raw_ticket = secrets.token_hex(32)
+        token_hash = hashlib.sha256(raw_ticket.encode("utf-8")).hexdigest()
+        norm_email = str(email or "").strip().lower()
+        norm_target = str(target or "").strip().lower()
+        ttl_mod = f"+{max(1, int(ttl_seconds))} seconds"
+        self._backend.execute_batch_tx([
+            ("DELETE FROM sso_tickets WHERE expires_at < datetime('now')", []),
+            (
+                """
+                INSERT INTO sso_tickets (token_hash, user_id, email, tv, target, expires_at)
+                VALUES (?, ?, ?, ?, ?, datetime('now', ?))
+                """,
+                [token_hash, str(user_id), norm_email, int(tv or 0), norm_target, ttl_mod],
+            ),
+        ])
+        return raw_ticket
+
+    def consume_sso_ticket(self, raw_ticket: str, expected_target: str) -> Optional[dict[str, Any]]:
+        clean = str(raw_ticket or "").strip()
+        if not clean:
+            return None
+        self._ensure_sso_tickets_table()
+        token_hash = hashlib.sha256(clean.encode("utf-8")).hexdigest()
+        norm_target = str(expected_target or "").strip().lower()
+        rows = self._backend.query(
+            """
+            SELECT user_id, email, tv, target
+            FROM sso_tickets
+            WHERE token_hash = ? AND target = ? AND expires_at >= datetime('now')
+            LIMIT 1
+            """,
+            [token_hash, norm_target],
+        )
+        if not rows:
+            return None
+        _, deleted = self._backend.execute_write("DELETE FROM sso_tickets WHERE token_hash = ?", [token_hash])
+        if deleted == 0:
+            return None
+        row = rows[0]
+        return {
+            "sub": str(row["user_id"]),
+            "email": str(row["email"]).strip().lower(),
+            "tv": int(row.get("tv") or 0),
+            "target": str(row["target"]),
+        }
 
 
 def _build_local_engine(db_url: str) -> Engine:

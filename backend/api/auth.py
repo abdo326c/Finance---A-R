@@ -421,18 +421,13 @@ class SsoExchangeRequest(BaseModel):
 
 @router.post("/sso/issue")
 def issue_sso_ticket(current_user: AuthUser = Depends(get_current_user)):
-    now = datetime.now(timezone.utc)
-    payload = {
-        "purpose": SSO_PURPOSE,
-        "sub": str(current_user.id),
-        "email": current_user.email,
-        "tv": int(current_user.token_version or 0),
-        "from": "ar",
-        "to": "fawry",
-        "iat": int(now.timestamp()),
-        "exp": int((now + timedelta(seconds=SSO_TTL_SECONDS)).timestamp()),
-    }
-    ticket = jwt.encode(payload, get_sso_secret(), algorithm=ALGORITHM)
+    ticket = get_auth_store().create_sso_ticket(
+        user_id=str(current_user.id),
+        email=current_user.email,
+        tv=int(current_user.token_version or 0),
+        target="fawry",
+        ttl_seconds=120,
+    )
     return {
         "ticket": ticket,
         "target_url": os.environ.get("FAWRY_APP_URL", "").strip().rstrip("/"),
@@ -447,12 +442,22 @@ def exchange_sso_ticket(request: Request, req: SsoExchangeRequest):
         detail="Invalid or expired SSO handoff ticket.",
         headers={"WWW-Authenticate": "Bearer"},
     )
-    try:
-        payload = jwt.decode(req.ticket.strip(), get_sso_secret(), algorithms=[ALGORITHM])
-    except (JWTError, ValueError, TypeError):
+    raw_ticket = req.ticket.strip()
+    if not raw_ticket:
         raise invalid_exc
 
-    if payload.get("purpose") != SSO_PURPOSE or payload.get("to") != "ar":
+    auth_store = get_auth_store()
+    payload = auth_store.consume_sso_ticket(raw_ticket, "ar")
+    if payload is None and raw_ticket.count(".") == 2:
+        # Backward-compatible HS256 JWT fallback during rolling deploys
+        try:
+            jwt_payload = jwt.decode(raw_ticket, get_sso_secret(), algorithms=[ALGORITHM])
+            if jwt_payload.get("purpose") == SSO_PURPOSE and jwt_payload.get("to") == "ar":
+                payload = jwt_payload
+        except (JWTError, ValueError, TypeError):
+            payload = None
+
+    if not payload:
         raise invalid_exc
 
     email = str(payload.get("email") or "").strip().lower()
@@ -464,7 +469,6 @@ def exchange_sso_ticket(request: Request, req: SsoExchangeRequest):
     if not email or not sub:
         raise invalid_exc
 
-    auth_store = get_auth_store()
     login = auth_store.get_login_by_email(email)
     if not login or str(login.id) != sub or int(login.token_version or 0) != tv:
         raise invalid_exc
