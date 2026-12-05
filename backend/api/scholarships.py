@@ -304,7 +304,7 @@ def get_report_data(current_user = Depends(get_current_user), db: Session = Depe
         ORDER BY ss.academic_year DESC, ss.term, ss.student_id
     """)
     rows = db.execute(sql).mappings().all()
-    fawry_dir = fawry_bridge.get_student_directory()
+    fawry_dir = fawry_bridge.get_students_by_ids({int(r["student_id"]) for r in rows})
     out = []
     for r in rows:
         d = dict(r)

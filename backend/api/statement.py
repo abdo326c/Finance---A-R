@@ -199,7 +199,7 @@ def search_statement(
     
     results = []
     is_staff = has_min_role(current_user.role, "operator")
-    fawry_dir = fawry_bridge.get_student_directory()
+    fawry_dir = fawry_bridge.get_students_by_ids({t.student_id for t, _ in rows})
     for t, s in rows:
         merged = fawry_bridge.merge_student_view(t.student_id, s, fawry_dir)
         row = {
@@ -283,7 +283,7 @@ def download_statement_excel(
         raise HTTPException(status_code=404, detail="No transactions found")
         
     is_staff = has_min_role(current_user.role, "operator")
-    fawry_dir = fawry_bridge.get_student_directory()
+    fawry_dir = fawry_bridge.get_students_by_ids({t.student_id for t, _ in rows})
     data = []
     for t, s in rows:
         merged = fawry_bridge.merge_student_view(t.student_id, s, fawry_dir)

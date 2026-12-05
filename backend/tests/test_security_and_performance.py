@@ -1247,6 +1247,126 @@ class SecurityAndPerformanceTests(unittest.TestCase):
         self.assertIn("Level", rep_json["columns"])
         self.assertTrue(any(r.get("ID") == 2026981 and r.get("Level") == "PG" for r in rep_json["data"]))
 
+    def test_23_targeted_master_search_and_zero_duplication_cold_cache(self):
+        from unittest.mock import patch
+
+        admin_tok = self._login("admin_tester@nu.edu.eg", "AdminPass123!").json()["access_token"]
+        admin_hdrs = {"Authorization": f"Bearer {admin_tok}"}
+
+        # Insert master-only student (zero row in Finance A/R local students table)
+        backend = get_auth_store()._backend
+        backend.execute_write(
+            """
+            INSERT INTO student_master
+                (student_id, full_name, arabic_name, national_id, email, personal_email, college, program, source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                "2026991",
+                "Ziad Master Only",
+                "زياد ماستر",
+                "29901011234567",
+                "ziad.master@nu.edu.eg",
+                "ziad.personal@gmail.com",
+                "BBA",
+                "Finance",
+                "Fawry Import",
+            ],
+        )
+        # Also create an AR billing-only stub (with level, no duplicated name/college) for a second master student
+        backend.execute_write(
+            """
+            INSERT INTO student_master
+                (student_id, full_name, arabic_name, national_id, email, college, source)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                "2026992",
+                "Laila Stub Only",
+                "ليلى",
+                "30001017654321",
+                "laila.stub@nu.edu.eg",
+                "ENG",
+                "Fawry Import",
+            ],
+        )
+        with SessionLocal() as db:
+            self.assertIsNone(db.get(Student, 2026991))
+            db.add(Student(id=2026992, level="PG", price_per_hr=0.0))
+            db.add(
+                Transaction(
+                    reference_no="INV-M991",
+                    student_id=2026991,
+                    transaction_type="Invoice",
+                    description="Master-only tuition",
+                    debit=9000.0,
+                    credit=0.0,
+                    entry_date=datetime.date(2026, 3, 5),
+                    term="Spring",
+                    academic_year=2026,
+                )
+            )
+            db.commit()
+
+        def _forbid_full_dir(*args, **kwargs):
+            raise AssertionError("should not load full directory")
+
+        with patch.object(fawry_bridge, "get_student_directory", side_effect=_forbid_full_dir):
+            # 1. Cold-cache search by ID, English name, Arabic name, email, and national ID
+            for needle in ("2026991", "Ziad Master", "زياد", "ziad.master@nu.edu.eg", "29901011234567"):
+                fawry_bridge.invalidate_student_cache()
+                hits = fawry_bridge.search_students(needle, limit=10)
+                self.assertTrue(any(h.student_id == 2026991 for h in hits), msg=f"Missing hit for {needle}")
+
+            # 2. Cold-cache targeted helpers
+            fawry_bridge.invalidate_student_cache()
+            one = fawry_bridge.get_student(2026991)
+            self.assertIsNotNone(one)
+            self.assertEqual(one.full_name, "Ziad Master Only")
+
+            fawry_bridge.invalidate_student_cache()
+            batch = fawry_bridge.get_students_by_ids([2026991, 2026992])
+            self.assertEqual(set(batch.keys()), {2026991, 2026992})
+            self.assertEqual(batch[2026992].college, "ENG")
+
+            fawry_bridge.invalidate_student_cache()
+            cnt = fawry_bridge.get_student_master_count()
+            self.assertGreaterEqual(cnt, 2)
+
+            # 3. API search for master-only and stub-merged level (with cold cache)
+            fawry_bridge.invalidate_student_cache()
+            srch_only = self.client.get("/api/lookups/students/search?q=2026991", headers=admin_hdrs)
+            self.assertEqual(srch_only.status_code, 200, srch_only.content)
+            row_991 = next((r for r in srch_only.json() if r["id"] == 2026991), None)
+            self.assertIsNotNone(row_991)
+            self.assertEqual(row_991["name"], "Ziad Master Only")
+            self.assertEqual(row_991["college"], "BBA")
+            self.assertIsNone(row_991["level"])
+
+            fawry_bridge.invalidate_student_cache()
+            srch_stub = self.client.get("/api/lookups/students/search?q=Laila", headers=admin_hdrs)
+            self.assertEqual(srch_stub.status_code, 200, srch_stub.content)
+            row_992 = next((r for r in srch_stub.json() if r["id"] == 2026992), None)
+            self.assertIsNotNone(row_992)
+            self.assertEqual(row_992["name"], "Laila Stub Only")
+            self.assertEqual(row_992["level"], "PG")
+            self.assertEqual(row_992["college"], "ENG")
+
+            # 4. Explorer profile and Statement search for master-only student (zero duplication)
+            fawry_bridge.invalidate_student_cache()
+            prof = self.client.get("/api/explorer/profile/2026991", headers=admin_hdrs)
+            self.assertEqual(prof.status_code, 200, prof.content)
+            self.assertEqual(prof.json()["student"]["name"], "Ziad Master Only")
+            self.assertEqual(prof.json()["student"]["identity_source"], "fawry_master")
+
+            fawry_bridge.invalidate_student_cache()
+            stmt = self.client.get("/api/statement/search?sid=2026991", headers=admin_hdrs)
+            self.assertEqual(stmt.status_code, 200, stmt.content)
+            txs = stmt.json()["transactions"]
+            self.assertEqual(len(txs), 1)
+            self.assertEqual(txs[0]["Name"], "Ziad Master Only")
+            self.assertEqual(txs[0]["College"], "BBA")
+
 
 if __name__ == "__main__":
     unittest.main()

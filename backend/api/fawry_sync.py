@@ -47,7 +47,7 @@ def get_fawry_sync_status(current_user=Depends(get_current_user)):
     return {
         "connected": True,
         "closed_periods": fawry_bridge.get_closed_periods(),
-        "student_master_count": len(fawry_bridge.get_student_directory()),
+        "student_master_count": fawry_bridge.get_student_master_count(),
     }
 
 
@@ -84,7 +84,12 @@ def preview_fawry_payments(
         .all()
         if r[0]
     }
-    fawry_dir = fawry_bridge.get_student_directory()
+    preview_sids = {
+        int(str(row.get("student_id") or "").strip())
+        for row in fawry_rows
+        if str(row.get("student_id") or "").strip().isdigit()
+    }
+    fawry_dir = fawry_bridge.get_students_by_ids(preview_sids)
 
     pending = []
     already_synced_count = 0
