@@ -791,6 +791,31 @@ def fetch_fawry_payments_by_refs(refs: list[str]) -> list[dict[str, Any]]:
     return all_rows
 
 
+def search_fawry_payment_refs(needle: str, limit: int = 500) -> list[str]:
+    """Reference numbers of valid paid Fawry payments whose bank, reference or item
+    name contains `needle` (used for statement bank/description searches)."""
+    q = str(needle or "").strip()
+    if not q:
+        return []
+    like = f"%{q}%"
+    backend = get_auth_store()._backend
+    sql = """
+        SELECT reference_number
+        FROM transactions
+        WHERE COALESCE(id_status, '') = 'Valid'
+          AND UPPER(COALESCE(payment_status, 'PAID')) = 'PAID'
+          AND (bank LIKE ? OR reference_number LIKE ? OR item_name LIKE ?)
+        LIMIT ?
+    """
+    try:
+        rows = backend.query(sql, [like, like, like, max(1, min(int(limit), 2000))])
+    except Exception as exc:
+        if _is_missing_table_error(exc):
+            return []
+        raise
+    return [str(r.get("reference_number") or "").strip() for r in rows if r.get("reference_number")]
+
+
 def init_local_fawry_tables_for_tests() -> None:
     """Create local Fawry tables in test SQLite DB (only when using a separate AUTH_DB_URL)."""
     store = get_auth_store()

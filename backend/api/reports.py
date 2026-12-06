@@ -9,6 +9,7 @@ from sqlalchemy import text, bindparam
 from models import get_db
 from api.auth import get_current_user
 import fawry_bridge
+from linked_payments import get_linked_payments, totals_by_student_currency
 from helpers import (
     get_active_academic_period,
     get_usd_to_egp_rate,
@@ -109,6 +110,52 @@ def _attach_currency_and_egp_columns(
     return df
 
 
+def _merge_linked_payments_summary(
+    df: pd.DataFrame,
+    payments,
+    id_col: str,
+    pay_col: str,
+    bal_col: str,
+    zero_cols: list[str],
+) -> pd.DataFrame:
+    """Fold live Fawry payments (payment_links) into a per-student-per-currency
+    summary frame. Adds to the matching (student, currency) row, or clones the
+    student's identity onto a new row for a currency they had no charges in.
+    Students not already in the frame (filtered out by level/status) are skipped."""
+    if df.empty or not payments:
+        return df
+    totals = totals_by_student_currency(payments)
+    if not totals:
+        return df
+    df = df.copy()
+    sid_series = pd.to_numeric(df[id_col], errors="coerce")
+    cur_series = df["_currency"].fillna("EGP").astype(str).str.upper()
+    new_rows = []
+    for (sid, cur), amt in totals.items():
+        mask = (sid_series == sid) & (cur_series == cur)
+        if mask.any():
+            idx = df.index[mask][0]
+            df.at[idx, pay_col] = float(df.at[idx, pay_col] or 0.0) + amt
+            df.at[idx, bal_col] = float(df.at[idx, bal_col] or 0.0) - amt
+            continue
+        any_row = df.index[sid_series == sid]
+        if len(any_row) == 0:
+            continue
+        clone = df.loc[any_row[0]].to_dict()
+        for c in zero_cols:
+            if c in clone:
+                clone[c] = 0.0
+        clone["_currency"] = cur
+        clone[pay_col] = amt
+        clone[bal_col] = -amt
+        new_rows.append(clone)
+    if new_rows:
+        df = pd.concat([df, pd.DataFrame(new_rows)], ignore_index=True)
+        df["_sort_sid"] = pd.to_numeric(df[id_col], errors="coerce")
+        df = df.sort_values(["_sort_sid", "_currency"], kind="stable").drop(columns=["_sort_sid"]).reset_index(drop=True)
+    return df
+
+
 def _append_totals_row(df: pd.DataFrame, num_cols: list[str], egp_cols: list[str]) -> pd.DataFrame:
     """Append a TOTAL row. Native-currency columns are only totalled when every row
     shares one currency; the '(EGP)' columns are always totalled."""
@@ -125,6 +172,61 @@ def _append_totals_row(df: pd.DataFrame, num_cols: list[str], egp_cols: list[str
     for col in num_cols + egp_cols:
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce")
+    return df
+
+
+def _append_linked_payment_log_rows(db, df, common, terms, years, start_date, end_date) -> pd.DataFrame:
+    """Add live Fawry payments to the Full Detailed Log, honouring the same
+    level/status filters as the SQL part."""
+    has_dates = bool(start_date and end_date)
+    payments = get_linked_payments(
+        db, terms=terms or None, years=years or None,
+        start_date=start_date if has_dates else None,
+        end_date=end_date if has_dates else None,
+    )
+    if not payments:
+        return df
+    ids = sorted({p.student_id for p in payments})
+    info_sql = text("""
+        WITH latest_status AS (
+            SELECT student_id, status,
+                   ROW_NUMBER() OVER (PARTITION BY student_id ORDER BY id DESC) AS rn
+            FROM student_statuses
+        )
+        SELECT s.id AS sid, s.name, s.level, s.college, s.nationality,
+               COALESCE(ls.status, 'Not Set') AS status
+        FROM students s
+        LEFT JOIN latest_status ls ON ls.student_id = s.id AND ls.rn = 1
+        WHERE s.id IN :ids
+    """).bindparams(bindparam("ids", expanding=True))
+    info = {int(r.sid): r for r in db.execute(info_sql, {"ids": ids}).fetchall()}
+    lvls = set(common["lvls"]) if common["l_cnt"] else None
+    stats = set(common["stats"]) if common["s_cnt"] else None
+    new_rows = []
+    for p in payments:
+        st = info.get(p.student_id)
+        level = st.level if st else None
+        status = st.status if st else "Not Set"
+        if lvls is not None and level not in lvls:
+            continue
+        if stats is None and status == "Test":
+            continue
+        if stats is not None and status not in stats:
+            continue
+        new_rows.append({
+            "Student ID": p.student_id, "Student Name": st.name if st else None,
+            "Level": level, "College": st.college if st else None,
+            "_local_nationality": st.nationality if st else None,
+            "Current Status": status, "Ref No": p.reference_no, "Date": p.entry_date,
+            "Term": p.term, "Year": p.academic_year, "Description": p.description,
+            "Hours": 0.0, "Debit": 0.0, "Credit": p.credit, "_currency": p.currency,
+        })
+    if not new_rows:
+        return df
+    extra = pd.DataFrame(new_rows)
+    df = extra if df.empty else pd.concat([df, extra[df.columns]], ignore_index=True)
+    df["_d"] = pd.to_datetime(df["Date"], errors="coerce")
+    df = df.sort_values(["Student ID", "_d"], ascending=[True, False], kind="stable").drop(columns=["_d"]).reset_index(drop=True)
     return df
 
 
@@ -229,6 +331,13 @@ def generate_report_df(
             bindparam('lvls', expanding=True)
         )
         df = fetch_df(db, sql, common)
+        df = _merge_linked_payments_summary(
+            df,
+            get_linked_payments(db, terms=terms or None, years=years or None),
+            id_col="ID", pay_col="Payments", bal_col="Balance",
+            zero_cols=["Reg. Hours", "_remedial_hours", "Tuition Billed", "Other Fees",
+                       "Discounts", "Payments", "Adjustments", "Balance"],
+        )
         df = _overlay_and_filter_report_df(
             df, cols, id_col="ID", name_col="Student Name", college_col="College", email_col="Email"
         )
@@ -357,6 +466,14 @@ def generate_report_df(
             bindparam('lvls', expanding=True)
         )
         df = fetch_df(db, sql, params)
+        df = _merge_linked_payments_summary(
+            df,
+            get_linked_payments(db, terms=terms or None, years=years or None,
+                                start_date=start_date, end_date=end_date),
+            id_col="ID", pay_col="Payments Received", bal_col="Net Period Change",
+            zero_cols=["CH Changed", "Tuition Billed", "Other Fees", "New Discounts",
+                       "Payments Received", "Adjustments", "Net Period Change"],
+        )
         df = _overlay_and_filter_report_df(df, cols, id_col="ID", name_col="Student Name", college_col="College")
         usd_to_egp = get_usd_to_egp_rate(db)
         df = _attach_currency_and_egp_columns(
@@ -413,6 +530,7 @@ def generate_report_df(
             bindparam('lvls', expanding=True)
         )
         df = fetch_df(db, sql, params)
+        df = _append_linked_payment_log_rows(db, df, common, terms, years, start_date, end_date)
         df = _overlay_and_filter_report_df(df, cols, id_col="Student ID", name_col="Student Name", college_col="College")
         usd_to_egp = get_usd_to_egp_rate(db)
         return _attach_currency_and_egp_columns(

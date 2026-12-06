@@ -10,6 +10,7 @@ from models import get_db, Transaction, Student
 from api.auth import get_current_user
 from auth_store import has_min_role
 import fawry_bridge
+from linked_payments import get_linked_payments
 from export_utils import dataframe_to_compressed_excel
 from security import escape_pdf_text, safe_filename, sanitize_dataframe_for_excel
 
@@ -191,6 +192,40 @@ def _build_statement_base_query(
     return q
 
 
+def _linked_statement_rows(db, sid=None, sys=None, bank=None, start_date=None, end_date=None, terms=None, years=None):
+    """Live Fawry payments (via payment_links) matching the statement filters, as
+    (LinkedPayment, Student|None) pairs shaped like the SQL rows."""
+    if not (sid or sys or bank):
+        return []
+    fawry_refs = None
+    if bank:
+        fawry_refs = fawry_bridge.search_fawry_payment_refs(bank)
+        if not fawry_refs:
+            return []
+    has_range = bool(start_date and end_date)
+    payments = get_linked_payments(
+        db,
+        student_ids=[sid] if sid else None,
+        terms=terms,
+        years=years,
+        start_date=start_date if has_range else None,
+        end_date=end_date if has_range else None,
+        ref_like=sys or None,
+        fawry_refs=fawry_refs,
+    )
+    if not payments:
+        return []
+    ids = {p.student_id for p in payments}
+    students = {st.id: st for st in db.query(Student).filter(Student.id.in_(ids)).all()}
+    return [(p, students.get(p.student_id)) for p in payments]
+
+
+def _entry_sort_key(pair):
+    tx = pair[0]
+    d = tx.entry_date
+    return (d.isoformat() if hasattr(d, "isoformat") else str(d or ""), tx.reference_no or "")
+
+
 def get_transactions_query(
     db: Session,
     sid: Optional[int] = None,
@@ -202,7 +237,10 @@ def get_transactions_query(
     years: Optional[List[int]] = Query(None)
 ):
     q = _build_statement_base_query(db, sid, sys, bank, start_date, end_date, terms, years)
-    return q.order_by(Transaction.entry_date.asc()).limit(5000).all()
+    rows = list(q.order_by(Transaction.entry_date.asc()).limit(5000).all())
+    rows += _linked_statement_rows(db, sid, sys, bank, start_date, end_date, terms, years)
+    rows.sort(key=_entry_sort_key)
+    return rows[:5000]
 
 
 @router.get("/search")
@@ -224,10 +262,16 @@ def search_statement(
         func.coalesce(func.sum(Transaction.debit), 0.0).label("td"),
         func.coalesce(func.sum(Transaction.credit), 0.0).label("tc"),
     ).group_by(Transaction.currency).all()
-    total_count = sum(int(r.cnt or 0) for r in agg_rows)
-    currency_totals = _currency_totals((r.currency, r.td, r.tc) for r in agg_rows)
+    linked_rows = _linked_statement_rows(db, sid, sys, bank, start_date, end_date, terms, years)
+    total_count = sum(int(r.cnt or 0) for r in agg_rows) + len(linked_rows)
+    currency_totals = _currency_totals(
+        [(r.currency, r.td, r.tc) for r in agg_rows]
+        + [(p.currency, p.debit, p.credit) for p, _ in linked_rows]
+    )
 
-    rows = base_q.order_by(Transaction.entry_date.asc()).limit(5000).all()
+    rows = list(base_q.order_by(Transaction.entry_date.asc()).limit(5000).all()) + linked_rows
+    rows.sort(key=_entry_sort_key)
+    rows = rows[:5000]
     
     results = []
     is_staff = has_min_role(current_user.role, "operator")

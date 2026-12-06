@@ -9,7 +9,9 @@ from sqlalchemy.orm import Session
 from api.auth import get_current_user, require_accountant, require_editor
 import fawry_bridge
 from helpers import bulk_insert_transactions, is_other_fees_mapping
-from models import Transaction, get_db, get_static_lookups, next_ref_block, write_audit
+from helpers import normalize_currency
+from linked_payments import linked_fawry_refs
+from models import PaymentLink, Transaction, get_db, get_static_lookups, next_ref_block, write_audit
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +36,20 @@ def _fawry_amount(row: dict) -> float:
         return round(float(val or 0.0), 2)
     except (TypeError, ValueError):
         return 0.0
+
+
+def _already_posted_refs(db: Session, refs: list[str]) -> set[str]:
+    """Fawry refs already in A/R: as a payment link, or as a legacy copied row."""
+    refs = [r for r in refs if r]
+    posted = linked_fawry_refs(db, refs)
+    for i in range(0, len(refs), 500):
+        chunk = [f"FAWRY:{r}" for r in refs[i:i + 500]]
+        posted.update(
+            r[0][len("FAWRY:"):]
+            for r in db.query(Transaction.pc_receipt_number).filter(Transaction.pc_receipt_number.in_(chunk)).all()
+            if r[0]
+        )
+    return posted
 
 
 @router.get("/status")
@@ -78,13 +94,9 @@ def preview_fawry_payments(
         limit=limit,
     )
 
-    existing_receipts = {
-        r[0]
-        for r in db.query(Transaction.pc_receipt_number)
-        .filter(Transaction.pc_receipt_number.like("FAWRY:%"))
-        .all()
-        if r[0]
-    }
+    posted_refs = _already_posted_refs(
+        db, [str(r.get("reference_number") or "").strip() for r in fawry_rows]
+    )
     preview_sids = {
         int(str(row.get("student_id") or "").strip())
         for row in fawry_rows
@@ -100,7 +112,7 @@ def preview_fawry_payments(
         ref = str(row.get("reference_number") or "").strip()
         if not ref:
             continue
-        if f"FAWRY:{ref}" in existing_receipts:
+        if ref in posted_refs:
             already_synced_count += 1
             continue
 
@@ -140,6 +152,8 @@ class FawrySyncPostRequest(BaseModel):
     term: str
     year: int
     reference_numbers: list[str]
+    # Fawry collects EGP; set USD only for payments that were really in dollars.
+    currency: str = "EGP"
 
 
 @router.post("/post")
@@ -159,20 +173,19 @@ def post_fawry_payments(
     if not fawry_rows:
         raise HTTPException(status_code=404, detail="No valid paid Fawry transactions matched the selected references.")
 
-    existing_receipts = {
-        r[0]
-        for r in db.query(Transaction.pc_receipt_number)
-        .filter(Transaction.pc_receipt_number.in_([f"FAWRY:{r}" for r in refs]))
-        .all()
-        if r[0]
-    }
+    try:
+        currency = normalize_currency(req.currency)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    posted_refs = _already_posted_refs(db, refs)
 
     to_post = []
     skipped_count = 0
     seen_refs: set[str] = set()
     for row in fawry_rows:
         ref = str(row.get("reference_number") or "").strip()
-        if not ref or ref in seen_refs or f"FAWRY:{ref}" in existing_receipts:
+        if not ref or ref in seen_refs or ref in posted_refs:
             skipped_count += 1
             continue
         sid_str = str(row.get("student_id") or "").strip()
@@ -202,7 +215,8 @@ def post_fawry_payments(
     start_ref = next_ref_block(db, len(to_post) + auto_fee_count)
     ref_seq = start_ref
 
-    txns = []
+    fee_txns = []
+    links = []
     total_amount = 0.0
     ensured_sids: set[int] = set()
     for row, ref, sid, amount, entry_dt in to_post:
@@ -210,12 +224,14 @@ def post_fawry_payments(
             fawry_bridge.ensure_ar_student_stub(db, sid)
             ensured_sids.add(sid)
 
-        bank = str(row.get("bank") or "Fawry").strip()
         item_name = str(row.get("item_name") or "").strip()
+        fee_ref = None
         if is_other_fees_mapping(row.get("mapping")):
-            txns.append(
+            # The matching fee CHARGE is A/R data, so it stays a ledger row.
+            fee_ref = f"FEE-{ref_seq:06d}"
+            fee_txns.append(
                 Transaction(
-                    reference_no=f"FEE-{ref_seq:06d}",
+                    reference_no=fee_ref,
                     batch_id=batch_id,
                     student_id=sid,
                     transaction_type="Other Fees",
@@ -223,6 +239,7 @@ def post_fawry_payments(
                     hours_change=0.0,
                     debit=amount,
                     credit=0.0,
+                    currency=currency,
                     entry_date=entry_dt,
                     term=req.term,
                     academic_year=req.year,
@@ -230,26 +247,25 @@ def post_fawry_payments(
             )
             ref_seq += 1
 
-        txns.append(
-            Transaction(
+        # The payment itself stays in Fawry; A/R only records term/year/currency.
+        links.append(
+            PaymentLink(
+                fawry_ref=ref,
                 reference_no=f"PAY-{ref_seq:06d}",
-                batch_id=batch_id,
                 student_id=sid,
-                transaction_type="Payment Receipt",
-                description=f"Fawry Sync | Bank: {bank} | Ref: {ref} | {item_name}".strip(" |"),
-                pc_receipt_number=f"FAWRY:{ref}",
-                hours_change=0.0,
-                debit=0.0,
-                credit=amount,
-                entry_date=entry_dt,
                 term=req.term,
                 academic_year=req.year,
+                currency=currency,
+                fee_invoice_ref=fee_ref,
+                batch_id=batch_id,
+                created_by=current_user.username,
             )
         )
         ref_seq += 1
         total_amount += amount
 
-    bulk_insert_transactions(db, txns)
+    bulk_insert_transactions(db, fee_txns)
+    db.add_all(links)
     write_audit(
         db,
         current_user.username,
@@ -258,7 +274,7 @@ def post_fawry_payments(
         (
             f"Posted {len(to_post)} Fawry payment(s)"
             + (f" and {auto_fee_count} auto Other Fees invoice(s)" if auto_fee_count else "")
-            + f", total={total_amount:,.2f} EGP"
+            + f", total={total_amount:,.2f} {currency} (linked, not copied)"
         ),
     )
     db.commit()

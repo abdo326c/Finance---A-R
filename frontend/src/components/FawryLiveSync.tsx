@@ -256,7 +256,7 @@ export default function FawryLiveSync() {
             className="btn-primary"
             disabled={!canPost || posting || selectedRefs.size === 0}
             onClick={handlePostSelected}
-            title={canPost ? 'Post selected payments into Finance A/R' : 'Accountant or Admin role required'}
+            title={canPost ? 'Link selected payments to Finance A/R (they stay in Fawry; amounts are read live)' : 'Accountant or Admin role required'}
           >
             {posting ? <span className="spinner-small" /> : <Send size={15} />}
             Post {selectedRefs.size} Payment(s) ({selectedAmount.toLocaleString(undefined, { maximumFractionDigits: 2 })} EGP)

@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 
 from api.auth import get_current_user
 import fawry_bridge
+from linked_payments import get_linked_payments
 from helpers import get_usd_to_egp_rate, infer_student_level, normalize_student_level
 from models import StudentStatus, get_db
 from security import with_db_retry
@@ -76,6 +77,17 @@ def get_dashboard_data(
     rows = with_db_retry(lambda: db.execute(per_student_sql, params).mappings().all())
     fawry_dir = fawry_bridge.get_student_directory()
 
+    # Fawry payments are linked, not copied: add their live amounts (in EGP).
+    linked = get_linked_payments(
+        db,
+        terms=[term] if term != "All Terms" else None,
+        years=[year_val] if year != "All Years" else None,
+    )
+    linked_egp_by_sid: dict[int, float] = {}
+    for p in linked:
+        fx_p = usd_to_egp if p.currency == "USD" else 1.0
+        linked_egp_by_sid[p.student_id] = linked_egp_by_sid.get(p.student_id, 0.0) + p.credit * fx_p
+
     gross_billed = 0.0
     total_discounts = 0.0
     total_payments = 0.0
@@ -105,10 +117,11 @@ def get_dashboard_data(
         tuition_billed = float(r["Tuition_Billed"] or 0.0) * fx
         other_fees = float(r["Other_Fees"] or 0.0) * fx
         discounts = float(r["Discounts"] or 0.0) * fx
-        payments = float(r["Payments"] or 0.0) * fx
+        linked_paid = linked_egp_by_sid.get(sid, 0.0)
+        payments = float(r["Payments"] or 0.0) * fx + linked_paid
         row_debit = float(r["Total_Debit"] or 0.0) * fx
-        row_credit = float(r["Total_Credit"] or 0.0) * fx
-        net_row = float(r["Net_Balance"] or 0.0) * fx
+        row_credit = float(r["Total_Credit"] or 0.0) * fx + linked_paid
+        net_row = float(r["Net_Balance"] or 0.0) * fx - linked_paid
 
         gross_billed += tuition_billed + other_fees
         total_discounts += discounts

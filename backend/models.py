@@ -378,6 +378,30 @@ class PolicyDocument(Base):
     uploaded_at  = Column(DateTime, server_default=func.now())
 
 
+class PaymentLink(Base):
+    """A/R accounting metadata for a payment that lives in the Fawry Query database.
+
+    The payment itself (amount, date, bank, student, mapping) is read live from
+    Fawry's `transactions` table by `fawry_ref`; nothing is copied. A/R only stores
+    what Fawry doesn't have: which term it counts toward and its currency.
+    """
+    __tablename__ = "payment_links"
+    id              = Column(Integer, primary_key=True, autoincrement=True)
+    fawry_ref       = Column(String, nullable=False, unique=True, index=True)
+    reference_no    = Column(String, nullable=False, index=True)   # A/R PAY-xxxxxx
+    student_id      = Column(Integer, nullable=False, index=True)
+    term            = Column(String, nullable=False)
+    academic_year   = Column(Integer, nullable=False)
+    currency        = Column(String(3), nullable=False, default="EGP", server_default="EGP")
+    fee_invoice_ref = Column(String, nullable=True)   # FEE-xxxxxx auto-created for Other Fees payments
+    batch_id        = Column(String, nullable=True, index=True)
+    created_by      = Column(String, nullable=True)
+    created_at      = Column(DateTime, server_default=func.now())
+
+
+Index("ix_payment_links_term_year", PaymentLink.term, PaymentLink.academic_year)
+
+
 class DisputeLog(Base):
     """Stores student account disputes and internal follow-up logs."""
     __tablename__ = "dispute_logs"
