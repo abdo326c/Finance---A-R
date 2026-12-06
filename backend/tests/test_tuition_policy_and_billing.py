@@ -58,6 +58,7 @@ from models import (  # noqa: E402
     SessionLocal,
     Student,
     StudentScholarship,
+    PaymentLink,
     Transaction,
     engine,
     get_static_lookups,
@@ -168,6 +169,18 @@ class _AsgiClient:
 
     def delete(self, path, **kwargs):
         return self.request("DELETE", path, **kwargs)
+
+
+class patch_argv:
+    def __init__(self, argv):
+        self.argv = argv
+
+    def __enter__(self):
+        self.saved = sys.argv
+        sys.argv = self.argv
+
+    def __exit__(self, *exc):
+        sys.argv = self.saved
 
 
 def _excel_bytes(rows: list[dict]) -> io.BytesIO:
@@ -1034,15 +1047,28 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
         self.assertEqual(js["auto_other_fees_count"], 1)
 
         with SessionLocal() as db:
+            # Only the fee CHARGE is an A/R ledger row; the payment stays in Fawry
+            # and A/R keeps a link (term/year/currency) to it.
             txs_3 = db.query(Transaction).filter_by(student_id=960003).all()
-            self.assertEqual(len(txs_3), 2)
-            fee_3 = next(t for t in txs_3 if t.transaction_type == "Other Fees")
-            pay_3 = next(t for t in txs_3 if t.transaction_type == "Payment Receipt")
+            self.assertEqual(len(txs_3), 1)
+            fee_3 = txs_3[0]
+            self.assertEqual(fee_3.transaction_type, "Other Fees")
             self.assertEqual(fee_3.debit, 600.0)
             self.assertEqual(fee_3.description, "Transcript Issuance Fee")
-            self.assertEqual(fee_3.batch_id, pay_3.batch_id)
-            self.assertEqual(pay_3.credit, 600.0)
-            self.assertAlmostEqual(sum(t.debit - t.credit for t in txs_3), 0.0)
+            link_3 = db.query(PaymentLink).filter_by(student_id=960003).one()
+            self.assertEqual(link_3.fawry_ref, "FWY-AUTO-9603")
+            self.assertEqual(link_3.fee_invoice_ref, fee_3.reference_no)
+            self.assertEqual(link_3.batch_id, fee_3.batch_id)
+            self.assertEqual((link_3.term, link_3.academic_year, link_3.currency), ("Fall", 2026, "EGP"))
+
+        stmt_3 = self.client.get("/api/statement/search?sid=960003", headers=editor_hdr).json()
+        types_3 = sorted(r["Type"] for r in stmt_3["transactions"])
+        self.assertEqual(types_3, ["Other Fees", "Payment Receipt"])
+        pay_row = next(r for r in stmt_3["transactions"] if r["Type"] == "Payment Receipt")
+        self.assertEqual(pay_row["Credit"], 600.0)
+        self.assertEqual(stmt_3["currency_totals"], [
+            {"currency": "EGP", "total_debit": 600.0, "total_credit": 600.0, "net_balance": 0.0}
+        ])
 
     def test_09_department_to_system_code_translation(self):
         # 1) All 57 departments from the university mapping CSV + short-name aliases
@@ -1696,3 +1722,101 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
         m = r_dash.json()["metrics"]
         self.assertEqual(m["gross_billed"], 300.0 * 50 + 1500.0)
         self.assertEqual(m["total_payments"], 100.0 * 50 + 1500.0)
+
+    def test_14_fawry_payments_are_linked_and_read_live(self):
+        admin_hdr = self._auth_header("policy_admin@nu.edu.eg", "AdminPass123!")
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+        sid = 961001
+        fb = get_auth_store()._backend
+        fb.execute_write(
+            "INSERT OR IGNORE INTO student_master (student_id, full_name, college) VALUES (?, ?, ?)",
+            [str(sid), "Live Link Student", "EDU"],
+        )
+
+        def add_fawry(ref, amount, date="2026-10-05"):
+            fb.execute_write(
+                """
+                INSERT INTO transactions (reference_number, payment_date, student_id, total_amount, net_amount,
+                    payment_status, item_name, item_price, mapping, bank, id_status, is_settled)
+                VALUES (?, ?, ?, ?, ?, 'PAID', 'Tuition', ?, 'Tuition', 'CIB', 'Valid', 1)
+                """,
+                [ref, date, str(sid), amount, amount, amount],
+            )
+
+        add_fawry("LIVE-1", 1000.0)
+        fawry_bridge.invalidate_student_cache()
+
+        # A 1,000 EGP charge in A/R
+        r_fee = self.client.post("/api/operations/transaction", headers=editor_hdr, json={
+            "action_type": "Other Fees", "student_id": sid, "date": "2026-10-01",
+            "term": "Fall", "year": 2026, "fee_amount": 1000.0, "description": "Lab",
+        })
+        self.assertEqual(r_fee.status_code, 200, r_fee.content)
+
+        r_post = self.client.post("/api/fawry-sync/post", headers=admin_hdr,
+                                  json={"term": "Fall", "year": 2026, "reference_numbers": ["LIVE-1"]})
+        self.assertEqual(r_post.status_code, 200, r_post.content)
+        batch_id = r_post.json()["batch_id"]
+        with SessionLocal() as db:
+            self.assertEqual(db.query(Transaction).filter_by(student_id=sid, transaction_type="Payment Receipt").count(), 0)
+            self.assertEqual(db.query(PaymentLink).filter_by(student_id=sid).count(), 1)
+
+        def egp_totals():
+            body = self.client.get(f"/api/statement/search?sid={sid}", headers=editor_hdr).json()
+            return {t["currency"]: t for t in body["currency_totals"]}["EGP"]
+
+        self.assertEqual(egp_totals()["net_balance"], 0.0)
+
+        # Reports and dashboard include the linked payment
+        rep = self.client.get("/api/reports/generate?format=Accounting Summary&terms=Fall&years=2026",
+                              headers=editor_hdr).json()
+        row = next(r for r in rep["data"] if r.get("ID") == sid)
+        self.assertEqual(row["Payments"], 1000.0)
+        self.assertEqual(row["Balance"], 0.0)
+        log = self.client.get("/api/reports/generate?format=Full Detailed Log&terms=Fall&years=2026",
+                              headers=editor_hdr).json()
+        self.assertTrue(any(r.get("Student ID") == sid and r.get("Credit") == 1000.0 for r in log["data"]))
+
+        # Correcting the amount in Fawry is reflected immediately (no stale copy)
+        fb.execute_write("UPDATE transactions SET item_price = 900, total_amount = 900 WHERE reference_number = 'LIVE-1'")
+        self.assertEqual(egp_totals()["total_credit"], 900.0)
+        self.assertEqual(egp_totals()["net_balance"], 100.0)
+
+        # Voiding it in Fawry removes it from A/R
+        fb.execute_write("UPDATE transactions SET id_status = 'Invalid' WHERE reference_number = 'LIVE-1'")
+        self.assertEqual(egp_totals()["total_credit"], 0.0)
+        fb.execute_write("UPDATE transactions SET id_status = 'Valid', item_price = 1000, total_amount = 1000 WHERE reference_number = 'LIVE-1'")
+
+        # Batch list shows the link batch; deleting it unlinks (Fawry row untouched)
+        batches = self.client.get("/api/batches/active", headers=admin_hdr).json()
+        b = next(x for x in batches if x["batch_id"] == batch_id)
+        self.assertEqual(b["records"], 1)
+        self.assertEqual(b["total_credit"], 1000.0)
+        self.assertEqual(self.client.delete(f"/api/batches/{batch_id}", headers=admin_hdr).status_code, 200)
+        with SessionLocal() as db:
+            self.assertEqual(db.query(PaymentLink).filter_by(student_id=sid).count(), 0)
+        prev = self.client.get("/api/fawry-sync/preview?mapping=Tuition&settled_only=true", headers=editor_hdr).json()
+        self.assertIn("LIVE-1", [p["reference_number"] for p in prev["pending"]])
+
+        # Migration converts legacy copied rows that still match Fawry; leaves mismatches
+        add_fawry("LEGACY-OK", 500.0)
+        add_fawry("LEGACY-DIFF", 700.0)
+        import datetime as _dt
+        with SessionLocal() as db:
+            for ref_no, fref, amt in (("PAY-LEG001", "LEGACY-OK", 500.0), ("PAY-LEG002", "LEGACY-DIFF", 650.0)):
+                db.add(Transaction(reference_no=ref_no, batch_id="FAWRY-SYNC-LEGACY", student_id=sid,
+                                   transaction_type="Payment Receipt", description="legacy copy",
+                                   pc_receipt_number=f"FAWRY:{fref}", debit=0.0, credit=amt, currency="EGP",
+                                   entry_date=_dt.date(2026, 10, 6), term="Fall", academic_year=2026))
+            db.commit()
+        import migrate_fawry_payment_links as mig
+        review = os.path.join(tempfile.mkdtemp(), "review.csv")
+        with patch_argv(["migrate", "--review-file", review]):
+            self.assertEqual(mig.main(), 0)
+        with SessionLocal() as db:
+            self.assertIsNone(db.query(Transaction).filter_by(reference_no="PAY-LEG001").first())
+            link = db.query(PaymentLink).filter_by(fawry_ref="LEGACY-OK").one()
+            self.assertEqual(link.reference_no, "PAY-LEG001")
+            self.assertIsNotNone(db.query(Transaction).filter_by(reference_no="PAY-LEG002").first())
+        with open(review, encoding="utf-8") as fh:
+            self.assertIn("amount differs", fh.read())

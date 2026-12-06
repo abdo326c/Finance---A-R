@@ -6,7 +6,8 @@ from fastapi.responses import Response
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
-from models import get_db, Transaction, DeletedBatchLog, write_audit, Student, StudentScholarship
+from models import get_db, Transaction, DeletedBatchLog, PaymentLink, write_audit, Student, StudentScholarship
+from linked_payments import LINKED_PAYMENT_TYPE, get_linked_payments, query_links, resolve_links
 from api.auth import require_accountant, require_admin
 import fawry_bridge
 from export_utils import dataframe_to_compressed_excel
@@ -33,7 +34,7 @@ def get_active_batches(current_user = Depends(require_accountant), db: Session =
         .all()
     )
     
-    return [
+    out = [
         {
             "batch_id": b.batch_id,
             "type": b.transaction_type,
@@ -43,6 +44,31 @@ def get_active_batches(current_user = Depends(require_accountant), db: Session =
             "uploaded_at": b.uploaded_at
         } for b in summaries
     ]
+
+    # Linked Fawry payments (amounts read live from Fawry)
+    link_batches = (
+        db.query(PaymentLink.batch_id, func.max(PaymentLink.created_at))
+        .filter(PaymentLink.batch_id.isnot(None))
+        .group_by(PaymentLink.batch_id)
+        .all()
+    )
+    if link_batches:
+        by_batch: dict[str, list] = {}
+        for p in get_linked_payments(db):
+            if p.batch_id:
+                by_batch.setdefault(p.batch_id, []).append(p)
+        for bid, uploaded_at in link_batches:
+            pays = by_batch.get(bid, [])
+            out.append({
+                "batch_id": bid,
+                "type": LINKED_PAYMENT_TYPE,
+                "records": len(pays),
+                "total_debit": 0.0,
+                "total_credit": round(sum(p.credit for p in pays), 2),
+                "uploaded_at": uploaded_at,
+            })
+        out.sort(key=lambda b: str(b["uploaded_at"] or ""), reverse=True)
+    return out
 
 @router.get("/export/{batch_id}")
 def export_batch(batch_id: str, current_user = Depends(require_accountant), db: Session = Depends(get_db)):
@@ -58,9 +84,18 @@ def export_batch(batch_id: str, current_user = Depends(require_accountant), db: 
     
     res = db.execute(sql, {"bid": batch_id})
     rows = res.fetchall()
-    if not rows:
-        raise HTTPException(status_code=404, detail="Batch ID not found or is empty.")
     df = pd.DataFrame(rows, columns=list(res.keys()))
+    linked = get_linked_payments(db, batch_id=batch_id)
+    if linked:
+        names = {s.id: s.name for s in db.query(Student).filter(Student.id.in_({p.student_id for p in linked})).all()}
+        extra = pd.DataFrame([{
+            "Ref No": p.reference_no, "Student ID": p.student_id, "Student Name": names.get(p.student_id),
+            "Type": p.transaction_type, "Description": p.description, "Date": p.entry_date,
+            "Term": p.term, "Year": p.academic_year, "Hours": 0.0, "Debit": 0.0, "Credit": p.credit,
+        } for p in linked])
+        df = extra if df.empty else pd.concat([df, extra], ignore_index=True)
+    if df.empty:
+        raise HTTPException(status_code=404, detail="Batch ID not found or is empty.")
     fawry_dir = fawry_bridge.get_students_by_ids(df["Student ID"].dropna().tolist()) if not df.empty else {}
     if fawry_dir and not df.empty:
         df["Student Name"] = [
@@ -97,7 +132,8 @@ def delete_batch(
         .all()
     )
     
-    if not summaries:
+    links = query_links(db, batch_id=batch_id)
+    if not summaries and not links:
         raise HTTPException(status_code=404, detail=f"Batch '{batch_id}' not found.")
 
     batch_dates = [
@@ -105,21 +141,26 @@ def delete_batch(
         for r in db.query(Transaction.entry_date).filter(Transaction.batch_id == batch_id).distinct().all()
         if r[0] is not None
     ]
+    linked = resolve_links(links) if links else []
+    batch_dates += [p.entry_date for p in linked]
     fawry_bridge.assert_periods_unlocked(batch_dates)
 
-    total_records = sum(b.records for b in summaries)
+    types = {b.transaction_type for b in summaries} | ({LINKED_PAYMENT_TYPE} if links else set())
+    total_records = sum(b.records for b in summaries) + len(links)
     
     try:
         db.add(DeletedBatchLog(
             batch_id=batch_id,
-            transaction_type=" & ".join({b.transaction_type for b in summaries}),
+            transaction_type=" & ".join(sorted(types)),
             record_count=total_records,
             total_debit=sum(b.total_debit or 0 for b in summaries),
-            total_credit=sum(b.total_credit or 0 for b in summaries),
+            total_credit=sum(b.total_credit or 0 for b in summaries) + sum(p.credit for p in linked),
             deleted_by=current_user.username
         ))
         
         db.query(Transaction).filter(Transaction.batch_id == batch_id).delete()
+        # Unlinks the Fawry payments; the payments themselves stay in Fawry.
+        db.query(PaymentLink).filter(PaymentLink.batch_id == batch_id).delete()
         
         # Safely deactivate any student scholarships that were created/activated by this batch
         db.query(StudentScholarship).filter(

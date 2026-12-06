@@ -12,6 +12,7 @@ from sqlalchemy import func, case, and_
 from models import get_db, Student, Transaction, write_audit, next_ref_block, DisputeLog
 from api.auth import get_current_user, require_editor
 import fawry_bridge
+from linked_payments import get_linked_payments
 from security import read_upload_bounded
 
 logger = logging.getLogger(__name__)
@@ -201,6 +202,27 @@ def analyze_reconciliation(
                 "desc": tx.description,
                 "date": str(tx.entry_date)
             })
+
+    # Fawry payments are linked (not copied): add them to payments and details.
+    for p in get_linked_payments(db, terms=[target_term], years=[target_year]):
+        sid_str = str(p.student_id)
+        entry = local_students.get(sid_str)
+        if entry is None:
+            fs = fawry_dir.get(int(p.student_id))
+            entry = local_students[sid_str] = {
+                "name": (fs.full_name if fs and fs.full_name else None) or f"Student {p.student_id}",
+                "charges": 0.0, "discounts": 0.0, "payments": 0.0, "net_balance": 0.0,
+                "transactions": [],
+            }
+        entry["payments"] += p.credit
+        entry["net_balance"] -= p.credit
+        entry["transactions"].append({
+            "type": p.transaction_type,
+            "debit": 0.0,
+            "credit": float(p.credit),
+            "desc": p.description,
+            "date": str(p.entry_date),
+        })
 
     matched_list = []
     mismatch_list = []

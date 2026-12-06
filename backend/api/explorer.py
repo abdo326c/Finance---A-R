@@ -14,6 +14,7 @@ from api.auth import get_current_user, require_editor
 from api.lookups import get_db_config_list
 from config import VALID_COLLEGES
 import fawry_bridge
+from linked_payments import get_linked_payments
 from export_utils import dataframe_to_compressed_excel
 from helpers import (
     STANDARD_COLLEGE_CODES,
@@ -229,17 +230,21 @@ def issue_clearance(student_id: int, current_user = Depends(get_current_user), d
     )
         
     # Check each currency on its own: an EGP credit must not offset USD tuition owed.
-    owed = [
-        (cur or "EGP", float(bal or 0.0))
-        for cur, bal in db.query(
+    balances: dict[str, float] = {}
+    for cur, bal in (
+        db.query(
             Transaction.currency,
             func.coalesce(func.sum(Transaction.debit - Transaction.credit), 0.0),
         )
         .filter(Transaction.student_id == student_id)
         .group_by(Transaction.currency)
         .all()
-        if float(bal or 0.0) > 0.01
-    ]
+    ):
+        balances[(cur or "EGP").upper()] = balances.get((cur or "EGP").upper(), 0.0) + float(bal or 0.0)
+    # Fawry payments are linked, not copied into transactions.
+    for p in get_linked_payments(db, student_ids=[student_id]):
+        balances[p.currency] = balances.get(p.currency, 0.0) - p.credit
+    owed = [(cur, bal) for cur, bal in sorted(balances.items()) if bal > 0.01]
 
     if owed:
         detail = ", ".join(f"{bal:,.2f} {cur}" for cur, bal in owed)
