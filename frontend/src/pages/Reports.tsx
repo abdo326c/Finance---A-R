@@ -231,14 +231,7 @@ export default function Reports() {
         title="Financial Management Reports"
         subtitle="Generate dynamic accounting and student reports with column filtering and Excel export."
         actions={
-          <div className="row-gap">
-            <span className="badge badge-info">Reporting FX Rate: 1 USD = {lookups.usd_to_egp} EGP</span>
-            {reportData.data.length > 0 && (
-              <button type="button" onClick={downloadExcel} className="btn-success">
-                <Download size={16} /> Export to Excel
-              </button>
-            )}
-          </div>
+          <span className="badge badge-info">Reporting FX Rate: 1 USD = {lookups.usd_to_egp} EGP</span>
         }
       />
 
