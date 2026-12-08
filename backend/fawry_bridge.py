@@ -724,7 +724,19 @@ def fetch_fawry_payments(
     settled_only: bool = True,
     mapping: Optional[str] = "Tuition",
     limit: int = 500,
+    refs: Optional[list[str]] = None,
+    student_ids: Optional[list[str]] = None,
+    search: Optional[str] = None,
+    bank: Optional[str] = None,
+    item_name: Optional[str] = None,
+    min_amount: Optional[float] = None,
+    max_amount: Optional[float] = None,
 ) -> list[dict[str, Any]]:
+    """Valid paid Fawry payments matching every given filter (AND).
+
+    refs / student_ids are exact-match lists; search, bank and item_name are
+    case-insensitive "contains" matches; amounts compare item_price (or
+    total_amount when there is no item price)."""
     backend = get_auth_store()._backend
     clauses = [
         "COALESCE(id_status, '') = 'Valid'",
@@ -744,6 +756,34 @@ def fetch_fawry_payments(
     if end_date:
         clauses.append("substr(payment_date, 1, 10) <= ?")
         args.append(end_date[:10])
+    ref_list = list(dict.fromkeys(str(r).strip() for r in (refs or []) if str(r).strip()))[:2000]
+    if ref_list:
+        clauses.append(f"TRIM(reference_number) IN ({', '.join('?' for _ in ref_list)})")
+        args.extend(ref_list)
+    sid_list = list(dict.fromkeys(str(s).strip() for s in (student_ids or []) if str(s).strip()))[:2000]
+    if sid_list:
+        clauses.append(f"TRIM(student_id) IN ({', '.join('?' for _ in sid_list)})")
+        args.extend(sid_list)
+    if search and search.strip():
+        like = f"%{search.strip().lower()}%"
+        clauses.append(
+            "(LOWER(COALESCE(reference_number, '')) LIKE ? OR LOWER(COALESCE(student_id, '')) LIKE ?"
+            " OR LOWER(COALESCE(customer_mobile, '')) LIKE ? OR LOWER(COALESCE(item_name, '')) LIKE ?"
+            " OR LOWER(COALESCE(mapping, '')) LIKE ? OR LOWER(COALESCE(second_mapping, '')) LIKE ?)"
+        )
+        args.extend([like] * 6)
+    if bank and bank.strip():
+        clauses.append("LOWER(COALESCE(bank, '')) LIKE ?")
+        args.append(f"%{bank.strip().lower()}%")
+    if item_name and item_name.strip():
+        clauses.append("LOWER(COALESCE(item_name, '')) LIKE ?")
+        args.append(f"%{item_name.strip().lower()}%")
+    if min_amount is not None:
+        clauses.append("COALESCE(item_price, total_amount, 0) >= ?")
+        args.append(float(min_amount))
+    if max_amount is not None:
+        clauses.append("COALESCE(item_price, total_amount, 0) <= ?")
+        args.append(float(max_amount))
 
     safe_limit = max(1, min(int(limit), 2000))
     args.append(safe_limit)
@@ -858,6 +898,7 @@ def init_local_fawry_tables_for_tests() -> None:
           reference_number    TEXT NOT NULL,
           payment_date        TEXT,
           student_id          TEXT,
+          customer_mobile     TEXT,
           total_amount        REAL,
           net_amount          REAL,
           payment_status      TEXT DEFAULT 'PAID',

@@ -3,7 +3,7 @@ import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from api.auth import get_current_user, require_accountant, require_editor
@@ -68,6 +68,23 @@ def get_fawry_sync_status(current_user=Depends(get_current_user)):
     }
 
 
+class FawryPreviewFilters(BaseModel):
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    settled_only: bool = True
+    mapping: str = "Tuition"
+    limit: int = Field(500, ge=1, le=2000)
+    # Exact matches; pasted lists may be separated by newlines, commas or spaces.
+    reference_numbers: list[str] = Field(default_factory=list, max_length=2000)
+    student_ids: list[str] = Field(default_factory=list, max_length=2000)
+    # Case-insensitive "contains" filters.
+    search: Optional[str] = None
+    bank: Optional[str] = None
+    item_name: Optional[str] = None
+    min_amount: Optional[float] = None
+    max_amount: Optional[float] = None
+
+
 @router.get("/preview")
 def preview_fawry_payments(
     start_date: Optional[str] = None,
@@ -78,20 +95,46 @@ def preview_fawry_payments(
     current_user=Depends(require_editor),
     db: Session = Depends(get_db),
 ):
+    return _preview(db, FawryPreviewFilters(
+        start_date=start_date, end_date=end_date, settled_only=settled_only, mapping=mapping, limit=limit,
+    ))
+
+
+@router.post("/preview")
+def preview_fawry_payments_filtered(
+    filters: FawryPreviewFilters,
+    current_user=Depends(require_editor),
+    db: Session = Depends(get_db),
+):
+    """Same as GET /preview, with the extra filters (lists of references can be long)."""
+    return _preview(db, filters)
+
+
+def _preview(db: Session, f: FawryPreviewFilters) -> dict:
     if not fawry_bridge.is_fawry_connected():
         return {
             "connected": False,
             "pending": [],
             "already_synced_count": 0,
             "total_pending_amount": 0.0,
+            "already_synced_refs": [],
+            "unmatched_refs": [],
         }
 
+    wanted_refs = list(dict.fromkeys(r.strip() for r in f.reference_numbers if r and r.strip()))
     fawry_rows = fawry_bridge.fetch_fawry_payments(
-        start_date=start_date,
-        end_date=end_date,
-        settled_only=settled_only,
-        mapping=mapping,
-        limit=limit,
+        start_date=f.start_date,
+        end_date=f.end_date,
+        settled_only=f.settled_only,
+        mapping=f.mapping,
+        limit=f.limit,
+        refs=wanted_refs or None,
+        student_ids=[s.strip() for s in f.student_ids if s and s.strip()] or None,
+        search=f.search,
+        bank=f.bank,
+        item_name=f.item_name,
+        min_amount=f.min_amount,
+        max_amount=f.max_amount,
     )
 
     posted_refs = _already_posted_refs(
@@ -108,12 +151,15 @@ def preview_fawry_payments(
     already_synced_count = 0
     total_pending_amount = 0.0
 
+    returned_refs = {str(x.get("reference_number") or "").strip() for x in fawry_rows}
+    already_synced_refs: list[str] = []
     for row in fawry_rows:
         ref = str(row.get("reference_number") or "").strip()
         if not ref:
             continue
         if ref in posted_refs:
             already_synced_count += 1
+            already_synced_refs.append(ref)
             continue
 
         sid_str = str(row.get("student_id") or "").strip()
@@ -145,6 +191,10 @@ def preview_fawry_payments(
         "pending": pending,
         "already_synced_count": already_synced_count,
         "total_pending_amount": round(total_pending_amount, 2),
+        # For pasted reference lists: which were already linked, and which did not
+        # match (not in Fawry, not valid/paid, or excluded by the other filters).
+        "already_synced_refs": sorted(set(already_synced_refs) & set(wanted_refs)),
+        "unmatched_refs": [r for r in wanted_refs if r not in returned_refs],
     }
 
 

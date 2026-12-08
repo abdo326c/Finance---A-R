@@ -1820,3 +1820,54 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
             self.assertIsNotNone(db.query(Transaction).filter_by(reference_no="PAY-LEG002").first())
         with open(review, encoding="utf-8") as fh:
             self.assertIn("amount differs", fh.read())
+
+    def test_15_fawry_preview_filters_and_pasted_refs(self):
+        admin_hdr = self._auth_header("policy_admin@nu.edu.eg", "AdminPass123!")
+        sid_a, sid_b = 962001, 962002
+        fb = get_auth_store()._backend
+        for sid, name in ((sid_a, "Filter Student A"), (sid_b, "Filter Student B")):
+            fb.execute_write(
+                "INSERT OR IGNORE INTO student_master (student_id, full_name, college) VALUES (?, ?, ?)",
+                [str(sid), name, "EDU"],
+            )
+
+        def add(ref, sid, amount, item, bank, mobile, date="2026-10-07"):
+            fb.execute_write(
+                """
+                INSERT INTO transactions (reference_number, payment_date, student_id, customer_mobile, total_amount,
+                    net_amount, payment_status, item_name, item_price, mapping, bank, id_status, is_settled)
+                VALUES (?, ?, ?, ?, ?, ?, 'PAID', ?, ?, 'Tuition', ?, 'Valid', 1)
+                """,
+                [ref, date, str(sid), mobile, amount, amount, item, amount, bank],
+            )
+
+        add("FLT-1", sid_a, 1000.0, "Tuition Fall", "CIB", "01000000001")
+        add("FLT-2", sid_a, 250.0, "Bus Fees", "QNB", "01000000001")
+        add("FLT-3", sid_b, 4000.0, "Tuition Fall", "CIB", "01222222222")
+        fawry_bridge.invalidate_student_cache()
+
+        def refs(**body):
+            body.setdefault("mapping", "Tuition")
+            r = self.client.post("/api/fawry-sync/preview", headers=admin_hdr, json=body)
+            self.assertEqual(r.status_code, 200, r.content)
+            return r.json(), sorted(p["reference_number"] for p in r.json()["pending"] if p["reference_number"].startswith("FLT-"))
+
+        self.assertEqual(refs(student_ids=[str(sid_a)])[1], ["FLT-1", "FLT-2"])
+        self.assertEqual(refs(search="0122222")[1], ["FLT-3"])            # mobile
+        self.assertEqual(refs(search="bus")[1], ["FLT-2"])                # item
+        self.assertEqual(refs(bank="cib")[1], ["FLT-1", "FLT-3"])
+        self.assertEqual(refs(item_name="tuition", min_amount=2000)[1], ["FLT-3"])
+        self.assertEqual(refs(max_amount=500, student_ids=[str(sid_a)])[1], ["FLT-2"])
+
+        # Pasted reference list: matches, plus a report of unknown / already linked refs
+        r_post = self.client.post("/api/fawry-sync/post", headers=admin_hdr,
+                                  json={"term": "Fall", "year": 2026, "reference_numbers": ["FLT-1"]})
+        self.assertEqual(r_post.status_code, 200, r_post.content)
+        body, got = refs(reference_numbers=["FLT-1", "FLT-3", "NOPE-9"])
+        self.assertEqual(got, ["FLT-3"])
+        self.assertEqual(body["already_synced_refs"], ["FLT-1"])
+        self.assertEqual(body["unmatched_refs"], ["NOPE-9"])
+
+        # GET keeps working for the old client
+        r_get = self.client.get("/api/fawry-sync/preview?mapping=Tuition", headers=admin_hdr)
+        self.assertEqual(r_get.status_code, 200, r_get.content)
