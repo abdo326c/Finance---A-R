@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { RefreshCw, CheckCircle2, Lock, AlertCircle, Send } from 'lucide-react';
+import { RefreshCw, CheckCircle2, Lock, AlertCircle, Send, Search, Filter, ListFilter, X } from 'lucide-react';
+import './FawryLiveSync.css';
 import { api, BULK_TIMEOUT_MS } from '../utils/api';
 import { useLookups } from '../context/useLookups';
 import { useToast } from '../context/useToast';
@@ -32,6 +33,69 @@ interface PendingPayment {
   erp_batch_number: string | null;
 }
 
+interface TextFilters {
+  search: string;
+  bank: string;
+  itemName: string;
+  minAmount: string;
+  maxAmount: string;
+  studentIds: string;
+  refs: string;
+  limit: number;
+}
+
+const EMPTY_FILTERS: TextFilters = {
+  search: '',
+  bank: '',
+  itemName: '',
+  minAmount: '',
+  maxAmount: '',
+  studentIds: '',
+  refs: '',
+  limit: 500,
+};
+
+/** Split a pasted list (one per line, or separated by commas, semicolons or spaces). */
+const splitList = (raw: string): string[] =>
+  Array.from(new Set(raw.split(/[\s,;]+/).map(s => s.trim()).filter(Boolean)));
+
+const toAmount = (raw: string): number | null => {
+  if (!raw.trim()) return null;
+  const n = Number(raw.replace(/,/g, ''));
+  return Number.isFinite(n) ? n : null;
+};
+
+const isoDate = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+const DATE_PRESETS: { key: string; label: string; range: () => [string, string] }[] = [
+  { key: 'today', label: 'Today', range: () => { const t = isoDate(new Date()); return [t, t]; } },
+  {
+    key: '7d', label: '7d', range: () => {
+      const end = new Date();
+      const start = new Date();
+      start.setDate(end.getDate() - 6);
+      return [isoDate(start), isoDate(end)];
+    },
+  },
+  {
+    key: 'month', label: 'Month', range: () => {
+      const now = new Date();
+      return [isoDate(new Date(now.getFullYear(), now.getMonth(), 1)), isoDate(now)];
+    },
+  },
+  {
+    key: 'last', label: 'Last Mo', range: () => {
+      const now = new Date();
+      return [
+        isoDate(new Date(now.getFullYear(), now.getMonth() - 1, 1)),
+        isoDate(new Date(now.getFullYear(), now.getMonth(), 0)),
+      ];
+    },
+  },
+  { key: 'all', label: 'All', range: () => ['', ''] },
+];
+
 export default function FawryLiveSync() {
   const { lookups } = useLookups();
   const { toast } = useToast();
@@ -54,6 +118,37 @@ export default function FawryLiveSync() {
   const [totalPendingAmount, setTotalPendingAmount] = useState(0);
   const [selectedRefs, setSelectedRefs] = useState<Set<string>>(new Set());
 
+  // Text filters are edited in `draft` and only sent when applied (Apply / Enter).
+  const [draft, setDraft] = useState<TextFilters>(EMPTY_FILTERS);
+  const [applied, setApplied] = useState<TextFilters>(EMPTY_FILTERS);
+  const [showRefBox, setShowRefBox] = useState(false);
+  const [refReport, setRefReport] = useState<{ alreadySynced: string[]; unmatched: string[] }>({
+    alreadySynced: [],
+    unmatched: [],
+  });
+
+  const setDraftField = <K extends keyof TextFilters>(key: K, value: TextFilters[K]) =>
+    setDraft(prev => ({ ...prev, [key]: value }));
+  const applyFilters = () => setApplied({ ...draft });
+  const clearFilters = () => {
+    setDraft(EMPTY_FILTERS);
+    setApplied(EMPTY_FILTERS);
+    setStartDate('');
+    setEndDate('');
+  };
+  const onFilterKey = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      applyFilters();
+    }
+  };
+
+  const pastedRefCount = splitList(draft.refs).length;
+  const activeFilterCount =
+    [applied.search, applied.bank, applied.itemName, applied.minAmount, applied.maxAmount, applied.studentIds, applied.refs]
+      .filter(v => v.trim()).length + (startDate || endDate ? 1 : 0);
+  const hasUnappliedChanges = JSON.stringify(draft) !== JSON.stringify(applied);
+
   const loadStatusAndPreview = useCallback(async () => {
     setLoadingPreview(true);
     try {
@@ -65,31 +160,45 @@ export default function FawryLiveSync() {
         return;
       }
 
-      const params: Record<string, string | boolean> = {
+      const body = {
         settled_only: settledOnly,
         mapping,
+        start_date: startDate || null,
+        end_date: endDate || null,
+        limit: applied.limit,
+        reference_numbers: splitList(applied.refs),
+        student_ids: splitList(applied.studentIds),
+        search: applied.search.trim() || null,
+        bank: applied.bank.trim() || null,
+        item_name: applied.itemName.trim() || null,
+        min_amount: toAmount(applied.minAmount),
+        max_amount: toAmount(applied.maxAmount),
       };
-      if (startDate) params.start_date = startDate;
-      if (endDate) params.end_date = endDate;
 
-      const prevRes = await api.get<{
+      const prevRes = await api.post<{
         connected: boolean;
         pending: PendingPayment[];
         already_synced_count: number;
         total_pending_amount: number;
-      }>('/api/fawry-sync/preview', { params, timeout: BULK_TIMEOUT_MS });
+        already_synced_refs?: string[];
+        unmatched_refs?: string[];
+      }>('/api/fawry-sync/preview', body, { timeout: BULK_TIMEOUT_MS });
 
       const rows = prevRes.data.pending || [];
       setPending(rows);
       setAlreadySyncedCount(prevRes.data.already_synced_count || 0);
       setTotalPendingAmount(prevRes.data.total_pending_amount || 0);
       setSelectedRefs(new Set(rows.map(r => r.reference_number)));
+      setRefReport({
+        alreadySynced: prevRes.data.already_synced_refs || [],
+        unmatched: prevRes.data.unmatched_refs || [],
+      });
     } catch (err: unknown) {
       toast.error(getApiErrorMessage(err, 'Failed to load Student Payments Database payments.'));
     } finally {
       setLoadingPreview(false);
     }
-  }, [endDate, mapping, settledOnly, startDate, toast]);
+  }, [applied, endDate, mapping, settledOnly, startDate, toast]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -229,6 +338,161 @@ export default function FawryLiveSync() {
             Settled Only
           </label>
         </div>
+
+        <div className="fls-presets">
+          <span className="text-muted">Date:</span>
+          {DATE_PRESETS.map(p => (
+            <button
+              key={p.key}
+              type="button"
+              className="btn-ghost btn-sm"
+              onClick={() => {
+                const [s, e] = p.range();
+                setStartDate(s);
+                setEndDate(e);
+              }}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="filter-bar">
+          <div className="form-group fls-search">
+            <label>Search</label>
+            <div className="fls-input-icon">
+              <Search size={14} />
+              <input
+                type="text"
+                value={draft.search}
+                onChange={e => setDraftField('search', e.target.value)}
+                onKeyDown={onFilterKey}
+                placeholder="Ref #, Student ID, Mobile, Item or Mapping…"
+              />
+            </div>
+          </div>
+          <div className="form-group">
+            <label>Student ID(s)</label>
+            <input
+              type="text"
+              value={draft.studentIds}
+              onChange={e => setDraftField('studentIds', e.target.value)}
+              onKeyDown={onFilterKey}
+              placeholder="e.g. 251001765, 251002937"
+            />
+          </div>
+          <div className="form-group">
+            <label>Bank</label>
+            <input
+              type="text"
+              value={draft.bank}
+              onChange={e => setDraftField('bank', e.target.value)}
+              onKeyDown={onFilterKey}
+              placeholder="e.g. CIB"
+            />
+          </div>
+          <div className="form-group">
+            <label>Item Name</label>
+            <input
+              type="text"
+              value={draft.itemName}
+              onChange={e => setDraftField('itemName', e.target.value)}
+              onKeyDown={onFilterKey}
+              placeholder="contains…"
+            />
+          </div>
+          <div className="form-group fls-amount">
+            <label>Amount (EGP)</label>
+            <div className="fls-range">
+              <input
+                type="text"
+                inputMode="decimal"
+                value={draft.minAmount}
+                onChange={e => setDraftField('minAmount', e.target.value)}
+                onKeyDown={onFilterKey}
+                placeholder="Min"
+                aria-label="Minimum amount"
+              />
+              <span className="text-muted">–</span>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={draft.maxAmount}
+                onChange={e => setDraftField('maxAmount', e.target.value)}
+                onKeyDown={onFilterKey}
+                placeholder="Max"
+                aria-label="Maximum amount"
+              />
+            </div>
+          </div>
+          <div className="form-group fls-limit">
+            <label>Max Rows</label>
+            <select value={draft.limit} onChange={e => setDraftField('limit', Number(e.target.value))}>
+              {[100, 250, 500, 1000, 2000].map(n => <option key={n} value={n}>{n}</option>)}
+            </select>
+          </div>
+        </div>
+
+        {showRefBox && (
+          <div className="form-group">
+            <label>
+              Reference Numbers{pastedRefCount > 0 ? ` (${pastedRefCount})` : ''}
+            </label>
+            <textarea
+              rows={4}
+              value={draft.refs}
+              onChange={e => setDraftField('refs', e.target.value)}
+              placeholder="Paste Fawry reference numbers — one per line, or separated by commas or spaces (up to 2,000)."
+              className="fls-refs"
+            />
+          </div>
+        )}
+
+        <div className="row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
+          <button type="button" className="btn-ghost btn-sm" onClick={() => setShowRefBox(v => !v)}>
+            <ListFilter size={14} /> {showRefBox ? 'Hide reference list' : 'Filter by reference list'}
+            {!showRefBox && pastedRefCount > 0 ? ` (${pastedRefCount})` : ''}
+          </button>
+          <div className="row-gap">
+            {activeFilterCount > 0 && (
+              <span className="text-muted" style={{ fontSize: '0.8rem' }}>
+                {activeFilterCount} filter{activeFilterCount === 1 ? '' : 's'} active
+              </span>
+            )}
+            <button type="button" className="btn-secondary btn-sm" onClick={clearFilters}>
+              <X size={14} /> Clear
+            </button>
+            <button type="button" className="btn-primary btn-sm" onClick={applyFilters} disabled={loadingPreview}>
+              <Filter size={14} /> Apply{hasUnappliedChanges ? ' *' : ''}
+            </button>
+          </div>
+        </div>
+
+        {(refReport.unmatched.length > 0 || refReport.alreadySynced.length > 0) && (
+          <div className="alert alert-warning" style={{ marginBottom: 0 }}>
+            <div className="alert-body">
+              <AlertCircle size={16} />
+              <div className="stack-sm">
+                {refReport.alreadySynced.length > 0 && (
+                  <div>
+                    <strong>{refReport.alreadySynced.length} already posted:</strong>{' '}
+                    <span className="numeric">{refReport.alreadySynced.join(', ')}</span>
+                  </div>
+                )}
+                {refReport.unmatched.length > 0 && (
+                  <div>
+                    <strong>{refReport.unmatched.length} not found:</strong>{' '}
+                    <span className="numeric">{refReport.unmatched.join(', ')}</span>
+                    <div className="text-muted" style={{ fontSize: '0.8rem' }}>
+                      Not in the Student Payments Database, not valid/paid, or excluded by the filters above
+                      (Mapping, dates, Settled Only).
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
         {(mapping === 'Other Fees' || mapping === 'All') && (
           <div className="alert alert-info" style={{ marginBottom: 0 }}>
             <div className="alert-body">

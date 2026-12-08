@@ -1,0 +1,62 @@
+/* Fawry Live Sync — extra filters */
+
+.fls-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  margin-top: -0.25rem;
+  font-size: 0.8rem;
+}
+
+.fls-presets .text-muted {
+  margin-right: 0.25rem;
+}
+
+.filter-bar .form-group.fls-search {
+  flex: 2 1 260px;
+}
+
+.filter-bar .form-group.fls-amount {
+  flex: 1 1 190px;
+}
+
+.filter-bar .form-group.fls-limit {
+  flex: 0 1 110px;
+}
+
+.fls-input-icon {
+  position: relative;
+}
+
+.fls-input-icon svg {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.fls-input-icon input {
+  width: 100%;
+  padding-left: 30px;
+}
+
+.fls-range {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.fls-range input {
+  min-width: 0;
+  flex: 1 1 0;
+}
+
+.fls-refs {
+  width: 100%;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.82rem;
+  resize: vertical;
+}
