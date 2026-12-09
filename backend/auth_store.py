@@ -21,6 +21,7 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
 
 from security import with_db_retry, with_db_write_retry
+from request_timing import instrument_engine, record as record_request_timing
 
 logger = logging.getLogger(__name__)
 
@@ -204,7 +205,11 @@ class _TursoHttpAuthStore:
     def _post_pipeline(self, stmts: list[dict[str, Any]]) -> list[tuple[list[dict[str, Any]], int]]:
         reqs: list[dict[str, Any]] = [{"type": "execute", "stmt": s} for s in stmts]
         reqs.append({"type": "close"})
-        resp = self.session.post(self.pipeline_url, json={"requests": reqs}, timeout=30)
+        started = time.perf_counter()
+        try:
+            resp = self.session.post(self.pipeline_url, json={"requests": reqs}, timeout=30)
+        finally:
+            record_request_timing("fawry", (time.perf_counter() - started) * 1000.0)
         resp.raise_for_status()
         payload = resp.json()
         results = payload.get("results") or []
@@ -254,6 +259,7 @@ class _SqlAlchemyAuthStore:
 
     def __init__(self, engine: Engine):
         self._engine = engine
+        instrument_engine(engine, "fawry")
 
     def init_schema(self) -> None:
         ddl_stmts = [

@@ -278,9 +278,17 @@ def bulk_register(file: UploadFile = File(...), current_user = Depends(require_e
 
     valid_colleges = get_db_config_list(db, "VALID_COLLEGES", VALID_COLLEGES)
     valid_levels = get_db_config_list(db, "VALID_LEVELS", VALID_LEVELS)
-    existing_ar_ids = {row[0] for row in db.query(Student.id).all()}
+    # Read only the students in this file: their A/R rows, and their Fawry master
+    # rows fresh from Fawry (not the whole tables).
+    id_col = "Student ID" if "Student ID" in df.columns else "ID"
+    file_ids = sorted({sid for sid in (_parse_int_id(v) for v in df.get(id_col, pd.Series(dtype=object)).tolist()) if sid is not None})
+    existing_ar_ids: set[int] = set()
+    for i in range(0, len(file_ids), 500):
+        existing_ar_ids.update(r[0] for r in db.query(Student.id).filter(Student.id.in_(file_ids[i:i + 500])).all())
     use_fawry_master = fawry_bridge.has_student_master_table()
-    fawry_dir = fawry_bridge.get_student_directory(force_refresh=True) if use_fawry_master else {}
+    fawry_dir = fawry_bridge.get_students_by_ids(file_ids, fresh=True) if use_fawry_master else {}
+    # New students go into Fawry's student master in one batch after the loop.
+    pending_master: list[tuple[dict, Student, dict]] = []
 
     seen_in_file: set[int] = set()
     new_students = []
@@ -405,22 +413,6 @@ def bulk_register(file: UploadFile = File(...), current_user = Depends(require_e
                 failed.append(orig)
                 continue
 
-            if use_fawry_master:
-                inserted = fawry_bridge.insert_student_master_strict(
-                    student_id=sid,
-                    full_name=name_val,
-                    college=college,
-                    program=prog_val,
-                    email=email_val,
-                    mobile=mobile_val,
-                    national_id=nid_val,
-                    source="Finance A/R",
-                )
-                if not inserted:
-                    orig["Error Reason"] = "Student ID already exists in Student Payments Database (duplicates are not allowed)"
-                    failed.append(orig)
-                    continue
-
             new_student = Student(
                 id=sid,
                 name=None if use_fawry_master else name_val,
@@ -444,8 +436,24 @@ def bulk_register(file: UploadFile = File(...), current_user = Depends(require_e
                 sibling_id=sib_id,
             )
             seen_in_file.add(sid)
-            new_students.append(new_student)
-            new_count += 1
+            if use_fawry_master:
+                pending_master.append(({
+                    "student_id": sid, "full_name": name_val, "college": college, "program": prog_val,
+                    "email": email_val, "mobile": mobile_val, "national_id": nid_val,
+                }, new_student, orig))
+            else:
+                new_students.append(new_student)
+                new_count += 1
+
+    if pending_master:
+        inserted = fawry_bridge.insert_student_master_strict_many([m for m, _, _ in pending_master], source="Finance A/R")
+        for master_row, new_student, orig in pending_master:
+            if master_row["student_id"] in inserted:
+                new_students.append(new_student)
+                new_count += 1
+            else:
+                orig["Error Reason"] = "Student ID already exists in Student Payments Database (duplicates are not allowed)"
+                failed.append(orig)
 
     if new_students:
         db.add_all(new_students)

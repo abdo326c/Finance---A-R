@@ -90,7 +90,8 @@ export default function StudentStatement() {
         params: buildParams(),
         signal: controller.signal,
       });
-      
+      if (controller.signal.aborted) return;
+
       setTransactions(response.data.transactions);
       setCurrencyTotals(response.data.currency_totals || []);
     } catch (error: unknown) {

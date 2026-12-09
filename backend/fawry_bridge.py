@@ -247,7 +247,9 @@ def get_student(student_id: int, force_refresh: bool = False) -> Optional[FawryS
     return fs
 
 
-def get_students_by_ids(student_ids: Iterable[int]) -> dict[int, FawryStudent]:
+def get_students_by_ids(student_ids: Iterable[int], fresh: bool = False) -> dict[int, FawryStudent]:
+    """Student master rows for these IDs. fresh=True skips the caches and reads
+    Fawry now (for checks right before writing, e.g. duplicate IDs)."""
     unique_ids: list[int] = []
     seen: set[int] = set()
     for raw_sid in student_ids:
@@ -265,15 +267,18 @@ def get_students_by_ids(student_ids: Iterable[int]) -> dict[int, FawryStudent]:
     result: dict[int, FawryStudent] = {}
     missing_ids: list[int] = []
     with _CACHE_LOCK:
-        if _is_dir_cache_fresh_unlocked(now):
+        if fresh:
+            missing_ids = list(unique_ids)
+        elif _is_dir_cache_fresh_unlocked(now):
             dir_data = _STUDENT_CACHE["data"]
             return {sid: dir_data[sid] for sid in unique_ids if sid in dir_data}
-        for sid in unique_ids:
-            cached_row = _ROW_CACHE.get(sid)
-            if cached_row and (now - cached_row[0]) < _ROW_CACHE_TTL_SECONDS:
-                result[sid] = cached_row[1]
-            else:
-                missing_ids.append(sid)
+        else:
+            for sid in unique_ids:
+                cached_row = _ROW_CACHE.get(sid)
+                if cached_row and (now - cached_row[0]) < _ROW_CACHE_TTL_SECONDS:
+                    result[sid] = cached_row[1]
+                else:
+                    missing_ids.append(sid)
 
     def _fetch_chunk(chunk: list[int]) -> list[dict[str, Any]]:
         placeholders = ", ".join("?" for _ in chunk)
@@ -467,6 +472,49 @@ def upsert_student_master(
         [sid_str, clean_name, clean_nid, clean_email, clean_mobile, clean_college, clean_program, source, now_str],
     )
     invalidate_student_cache()
+
+
+def insert_student_master_strict_many(rows: list[dict[str, Any]], source: str = "Finance A/R") -> set[int]:
+    """Batch form of insert_student_master_strict: one multi-row insert per 100
+    students instead of one request each. Existing rows are never touched; the
+    returned set holds the IDs that were actually inserted, so any ID missing
+    from it already existed (a duplicate)."""
+    if not rows:
+        return set()
+    backend = get_auth_store()._backend
+    now_str = _utc_now_str()
+
+    def _clean(v: Any) -> Optional[str]:
+        return str(v).strip() if v else None
+
+    values = []
+    for r in rows:
+        sid_str = str(int(r["student_id"]))
+        values.append([
+            sid_str,
+            str(r.get("full_name") or "").strip() or f"Student {sid_str}",
+            _clean(r.get("national_id")),
+            _clean(r.get("email")),
+            _clean(r.get("mobile")),
+            _normalize_college(r.get("college")),
+            _clean(r.get("program")),
+            source,
+            now_str,
+        ])
+    inserted: set[int] = set()
+    for i in range(0, len(values), 100):
+        chunk = values[i:i + 100]
+        sql = (
+            "INSERT OR IGNORE INTO student_master "
+            "(student_id, full_name, national_id, email, mobile, college, program, source, updated_at) VALUES "
+            + ", ".join("(?, ?, ?, ?, ?, ?, ?, ?, ?)" for _ in chunk)
+            + " RETURNING student_id"
+        )
+        out_rows, _ = backend.execute_write(sql, [v for row in chunk for v in row])
+        inserted.update(int(str(r.get("student_id"))) for r in out_rows if r.get("student_id") is not None)
+    if inserted:
+        invalidate_student_cache()
+    return inserted
 
 
 def insert_student_master_strict(
@@ -675,6 +723,45 @@ def ensure_ar_student_stub(db: Session, student_id: int, default_price: float = 
     return stub
 
 
+
+def ensure_ar_student_stubs(db: Session, student_ids: Iterable[int], default_price: float = 0.0) -> set[int]:
+    """Batch form of ensure_ar_student_stub for postings that touch many students.
+
+    One A/R read for the whole set, one Fawry read for the ones A/R doesn't have,
+    and one multi-row insert for their billing stubs (instead of two reads per
+    student). Returns the IDs that now exist in A/R."""
+    from helpers import bulk_insert_student_stubs, infer_admit_year_from_student_id, infer_student_level
+    from models import Student
+
+    ids = sorted({int(s) for s in student_ids if s is not None})
+    if not ids:
+        return set()
+    present: set[int] = set()
+    for i in range(0, len(ids), 500):
+        for local in db.query(Student).filter(Student.id.in_(ids[i:i + 500])).all():
+            present.add(local.id)
+            inferred = infer_admit_year_from_student_id(local.id)
+            if (local.admit_year is None or int(local.admit_year or 0) <= 0) and inferred is not None:
+                local.admit_year = inferred
+
+    missing = [sid for sid in ids if sid not in present]
+    if missing:
+        found = get_students_by_ids(missing)
+        stub_rows = [
+            {
+                "id": sid,
+                "level": infer_student_level(None, program=found[sid].program),
+                "price_per_hr": default_price,
+                "admit_year": infer_admit_year_from_student_id(sid),
+            }
+            for sid in missing
+            if sid in found
+        ]
+        if stub_rows:
+            bulk_insert_student_stubs(db, stub_rows)
+            present.update(r["id"] for r in stub_rows)
+    return present
+
 # ── Shared Accounting Period Locks ───────────────────────────────────────────
 
 def get_closed_periods() -> list[dict[str, Any]]:
@@ -859,6 +946,66 @@ def fetch_fawry_payments_by_refs(refs: list[str]) -> list[dict[str, Any]]:
             raise
 
     return _run_chunks(_fetch_chunk, unique_refs)
+
+
+def fetch_valid_fawry_refs(refs: list[str]) -> set[str]:
+    """Which of these references still have a valid, paid row in Fawry."""
+    unique_refs = list(dict.fromkeys(str(r).strip() for r in refs if str(r).strip()))
+    if not unique_refs:
+        return set()
+    backend = get_auth_store()._backend
+
+    def _fetch_chunk(chunk: list[str]) -> list[dict[str, Any]]:
+        placeholders = ", ".join("?" for _ in chunk)
+        sql = f"""
+            SELECT DISTINCT reference_number
+            FROM transactions
+            WHERE reference_number IN ({placeholders})
+              AND COALESCE(id_status, '') = 'Valid'
+              AND UPPER(COALESCE(payment_status, 'PAID')) = 'PAID'
+        """
+        try:
+            return backend.query(sql, chunk)
+        except Exception as exc:
+            if _is_missing_table_error(exc):
+                return []
+            raise
+
+    return {str(r.get("reference_number") or "").strip() for r in _run_chunks(_fetch_chunk, unique_refs)}
+
+
+def fetch_fawry_ref_statuses(refs: list[str]) -> dict[str, str]:
+    """Fawry's own status for each reference, whatever it is, e.g.
+    "Invalid / PAID" or "Valid / REVERSED". References Fawry no longer has are
+    left out."""
+    unique_refs = list(dict.fromkeys(str(r).strip() for r in refs if str(r).strip()))
+    if not unique_refs:
+        return {}
+    backend = get_auth_store()._backend
+
+    def _fetch_chunk(chunk: list[str]) -> list[dict[str, Any]]:
+        placeholders = ", ".join("?" for _ in chunk)
+        sql = f"""
+            SELECT reference_number, id_status, payment_status
+            FROM transactions
+            WHERE reference_number IN ({placeholders})
+            ORDER BY id
+        """
+        try:
+            return backend.query(sql, chunk)
+        except Exception as exc:
+            if _is_missing_table_error(exc):
+                return []
+            raise
+
+    statuses: dict[str, list[str]] = {}
+    for row in _run_chunks(_fetch_chunk, unique_refs):
+        ref = str(row.get("reference_number") or "").strip()
+        label = f"{row.get('id_status') or 'No status'} / {row.get('payment_status') or 'PAID'}"
+        bucket = statuses.setdefault(ref, [])
+        if label not in bucket:
+            bucket.append(label)
+    return {ref: ", ".join(labels) for ref, labels in statuses.items()}
 
 
 def search_fawry_payment_refs(needle: str, limit: int = 500) -> list[str]:

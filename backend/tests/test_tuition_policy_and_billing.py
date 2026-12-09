@@ -54,6 +54,7 @@ from helpers import (  # noqa: E402
     tx_year_to_academic_year_label,
 )
 from models import (  # noqa: E402
+    DisputeLog,
     ScholarshipType,
     SessionLocal,
     Student,
@@ -2292,3 +2293,241 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
         stmt = self.client.get(f"/api/statement/search?sid={sid_a}", headers=editor_hdr).json()
         self.assertEqual(stmt["currency_totals"][0]["net_balance"], -43000.0)
         self.assertEqual(run_audit().missing, [])
+
+    def test_21_batch_ids_made_in_the_same_second_differ(self):
+        from helpers import new_batch_id
+
+        ids = [new_batch_id("FAWRY-SYNC") for _ in range(50)]
+        self.assertEqual(len(set(ids)), 50)
+        self.assertRegex(ids[0], r"^FAWRY-SYNC-\d{6}-\d{6}-[0-9A-F]{6}$")
+
+    def test_22_reconciliation_lists_linked_payments_gone_from_fawry(self):
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+        fb = get_auth_store()._backend
+        sid = 968001
+        fb.execute_write(
+            "INSERT OR IGNORE INTO student_master (student_id, full_name, college) VALUES (?, ?, ?)",
+            [str(sid), "Gone Payment Student", "ENG"],
+        )
+        for ref in ("GONE-OK", "GONE-VOID", "GONE-DEL"):
+            fb.execute_write(
+                """
+                INSERT INTO transactions (reference_number, payment_date, student_id, total_amount, net_amount,
+                    payment_status, item_name, item_price, mapping, bank, id_status, is_settled)
+                VALUES (?, '2026-11-20', ?, 800, 800, 'PAID', 'Tuition', 800, 'Tuition', 'CIB', 'Valid', 1)
+                """,
+                [ref, str(sid)],
+            )
+        fawry_bridge.invalidate_student_cache()
+        with SessionLocal() as db:
+            for ref in ("GONE-OK", "GONE-VOID", "GONE-DEL"):
+                db.add(PaymentLink(fawry_ref=ref, reference_no=f"PAY-{ref}", student_id=sid, term="Fall",
+                                   academic_year=2026, currency="EGP", batch_id="GONE-BATCH", created_by="tester"))
+            db.commit()
+
+        def gone_refs():
+            r = self.client.get("/api/reconciliation/missing-fawry-payments", headers=editor_hdr)
+            self.assertEqual(r.status_code, 200, r.content)
+            return {i["fawry_ref"]: i for i in r.json()["items"] if i["student_id"] == sid}
+
+        self.assertEqual(gone_refs(), {})
+
+        fb.execute_write("UPDATE transactions SET id_status = 'Invalid' WHERE reference_number = 'GONE-VOID'")
+        fb.execute_write("DELETE FROM transactions WHERE reference_number = 'GONE-DEL'")
+        gone = gone_refs()
+        self.assertEqual(sorted(gone), ["GONE-DEL", "GONE-VOID"])
+        self.assertEqual(gone["GONE-VOID"]["fawry_status"], "Invalid / PAID")
+        self.assertEqual(gone["GONE-DEL"]["fawry_status"], "Not in Fawry any more")
+        self.assertEqual(gone["GONE-VOID"]["student_name"], "Gone Payment Student")
+        self.assertEqual((gone["GONE-VOID"]["reference_no"], gone["GONE-VOID"]["batch_id"]), ("PAY-GONE-VOID", "GONE-BATCH"))
+
+        with SessionLocal() as db:
+            db.query(PaymentLink).filter(PaymentLink.fawry_ref.like("GONE-%")).delete(synchronize_session=False)
+            db.commit()
+
+    def test_23_power_campus_preview_and_rate_upload_read_only_file_rows(self):
+        from datetime import date
+        from models import ScholarshipMapping
+
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+        sid, unknown = 969001, 969098
+        with SessionLocal() as db:
+            merit_id = db.query(ScholarshipType).filter_by(name="Merit Scholarship").one().id
+            if not db.get(Student, sid):
+                db.add(Student(id=sid, name="PC Preview Student", college="ENG", level="UG", price_per_hr=1000.0))
+            if not db.query(ScholarshipMapping).filter_by(charge_code="PCMERIT50").first():
+                db.add(ScholarshipMapping(charge_code="PCMERIT50", scholarship_type_id=merit_id))
+            db.add_all([
+                # Tuition already invoiced in A/R for Spring 2026 (two invoices: 6,000 + 4,000)
+                Transaction(reference_no="INV-PC0001", student_id=sid, transaction_type="Invoice", description="Tuition",
+                            debit=6000.0, credit=0.0, currency="EGP", entry_date=date(2026, 2, 1), term="Spring", academic_year=2026),
+                Transaction(reference_no="INV-PC0002", student_id=sid, transaction_type="Invoice", description="Tuition",
+                            debit=4000.0, credit=0.0, currency="EGP", entry_date=date(2026, 2, 2), term="Spring", academic_year=2026),
+                # Fall tuition must not count toward a Spring scholarship
+                Transaction(reference_no="INV-PC0003", student_id=sid, transaction_type="Invoice", description="Tuition",
+                            debit=9000.0, credit=0.0, currency="EGP", entry_date=date(2025, 10, 1), term="Fall", academic_year=2026),
+                # A receipt already imported from PowerCampus
+                Transaction(reference_no="PAY-PC0001", student_id=sid, transaction_type="Payment Receipt", description="Bank",
+                            debit=0.0, credit=100.0, currency="EGP", entry_date=date(2026, 2, 3), term="Spring",
+                            academic_year=2026, pc_receipt_number="RC-PC-DUP"),
+            ])
+            db.commit()
+
+        cols = ["PEOPLE_ORG_ID", "AMOUNT", "SUMMARY_TYPE", "CHARGE_CREDIT_TYPE", "VOID_FLAG", "CRG_CRD_DESC",
+                "CHARGE_CREDIT_CODE", "ACADEMIC_TERM", "ACADEMIC_YEAR", "CHARGECREDITNUMBER", "RECEIPT_NUMBER", "ENTRY_DATE"]
+        rows = [
+            [sid, 5000, "SCHL", "C", "N", "Merit", "PCMERIT50", "SPR", 2026, "CC-PC-1", "", "2026-02-10"],
+            [sid, 100, "BANK", "R", "N", "Ref 1", "CIB", "SPR", 2026, "", "RC-PC-DUP", "2026-02-11"],
+            [sid, 200, "BANK", "R", "N", "Ref 2", "CIB", "SPR", 2026, "", "RC-PC-NEW", "2026-02-12"],
+            [unknown, 300, "BANK", "R", "N", "Ref 3", "CIB", "SPR", 2026, "", "RC-PC-X", "2026-02-12"],
+        ]
+        csv_bytes = pd.DataFrame(rows, columns=cols).to_csv(index=False).encode()
+        r = self.client.post("/api/bulk/power-campus/preview", headers=editor_hdr, data={"filters": "{}"},
+                             files={"file": ("pc.csv", csv_bytes, "text/csv")})
+        self.assertEqual(r.status_code, 200, r.content)
+        body = r.json()
+        valid = {v["amount"]: v for v in body["valid_rows"]}
+        self.assertEqual(sorted(valid), [200.0, 5000.0])
+        self.assertEqual(valid[200.0]["pc_receipt_number"], "RC-PC-NEW")
+        # 5,000 against the 10,000 Spring tuition already in A/R = 50%
+        self.assertEqual(valid[5000.0]["scholarship_percentage"], 50.0)
+        self.assertEqual(valid[5000.0]["scholarship_type_id"], merit_id)
+        reasons = sorted(s["Error Reason"] for s in body["skipped_rows"])
+        self.assertEqual(len(reasons), 2)
+        self.assertTrue(reasons[0].startswith("Duplicate: RECEIPT_NUMBER"), reasons)
+        self.assertIn(str(unknown), reasons[1])
+
+        # Rate update touches only the students in the file
+        r = self.client.post("/api/bulk/upload", headers=editor_hdr, data={"b_type": "Update Student Rates"},
+                             files={"file": ("rates.xlsx", _excel_bytes([{"ID": sid, "New_Price_Per_Hr": 1250.0},
+                                                                         {"ID": unknown, "New_Price_Per_Hr": 1250.0}]),
+                                             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual((r.json()["success_count"], r.json()["failed_count"]), (1, 1))
+        with SessionLocal() as db:
+            self.assertEqual(db.get(Student, sid).price_per_hr, 1250.0)
+
+    def test_24_batched_student_stubs_and_master_inserts(self):
+        fb = get_auth_store()._backend
+        fb.execute_write(
+            "INSERT OR IGNORE INTO student_master (student_id, full_name, college) VALUES (?, ?, ?)",
+            ["971001", "Existing Master", "ENG"],
+        )
+        fawry_bridge.invalidate_student_cache()
+        inserted = fawry_bridge.insert_student_master_strict_many([
+            {"student_id": 971001, "full_name": "Must Not Overwrite", "college": "ENG"},
+            {"student_id": 971002, "full_name": "New Master One", "college": "ENG"},
+            {"student_id": 971003, "full_name": "New Master Two", "college": "ENG", "email": " two@nu.edu.eg "},
+        ])
+        self.assertEqual(inserted, {971002, 971003})
+        self.assertEqual(fawry_bridge.get_student(971001, force_refresh=True).full_name, "Existing Master")
+        self.assertEqual(fawry_bridge.get_student(971003, force_refresh=True).full_name, "New Master Two")
+
+        # Stubs: one already in A/R, two only in Fawry, one unknown anywhere
+        with SessionLocal() as db:
+            if not db.get(Student, 971001):
+                db.add(Student(id=971001, name=None, college=None, level="UG", price_per_hr=900.0))
+                db.commit()
+        with SessionLocal() as db:
+            present = fawry_bridge.ensure_ar_student_stubs(db, [971001, 971002, 971003, 971099, 971002])
+            db.commit()
+        self.assertEqual(present, {971001, 971002, 971003})
+        with SessionLocal() as db:
+            self.assertEqual(db.get(Student, 971001).price_per_hr, 900.0)
+            self.assertIsNotNone(db.get(Student, 971002))
+            self.assertIsNone(db.get(Student, 971099))
+
+    def test_25_reconciliation_analyze_reads_only_export_students(self):
+        from datetime import date
+
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+        fb = get_auth_store()._backend
+        for sid, nm in ((972003, "Fawry Only Student"), (972004, "Local Only Master Name")):
+            fb.execute_write("INSERT OR IGNORE INTO student_master (student_id, full_name, college) VALUES (?, ?, ?)",
+                             [str(sid), nm, "ENG"])
+        fawry_bridge.invalidate_student_cache()
+        with SessionLocal() as db:
+            for sid in (972001, 972002, 972004):
+                if not db.get(Student, sid):
+                    db.add(Student(id=sid, name=f"Recon {sid}", college="ENG", level="UG", price_per_hr=1000.0))
+            db.flush()
+            for n, (sid, amt) in enumerate(((972001, 5000.0), (972002, 5000.0), (972004, 700.0))):
+                db.add(Transaction(reference_no=f"INV-RC{n:04d}", student_id=sid, transaction_type="Invoice", description="Tuition",
+                                   debit=amt, credit=0.0, currency="EGP", entry_date=date(2030, 2, 1), term="Spring", academic_year=2030))
+            db.add(DisputeLog(student_id=972002, is_disputed=True, notes="Waiting on bank", updated_by="tester"))
+            db.commit()
+
+        export = pd.DataFrame([
+            {"PEOPLE_ORG_ID": 972001, "FIRST_NAME": "A", "LAST_NAME": "One", "CHARGE_CREDIT_TYPE": "C", "AMOUNT": 5000,
+             "ENTRY_DATE": "2030-02-01", "CRG_CRD_DESC": "Tuition", "CHARGE_CREDIT_CODE": "TUIT", "ACADEMIC_TERM": "SPRING", "ACADEMIC_YEAR": 2030},
+            {"PEOPLE_ORG_ID": 972002, "FIRST_NAME": "B", "LAST_NAME": "Two", "CHARGE_CREDIT_TYPE": "C", "AMOUNT": 5500,
+             "ENTRY_DATE": "2030-02-01", "CRG_CRD_DESC": "Tuition", "CHARGE_CREDIT_CODE": "TUIT", "ACADEMIC_TERM": "SPRING", "ACADEMIC_YEAR": 2030},
+            {"PEOPLE_ORG_ID": 972003, "FIRST_NAME": "C", "LAST_NAME": "Three", "CHARGE_CREDIT_TYPE": "C", "AMOUNT": 800,
+             "ENTRY_DATE": "2030-02-01", "CRG_CRD_DESC": "Tuition", "CHARGE_CREDIT_CODE": "TUIT", "ACADEMIC_TERM": "SPRING", "ACADEMIC_YEAR": 2030},
+            {"PEOPLE_ORG_ID": 972099, "FIRST_NAME": "X", "LAST_NAME": "Unknown", "CHARGE_CREDIT_TYPE": "C", "AMOUNT": 900,
+             "ENTRY_DATE": "2030-02-01", "CRG_CRD_DESC": "Tuition", "CHARGE_CREDIT_CODE": "TUIT", "ACADEMIC_TERM": "SPRING", "ACADEMIC_YEAR": 2030},
+        ]).to_csv(index=False).encode()
+        form = {
+            "target_term": "Spring", "target_year": "2030", "recon_mode": "PowerCampus", "cohort_scope": "Active Local Student Cohort Only",
+            "id_col": "PEOPLE_ORG_ID", "fname_col": "FIRST_NAME", "lname_col": "LAST_NAME", "type_col": "CHARGE_CREDIT_TYPE",
+            "amount_col": "AMOUNT", "date_col": "ENTRY_DATE", "desc_col": "CRG_CRD_DESC", "code_col": "CHARGE_CREDIT_CODE",
+            "term_col": "ACADEMIC_TERM", "year_col": "ACADEMIC_YEAR",
+        }
+        r = self.client.post("/api/reconciliation/analyze", headers=editor_hdr, data=form,
+                             files={"file": ("pc.csv", export, "text/csv")})
+        self.assertEqual(r.status_code, 200, r.content)
+        j = r.json()
+        self.assertEqual([m["student_id"] for m in j["matched"]], ["972001"])
+        self.assertEqual([(m["student_id"], m["discrepancy"], m["is_disputed"], m["dispute_notes"]) for m in j["mismatched"]],
+                         [("972002", 500.0, True, "Waiting on bank")])
+        # Fawry-only student stays in the "active local" cohort; the unknown ID is dropped
+        self.assertEqual([m["student_id"] for m in j["missing_local"]], ["972003"])
+        missing_ext = {m["student_id"]: m for m in j["missing_ext"]}
+        self.assertIn("972004", missing_ext)
+        self.assertEqual(missing_ext["972004"]["name"], "Local Only Master Name")
+
+    def test_26_postings_keep_lookups_cache_unless_a_new_year_appears(self):
+        from models import note_transaction_years
+
+        get_static_lookups.cache_clear()
+        _, _, years = get_static_lookups()
+        self.assertEqual(get_static_lookups.cache_info().currsize, 1)
+        known = years[0]
+
+        note_transaction_years([known, {"academic_year": known}, None, "bad"])
+        self.assertEqual(get_static_lookups.cache_info().currsize, 1, "same-year posting must keep the cache")
+
+        note_transaction_years([max(years) + 50])
+        self.assertEqual(get_static_lookups.cache_info().currsize, 0, "a new year must clear the cache")
+
+        # Nothing cached: nothing to do (and no query)
+        note_transaction_years([known])
+        self.assertEqual(get_static_lookups.cache_info().currsize, 0)
+
+    def test_27_api_responses_carry_server_timing_and_a_log_line(self):
+        import re as _re
+        import request_timing
+
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+        with self.assertLogs(request_timing.request_logger, level="INFO") as logs:
+            r = self.client.get("/api/statement/search?sid=972001", headers=editor_hdr)
+        self.assertEqual(r.status_code, 200, r.content)
+        timing = r.headers.get("server-timing", "")
+        self.assertRegex(timing, r"^app;dur=\d+(\.\d+)?")
+        db_count = _re.search(r'db;desc="A/R DB x(\d+)"', timing)
+        self.assertIsNotNone(db_count, timing)
+        self.assertGreater(int(db_count.group(1)), 0)
+        self.assertIn('fawry;desc="Fawry x', timing)  # counted on the background thread too
+        self.assertRegex(r.headers.get("x-response-time", ""), r"^\d+ms$")
+
+        rec = logs.records[-1]
+        self.assertEqual((rec.http_method, rec.route, rec.status), ("GET", "/api/statement/search", 200))
+        self.assertGreater(rec.db_queries, 0)
+
+        # Route templates keep student IDs out of the log
+        with self.assertLogs(request_timing.request_logger, level="INFO") as logs:
+            self.client.get("/api/explorer/profile/972001", headers=editor_hdr)
+        self.assertEqual(logs.records[-1].route, "/api/explorer/profile/{student_id}")
+
+        # Non-API paths are left alone
+        self.assertNotIn("server-timing", self.client.get("/health").headers)

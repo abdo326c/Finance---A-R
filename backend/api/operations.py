@@ -5,7 +5,7 @@ from pydantic import BaseModel
 from typing import Optional, List
 from datetime import date
 
-from models import get_db, Student, Transaction, RefCounter, StudentScholarship, ScholarshipType, FinancialStatusHistory, next_ref_block, write_audit, get_static_lookups
+from models import get_db, Student, Transaction, RefCounter, StudentScholarship, ScholarshipType, FinancialStatusHistory, next_ref_block, write_audit, note_transaction_years
 from helpers import (
     TUITION_TX_TYPES,
     normalize_currency,
@@ -305,7 +305,7 @@ def process_transaction(
     
     try:
         db.commit()
-        get_static_lookups.cache_clear()
+        note_transaction_years([new_tx])
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail="Database Integrity Error: Reference Number conflict.")

@@ -12,6 +12,7 @@ from api.lookups import get_db_config_list
 import fawry_bridge
 from config import VALID_COLLEGES, VALID_LEVELS, VALID_TERMS
 from helpers import (
+    new_batch_id,
     TUITION_TX_TYPES,
     academic_year_label_to_tx_year,
     build_scholarship_recalc_transactions,
@@ -34,7 +35,7 @@ from models import (
     Transaction,
     TuitionPricePolicy,
     get_db,
-    get_static_lookups,
+    note_transaction_years,
     next_ref_block,
     write_audit,
 )
@@ -455,7 +456,7 @@ def recalculate_term_from_policy(
 
     sch_name_map = {st.id: st.name for st in db.query(ScholarshipType).all()}
     fawry_dir = fawry_bridge.get_student_directory()
-    batch_id = f"BCH-RECALC-{datetime.datetime.now().strftime('%y%m%d-%H%M%S')}"
+    batch_id = new_batch_id("BCH-RECALC")
     today = datetime.date.today()
 
     pending_txs: list[tuple[str, Transaction]] = []
@@ -573,7 +574,7 @@ def recalculate_term_from_policy(
             f"{ay_label} {target_term} ({tx_year}) | tuition_adj={recalculated_count} | sch_adj={scholarship_adjustments_count}",
         )
         db.commit()
-        get_static_lookups.cache_clear()
+        note_transaction_years([tx_year])
 
     return {
         "message": (

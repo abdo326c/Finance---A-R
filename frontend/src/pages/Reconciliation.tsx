@@ -7,6 +7,7 @@ import { useToast } from '../context/useToast';
 import { isEditorOrAdmin } from '../utils/auth';
 import { getApiErrorMessage } from '../utils/apiError';
 import PageHeader from '../components/PageHeader';
+import MissingFawryPayments from '../components/MissingFawryPayments';
 
 interface ReconMismatchRecord {
   student_id: string;
@@ -356,6 +357,8 @@ export default function Reconciliation() {
       />
 
       <div className="stack-lg">
+        <MissingFawryPayments />
+
         <form className="card stack-lg" onSubmit={handleAnalyze}>
           {errorMsg && (
             <div className="alert alert-danger" style={{ marginBottom: 0 }}>

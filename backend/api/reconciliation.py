@@ -9,10 +9,11 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 from sqlalchemy.orm import Session
 from sqlalchemy import func, case, and_
 
-from models import get_db, Student, Transaction, write_audit, next_ref_block, DisputeLog
+from models import get_db, Student, Transaction, write_audit, next_ref_block, DisputeLog, PaymentLink
 from api.auth import get_current_user, require_editor
 import fawry_bridge
 from linked_payments import get_linked_payments
+from concurrency import in_background
 from security import read_upload_bounded
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,21 @@ def map_term_name(term):
     if "SUMMER" in t or "SUMR" in t:
         return "SUMR"
     return t
+
+def _pandas_to_polars(df: pd.DataFrame) -> pl.DataFrame:
+    """pl.from_pandas needs pyarrow for text columns, and pyarrow isn't installed
+    (it isn't in requirements.txt). Build the frame column by column instead:
+    numbers as floats, everything else as text."""
+    cols = []
+    for c in df.columns:
+        s = df[c]
+        name = str(c)
+        if pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s):
+            cols.append(pl.Series(name, pd.to_numeric(s, errors="coerce").astype("float64").tolist(), dtype=pl.Float64))
+        else:
+            cols.append(pl.Series(name, [None if pd.isna(v) else str(v) for v in s.tolist()], dtype=pl.String))
+    return pl.DataFrame(cols)
+
 
 @router.post("/analyze")
 def analyze_reconciliation(
@@ -70,7 +86,7 @@ def analyze_reconciliation(
         logger.warning("Failed to parse reconciliation upload")
         raise HTTPException(status_code=400, detail="Failed to parse uploaded file.")
 
-    df_pl = pl.from_pandas(df_ext)
+    df_pl = _pandas_to_polars(df_ext)
     
     # Ensure proper types
     df_pl = df_pl.with_columns([
@@ -146,8 +162,14 @@ def analyze_reconciliation(
     for sid, details in ext_students.items():
         details["net_balance"] = details["charges"] - details["discounts"] - details["payments"]
 
-    fawry_dir = fawry_bridge.get_student_directory()
-    local_active_student_ids = {str(s.id) for s in db.query(Student.id).all()} | {str(sid) for sid in fawry_dir.keys()}
+    # Look up only the students in the export (not every student in A/R and Fawry).
+    ext_ids = sorted({int(s) for s in ext_students if str(s).isdigit()})
+    fawry_future = in_background(fawry_bridge.get_students_by_ids, ext_ids)
+    local_ext_ids: set[int] = set()
+    for i in range(0, len(ext_ids), 500):
+        local_ext_ids.update(r[0] for r in db.query(Student.id).filter(Student.id.in_(ext_ids[i:i + 500])).all())
+    fawry_dir = dict(fawry_future.result())
+    local_active_student_ids = {str(sid) for sid in local_ext_ids} | {str(sid) for sid in fawry_dir.keys()}
     
     is_local_only = "Active Local Student" in cohort_scope
     if is_local_only:
@@ -172,6 +194,12 @@ def analyze_reconciliation(
         .all()
     )
     
+    linked_payments = get_linked_payments(db, terms=[target_term], years=[target_year])
+    # Fawry names for A/R students in this term that weren't in the export
+    need_names = ({int(r[0]) for r in loc_agg if r[0] is not None} | {int(p.student_id) for p in linked_payments}) - set(ext_ids)
+    if need_names:
+        fawry_dir.update(fawry_bridge.get_students_by_ids(need_names))
+
     for sid, name, chg, disc, pay in loc_agg:
         sid_str = str(sid)
         fs = fawry_dir.get(int(sid))
@@ -204,7 +232,7 @@ def analyze_reconciliation(
             })
 
     # Fawry payments are linked (not copied): add them to payments and details.
-    for p in get_linked_payments(db, terms=[target_term], years=[target_year]):
+    for p in linked_payments:
         sid_str = str(p.student_id)
         entry = local_students.get(sid_str)
         if entry is None:
@@ -230,7 +258,10 @@ def analyze_reconciliation(
     missing_ext_list = []
     
     # Fetch dispute statuses in bulk
-    disputes = {str(d.student_id): {"is_disputed": d.is_disputed, "notes": d.notes} for d in db.query(DisputeLog).all()}
+    disputes = {}
+    for i in range(0, len(ext_ids), 500):
+        for d in db.query(DisputeLog).filter(DisputeLog.student_id.in_(ext_ids[i:i + 500])).all():
+            disputes[str(d.student_id)] = {"is_disputed": d.is_disputed, "notes": d.notes}
 
     for sid, ext_data in ext_students.items():
         ext_bal = ext_data["net_balance"]
@@ -292,6 +323,50 @@ def analyze_reconciliation(
         "missing_local": missing_local_list,
         "missing_ext": missing_ext_list
     }
+
+@router.get("/missing-fawry-payments")
+def missing_fawry_payments(current_user = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Linked payments whose Fawry payment is no longer valid and paid.
+
+    A/R reads linked payment amounts live from Fawry, so when Fawry voids or
+    reverses a payment it simply stops counting and the student's balance goes up.
+    This lists those links so the change can be checked and explained."""
+    links = db.query(PaymentLink).order_by(PaymentLink.created_at.desc(), PaymentLink.id.desc()).all()
+    if not links:
+        return {"count": 0, "items": []}
+    try:
+        valid = fawry_bridge.fetch_valid_fawry_refs([l.fawry_ref for l in links])
+        gone = [l for l in links if l.fawry_ref not in valid]
+        statuses = fawry_bridge.fetch_fawry_ref_statuses([l.fawry_ref for l in gone]) if gone else {}
+    except Exception as exc:
+        logger.exception("Fawry read failed for the missing payments check")
+        raise HTTPException(
+            status_code=503,
+            detail="Student Payments Database is unavailable, so linked payments can't be checked. Please retry.",
+        ) from exc
+
+    sids = {l.student_id for l in gone}
+    fawry_dir = fawry_bridge.get_students_by_ids(sids) if sids else {}
+    local = {st.id: st for st in db.query(Student).filter(Student.id.in_(sids)).all()} if sids else {}
+    items = []
+    for l in gone:
+        merged = fawry_bridge.merge_student_view(l.student_id, local.get(l.student_id), fawry_dir)
+        items.append({
+            "student_id": l.student_id,
+            "student_name": merged["name"],
+            "fawry_ref": l.fawry_ref,
+            "reference_no": l.reference_no,
+            "term": l.term,
+            "year": l.academic_year,
+            "currency": l.currency,
+            "batch_id": l.batch_id,
+            "fee_invoice_ref": l.fee_invoice_ref,
+            "linked_at": l.created_at.isoformat() if hasattr(l.created_at, "isoformat") else (str(l.created_at) if l.created_at else None),
+            "linked_by": l.created_by,
+            "fawry_status": statuses.get(l.fawry_ref, "Not in Fawry any more"),
+        })
+    return {"count": len(items), "items": items, "links_checked": len(links)}
+
 
 class DisputeRequest(BaseModel):
     is_disputed: bool
