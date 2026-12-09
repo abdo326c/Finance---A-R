@@ -1,4 +1,6 @@
-import { NavLink } from 'react-router-dom';
+import { useState } from 'react';
+import { NavLink, useLocation } from 'react-router-dom';
+import type { LucideIcon } from 'lucide-react';
 import {
   LayoutDashboard,
   FileText,
@@ -15,9 +17,35 @@ import {
   X,
   BookOpen,
   Building2,
+  ChevronDown,
 } from 'lucide-react';
 import './Sidebar.css';
 import { isAccountantOrAdmin, isAdmin, isEditorOrAdmin } from '../utils/auth';
+
+interface NavItem {
+  to: string;
+  label: string;
+  title: string;
+  icon: LucideIcon;
+  visible?: boolean;
+}
+
+interface NavGroup {
+  id: string;
+  label: string;
+  items: NavItem[];
+}
+
+const COLLAPSED_GROUPS_KEY = 'nu-ar-sidebar-closed-groups';
+
+function readClosedGroups(): Set<string> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(COLLAPSED_GROUPS_KEY) || '[]');
+    return new Set(Array.isArray(raw) ? raw.map(String) : []);
+  } catch {
+    return new Set();
+  }
+}
 
 export default function Sidebar({
   mobileOpen,
@@ -29,11 +57,79 @@ export default function Sidebar({
   const canWrite = isEditorOrAdmin();
   const canViewBatches = isAccountantOrAdmin();
   const adminUser = isAdmin();
+  const { pathname } = useLocation();
+  const [closedGroups, setClosedGroups] = useState<Set<string>>(readClosedGroups);
+
+  // Grouped by what people do: look up students, bill them, report, administer.
+  const groups: NavGroup[] = [
+    {
+      id: 'students',
+      label: 'Students',
+      items: [
+        { to: '/explorer', label: 'Student Explorer', title: 'Student Explorer', icon: Search },
+        { to: '/statement', label: 'Statement', title: 'Statement of Account', icon: FileText },
+        { to: '/registration', label: 'Registration', title: 'Student Registration', icon: UserPlus, visible: canWrite },
+      ],
+    },
+    {
+      id: 'billing',
+      label: 'Billing & Aid',
+      items: [
+        { to: '/operations', label: 'Post Transaction', title: 'Post Manual Transaction', icon: Calculator, visible: canWrite },
+        { to: '/bulk', label: 'Bulk Operations', title: 'Bulk Operations, Fawry Live Sync & PowerCampus Sync', icon: FileSpreadsheet, visible: canWrite },
+        { to: '/scholarships', label: 'Scholarships', title: 'Scholarships', icon: Award },
+        { to: '/sponsors', label: 'Sponsors', title: 'Sponsor Accounts', icon: Building2 },
+      ],
+    },
+    {
+      id: 'reporting',
+      label: 'Reporting',
+      items: [
+        { to: '/reports', label: 'Reports', title: 'Management Reports', icon: FileBarChart },
+        { to: '/reconciliation', label: 'Reconciliation', title: 'Account Reconciliation', icon: ArrowLeftRight },
+        { to: '/d365', label: 'D365 Export', title: 'Dynamics 365 FTI Export', icon: RefreshCw },
+      ],
+    },
+    {
+      id: 'admin',
+      label: 'Administration',
+      items: [
+        { to: '/policies', label: 'Tuition Policies', title: 'Financial Policies', icon: BookOpen },
+        { to: '/batches', label: 'Batch Management', title: 'Batch Management', icon: Archive, visible: canViewBatches },
+        { to: '/admin', label: 'System Admin', title: 'System Admin', icon: ShieldCheck, visible: adminUser },
+      ],
+    },
+  ];
 
   const closeOnMobile = () => {
     if (window.innerWidth <= 768) {
       setMobileOpen(false);
     }
+  };
+
+  const toggleGroup = (id: string) => {
+    setClosedGroups(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      localStorage.setItem(COLLAPSED_GROUPS_KEY, JSON.stringify([...next]));
+      return next;
+    });
+  };
+
+  const renderLink = (item: NavItem) => {
+    const Icon = item.icon;
+    return (
+      <NavLink
+        key={item.to}
+        to={item.to}
+        title={item.title}
+        className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
+      >
+        <Icon size={16} />
+        <span className="nav-label-text">{item.label}</span>
+      </NavLink>
+    );
   };
 
   return (
@@ -70,153 +166,31 @@ export default function Sidebar({
             if ((e.target as HTMLElement).closest('a')) closeOnMobile();
           }}
         >
-          <div className="nav-section-label">Analytics</div>
+          {renderLink({ to: '/dashboard', label: 'Dashboard', title: 'Executive Dashboard', icon: LayoutDashboard })}
 
-          <NavLink
-            to="/dashboard"
-            title="Executive Dashboard"
-            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
-          >
-            <LayoutDashboard size={16} />
-            <span className="nav-label-text">Dashboard</span>
-          </NavLink>
-
-          <NavLink
-            to="/explorer"
-            title="Student Explorer"
-            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
-          >
-            <Search size={16} />
-            <span className="nav-label-text">Student Explorer</span>
-          </NavLink>
-
-          <NavLink
-            to="/statement"
-            title="Statement of Account"
-            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
-          >
-            <FileText size={16} />
-            <span className="nav-label-text">Statement</span>
-          </NavLink>
-
-          <NavLink
-            to="/reports"
-            title="Management Reports"
-            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
-          >
-            <FileBarChart size={16} />
-            <span className="nav-label-text">Reports</span>
-          </NavLink>
-
-          <div className="nav-section-label">Operations</div>
-
-          {canWrite && (
-            <NavLink
-              to="/registration"
-              title="Student Registration"
-              className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
-            >
-              <UserPlus size={16} />
-              <span className="nav-label-text">Registration</span>
-            </NavLink>
-          )}
-
-          <NavLink
-            to="/scholarships"
-            title="Scholarships"
-            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
-          >
-            <Award size={16} />
-            <span className="nav-label-text">Scholarships</span>
-          </NavLink>
-
-          <NavLink
-            to="/sponsors"
-            title="Sponsor Accounts"
-            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
-          >
-            <Building2 size={16} />
-            <span className="nav-label-text">Sponsors</span>
-          </NavLink>
-
-          <NavLink
-            to="/policies"
-            title="Financial Policies"
-            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
-          >
-            <BookOpen size={16} />
-            <span className="nav-label-text">Policies</span>
-          </NavLink>
-
-          {canWrite && (
-            <NavLink
-              to="/operations"
-              title="Post Manual Transaction"
-              className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
-            >
-              <Calculator size={16} />
-              <span className="nav-label-text">Operations</span>
-            </NavLink>
-          )}
-
-          {canWrite && (
-            <NavLink
-              to="/bulk"
-              title="Bulk Operations & PowerCampus Sync"
-              className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
-            >
-              <FileSpreadsheet size={16} />
-              <span className="nav-label-text">Bulk Operations</span>
-            </NavLink>
-          )}
-
-          <div className="nav-section-label">Integrations</div>
-
-          <NavLink
-            to="/d365"
-            title="Dynamics 365 FTI Export"
-            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
-          >
-            <RefreshCw size={16} />
-            <span className="nav-label-text">D365 Export</span>
-          </NavLink>
-
-          <NavLink
-            to="/reconciliation"
-            title="Account Reconciliation"
-            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
-          >
-            <ArrowLeftRight size={16} />
-            <span className="nav-label-text">Reconciliation</span>
-          </NavLink>
-
-          {(canViewBatches || adminUser) && (
-            <>
-              <div className="nav-section-label">System</div>
-
-              {canViewBatches && (
-                <NavLink
-                  to="/batches"
-                  title="Batch Management"
-                  className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
+          {groups.map(group => {
+            const items = group.items.filter(item => item.visible !== false);
+            if (items.length === 0) return null;
+            // The group holding the current page always stays open.
+            const holdsActive = items.some(item => pathname.startsWith(item.to));
+            const open = holdsActive || !closedGroups.has(group.id);
+            return (
+              <div key={group.id} className={`nav-group ${open ? 'is-open' : ''}`}>
+                <button
+                  type="button"
+                  className="nav-group-header"
+                  onClick={() => toggleGroup(group.id)}
+                  aria-expanded={open}
+                  disabled={holdsActive}
+                  title={holdsActive ? undefined : open ? `Collapse ${group.label}` : `Expand ${group.label}`}
                 >
-                  <Archive size={16} />
-                  <span className="nav-label-text">Batch Management</span>
-                </NavLink>
-              )}
-
-              {adminUser && (
-                <NavLink
-                  to="/admin"
-                  title="System Admin"
-                  className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
-                >
-                  <ShieldCheck size={16} />
-                  <span className="nav-label-text">System Admin</span>
-                </NavLink>
-              )}
-            </>
-          )}
+                  <span className="nav-section-label">{group.label}</span>
+                  {!holdsActive && <ChevronDown size={13} className="nav-group-chevron" />}
+                </button>
+                <div className="nav-group-items">{items.map(renderLink)}</div>
+              </div>
+            );
+          })}
         </nav>
 
         <div className="sidebar-footer-credit">
