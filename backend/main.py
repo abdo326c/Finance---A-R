@@ -33,6 +33,7 @@ from api import (  # noqa: E402
     statement,
 )
 from limiter_instance import limiter  # noqa: E402
+from request_timing import RequestTimingMiddleware  # noqa: E402
 from models import SessionLocal, init_db, seed_default_users, sync_ref_counter  # noqa: E402
 from security import is_retryable_db_error, is_write_retryable_db_error  # noqa: E402
 
@@ -77,8 +78,10 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-AR-Client"],
-    expose_headers=["Content-Disposition", "Retry-After", "X-DB-Retryable"],
+    expose_headers=["Content-Disposition", "Retry-After", "X-DB-Retryable", "Server-Timing", "X-Response-Time"],
 )
+# Outermost, so its timing covers the whole request (see request_timing.py).
+app.add_middleware(RequestTimingMiddleware)
 
 
 @app.middleware("http")

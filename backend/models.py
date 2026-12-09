@@ -4,6 +4,7 @@
 # All DB indexes are declared here.
 # ─────────────────────────────────────────────
 import os
+from request_timing import instrument_engine
 import threading
 import time
 from sqlalchemy import (
@@ -235,6 +236,7 @@ class RetryingSession(Session):
 
 
 engine       = get_db_engine()
+instrument_engine(engine, "db")  # per-request query counts (Server-Timing)
 Base         = declarative_base()
 SessionLocal = sessionmaker(bind=engine, class_=RetryingSession)
 
@@ -532,6 +534,7 @@ class TuitionPricePolicy(Base):
 Index("ix_tx_student",  Transaction.student_id)
 Index("ix_tx_batch",    Transaction.batch_id)
 Index("ix_tx_term_yr",  Transaction.term, Transaction.academic_year)
+Index("ix_tx_year",     Transaction.academic_year)  # DISTINCT years for the lookups
 Index("ix_ss_student",  StudentScholarship.student_id)
 Index("ix_stat_student",StudentStatus.student_id)
 
@@ -793,3 +796,24 @@ def get_static_lookups():
             years = [int(get_config_value("DEFAULT_YEAR"))]
             
         return sch_map, colleges, years
+
+
+def note_transaction_years(txns_or_years) -> None:
+    """Call after posting transactions instead of get_static_lookups.cache_clear().
+
+    Postings only add transactions, and the only part of the cached lookups they
+    can change is the list of years. So the cache (whose rebuild scans the whole
+    transactions table) is cleared only when a year shows up that isn't listed."""
+    if get_static_lookups.cache_info().currsize == 0:
+        return
+    years: set[int] = set()
+    for t in txns_or_years or []:
+        y = t.get("academic_year") if isinstance(t, dict) else getattr(t, "academic_year", t)
+        try:
+            if y is not None:
+                years.add(int(y))
+        except (TypeError, ValueError):
+            continue
+    _, _, cached_years = get_static_lookups()
+    if years - set(cached_years):
+        get_static_lookups.cache_clear()

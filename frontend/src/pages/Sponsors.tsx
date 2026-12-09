@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import axios from 'axios';
 import {
   Building2, Plus, Pencil, Download, Receipt, Wallet, SlidersHorizontal, Users, Search, Trash2, X, Layers,
 } from 'lucide-react';
@@ -76,6 +77,15 @@ const EMPTY_SPONSOR = {
   name: '', sponsor_type: 'Corporate', contact_name: '', email: '', phone: '', tax_id: '', notes: '', is_active: true,
 };
 
+const LAST_SPONSOR_KEY = 'ar.sponsors.lastId';
+
+function initialSponsorId(): number | null {
+  const fromUrl = Number(new URLSearchParams(window.location.search).get('id'));
+  if (Number.isInteger(fromUrl) && fromUrl > 0) return fromUrl;
+  const saved = Number(localStorage.getItem(LAST_SPONSOR_KEY));
+  return Number.isInteger(saved) && saved > 0 ? saved : null;
+}
+
 export default function Sponsors() {
   const { toast, confirm } = useToast();
   const { lookups } = useLookups();
@@ -84,7 +94,9 @@ export default function Sponsors() {
 
   const [sponsors, setSponsors] = useState<SponsorRow[]>([]);
   const [query, setQuery] = useState('');
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  // Start from the sponsor in the URL (?id=) or the one viewed last, so its
+  // detail loads alongside the list instead of after it.
+  const [selectedId, setSelectedId] = useState<number | null>(initialSponsorId);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [tab, setTab] = useState<'ledger' | 'students'>('ledger');
   const [panel, setPanel] = useState<Panel>(null);
@@ -106,17 +118,31 @@ export default function Sponsors() {
     try {
       const res = await api.get<SponsorRow[]>('/api/sponsors');
       setSponsors(res.data);
-      setSelectedId(prev => prev ?? res.data[0]?.id ?? null);
+      setSelectedId(prev => (prev != null && res.data.some(s => s.id === prev) ? prev : res.data[0]?.id ?? null));
     } catch (err) {
       toast.error(getApiErrorMessage(err, 'Failed to load sponsors.'));
     }
   }, [toast]);
 
+  // Only the newest detail request may fill the page (fast clicks between sponsors).
+  const detailAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => detailAbortRef.current?.abort(), []);
   const loadDetail = useCallback(async (id: number) => {
+    detailAbortRef.current?.abort();
+    const controller = new AbortController();
+    detailAbortRef.current = controller;
     try {
-      const res = await api.get<Detail>(`/api/sponsors/${id}`);
+      const res = await api.get<Detail>(`/api/sponsors/${id}`, { signal: controller.signal });
+      if (controller.signal.aborted) return;
       setDetail(res.data);
+      localStorage.setItem(LAST_SPONSOR_KEY, String(id));
     } catch (err) {
+      if (axios.isCancel(err) || controller.signal.aborted) return;
+      // A remembered sponsor that no longer exists: the list picks another one.
+      if (axios.isAxiosError(err) && err.response?.status === 404) {
+        localStorage.removeItem(LAST_SPONSOR_KEY);
+        return;
+      }
       toast.error(getApiErrorMessage(err, 'Failed to load sponsor.'));
     }
   }, [toast]);
@@ -134,8 +160,7 @@ export default function Sponsors() {
   }, [selectedId, loadDetail]);
 
   const refresh = async () => {
-    await loadList();
-    if (selectedId != null) await loadDetail(selectedId);
+    await Promise.all([loadList(), selectedId != null ? loadDetail(selectedId) : Promise.resolve()]);
   };
 
   const filtered = useMemo(() => {

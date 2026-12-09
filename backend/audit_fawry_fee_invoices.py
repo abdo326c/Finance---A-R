@@ -18,7 +18,7 @@ Writes an Excel file with two sheets:
 
 Default is report only. --apply posts the missing fee invoices (term, year and
 currency of the link, dated on the payment date) in their own batch
-FEEFIX-<yymmdd-HHMMSS>, which can be removed from Batch Management if needed.
+FEEFIX-<yymmdd-HHMMSS>-<random>, which can be removed from Batch Management if needed.
 
 Usage (from backend/, with the same env vars as the API):
     python audit_fawry_fee_invoices.py
@@ -30,7 +30,6 @@ import argparse
 import os
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime
 
 from dotenv import load_dotenv
 
@@ -39,7 +38,7 @@ load_dotenv()
 import pandas as pd  # noqa: E402
 
 import fawry_bridge  # noqa: E402
-from helpers import bulk_insert_transactions, is_other_fees_mapping  # noqa: E402
+from helpers import bulk_insert_transactions, is_other_fees_mapping, new_batch_id  # noqa: E402
 from linked_payments import (  # noqa: E402
     fawry_item_names,
     fawry_payment_amount,
@@ -181,7 +180,7 @@ def write_report(audit: Audit, path: str) -> None:
 def apply_missing(db, audit: Audit, actor: str = "fee_invoice_audit") -> str:
     """Post one Other Fees invoice per missing item; returns the batch id."""
     fawry_bridge.assert_periods_unlocked([m.payment_date for m in audit.missing])
-    batch_id = f"FEEFIX-{datetime.now().strftime('%y%m%d-%H%M%S')}"
+    batch_id = new_batch_id("FEEFIX")
     seq = next_ref_block(db, len(audit.missing))
     txns = []
     for m in audit.missing:

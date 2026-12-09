@@ -3,6 +3,7 @@ import axios from 'axios';
 import { RefreshCw, CheckCircle2, Lock, AlertCircle, Send, Search, Filter, ListFilter, X } from 'lucide-react';
 import './FawryLiveSync.css';
 import { api, BULK_TIMEOUT_MS } from '../utils/api';
+import { useDebouncedValue } from '../utils/useDebouncedValue';
 import { useLookups } from '../context/useLookups';
 import { useToast } from '../context/useToast';
 import { isAccountantOrAdmin } from '../utils/auth';
@@ -112,6 +113,9 @@ export default function FawryLiveSync() {
   const [endDate, setEndDate] = useState('');
   const [mapping, setMapping] = useState('Tuition');
   const [settledOnly, setSettledOnly] = useState(true);
+  // Dates reload the preview once typing stops, not on every keystroke.
+  const queryStartDate = useDebouncedValue(startDate);
+  const queryEndDate = useDebouncedValue(endDate);
 
   const [term, setTerm] = useState(() => lookups.terms[1] || lookups.terms[0] || 'Spring');
   const [year, setYear] = useState(() => Number(lookups.years[0] || 2026));
@@ -168,8 +172,8 @@ export default function FawryLiveSync() {
       const body = {
         settled_only: settledOnly,
         mapping,
-        start_date: startDate || null,
-        end_date: endDate || null,
+        start_date: queryStartDate || null,
+        end_date: queryEndDate || null,
         limit: applied.limit,
         reference_numbers: splitList(applied.refs),
         student_ids: splitList(applied.studentIds),
@@ -219,7 +223,7 @@ export default function FawryLiveSync() {
     } finally {
       if (loadAbortRef.current === controller) setLoadingPreview(false);
     }
-  }, [applied, endDate, mapping, settledOnly, startDate, toast]);
+  }, [applied, queryEndDate, mapping, settledOnly, queryStartDate, toast]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {

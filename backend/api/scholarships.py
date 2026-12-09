@@ -3,13 +3,13 @@ from sqlalchemy.orm import Session
 from sqlalchemy import text, func
 from typing import List, Optional
 from pydantic import BaseModel
-from datetime import datetime
 
 from models import (
     get_db, Student, StudentScholarship, ScholarshipType, Transaction,
     next_ref_block, write_audit
 )
 from helpers import (
+    new_batch_id,
     get_retroactive_scholarship_tx, enforce_scholarship_cap, _pct
 )
 from api.auth import get_current_user, require_editor
@@ -241,7 +241,7 @@ def sync_scholarships(req: SyncRequest, current_user = Depends(require_editor), 
     )
     existing_disc_map = {(sid, st_id): float(val or 0.0) for sid, st_id, val in disc_rows}
 
-    batch_id = f"BCH-SYNC-{datetime.now().strftime('%y%m%d-%H%M%S')}"
+    batch_id = new_batch_id("BCH-SYNC")
     curr = next_ref_block(db, len(active_schs))
     retro = []
     

@@ -7,12 +7,14 @@ from fastapi.responses import Response
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
-from models import get_db, Student, StudentStatus, StudentScholarship, ScholarshipType, ScholarshipMapping, Transaction, FinancialStatusHistory, write_audit, next_ref_block, get_static_lookups
+from models import get_db, Student, StudentStatus, StudentScholarship, ScholarshipType, ScholarshipMapping, Transaction, FinancialStatusHistory, write_audit, next_ref_block, get_static_lookups, note_transaction_years
 from api.auth import get_current_user, require_editor
 from api.lookups import get_db_config_list
 import fawry_bridge
+from concurrency import in_background
 from config import VALID_COLLEGES, MAX_BULK_ROWS, get_config_value
 from helpers import (
+    new_batch_id,
     DEFAULT_CURRENCY,
     TUITION_TX_TYPES,
     normalize_currency,
@@ -189,7 +191,7 @@ def process_bulk_upload(
     if len(df_raw) > MAX_BULK_ROWS:
         raise HTTPException(status_code=400, detail=f"File has {len(df_raw)} rows — limit is {MAX_BULK_ROWS}. Split the file.")
         
-    batch_id = f"BCH-{datetime.datetime.now().strftime('%y%m%d-%H%M%S')}"
+    batch_id = new_batch_id("BCH")
     total = len(df_raw)
     
     student_ids_in_file = []
@@ -238,7 +240,11 @@ def process_bulk_upload(
     extra_summary = {}
     
     if b_type == "Update Student Rates":
-        full_students = {s.id: s for s in db.query(Student).all()}
+        # Only the students in the file (stubs inserted above are already visible here).
+        full_students = {}
+        rate_ids = [int(x) for x in student_ids_in_file]
+        for i in range(0, len(rate_ids), 500):
+            full_students.update({s.id: s for s in db.query(Student).filter(Student.id.in_(rate_ids[i:i + 500])).all()})
         for i, row in df_raw.iterrows():
             rid = int(row.get("ID", 0)) if pd.notnull(row.get("ID")) else 0
             orig = row.to_dict()
@@ -817,7 +823,7 @@ def process_bulk_upload(
                     bulk_insert_transactions(db, txns)
                 write_audit(db, current_user.username, "BULK_SCHOLARSHIP_ASSIGN", batch_id, f"{success} scholarships assigned")
                 db.commit()
-                get_static_lookups.cache_clear()
+                note_transaction_years(txns)
             except Exception:
                 db.rollback()
                 logger.exception("Database error during bulk scholarship save (batch=%s)", batch_id)
@@ -1154,7 +1160,7 @@ def process_bulk_upload(
                     ),
                 )
                 db.commit()
-                get_static_lookups.cache_clear()
+                note_transaction_years(objs)
             except Exception:
                 db.rollback()
                 logger.exception("Database error during bulk billing hours save (batch=%s)", batch_id)
@@ -1399,7 +1405,7 @@ def process_bulk_upload(
                 bulk_insert_transactions(db, txns)
                 write_audit(db, current_user.username, "BULK_TX", batch_id, f"{b_type} | {success} rows | batch={batch_id}")
                 db.commit()
-                get_static_lookups.cache_clear()
+                note_transaction_years(txns)
             except Exception:
                 db.rollback()
                 logger.exception("Database error during bulk transaction save (batch=%s)", batch_id)
@@ -1507,16 +1513,58 @@ def preview_power_campus(
             except Exception:
                 pass
 
-        # Fetch all students (merged with Fawry student_master) and scholarships mapping
-        students = {s.id: s for s in db.query(Student).all()}
-        fawry_dir = fawry_bridge.get_student_directory()
-        scholarship_types = {s.name.strip().lower(): s.id for s in db.query(ScholarshipType).all()}
-        scholarship_names_by_id = {s.id: s.name for s in db.query(ScholarshipType).all()}
+        # Only the students, charge numbers and receipt numbers in THIS file are read
+        # (not whole tables); the Fawry lookup runs while the A/R reads below run.
+        file_sids = sorted({
+            int(float(v)) for v in df["PEOPLE_ORG_ID"].tolist()
+            if v is not None and str(v).strip() not in ("", "nan") and str(v).replace(".", "", 1).isdigit()
+        })
+        fawry_future = in_background(fawry_bridge.get_students_by_ids, file_sids)
+        students = {}
+        for i in range(0, len(file_sids), 500):
+            students.update({s.id: s for s in db.query(Student).filter(Student.id.in_(file_sids[i:i + 500])).all()})
+        sch_type_rows = db.query(ScholarshipType).all()
+        scholarship_types = {s.name.strip().lower(): s.id for s in sch_type_rows}
+        scholarship_names_by_id = {s.id: s.name for s in sch_type_rows}
         scholarship_mappings = {m.charge_code.strip().lower(): m.scholarship_type_id for m in db.query(ScholarshipMapping).all()}
-        
-        # Extract unique CHARGECREDITNUMBERs and RECEIPT_NUMBERs already in DB to prevent duplicates
-        existing_ccs = set(r[0] for r in db.query(Transaction.pc_charge_credit_number).filter(Transaction.pc_charge_credit_number.isnot(None)).all())
-        existing_rcs = set(r[0] for r in db.query(Transaction.pc_receipt_number).filter(Transaction.pc_receipt_number.isnot(None)).all())
+
+        def _file_values(col: str) -> list[str]:
+            if col not in df.columns:
+                return []
+            return sorted({str(v).strip() for v in df[col].tolist() if v is not None and str(v).strip()})
+
+        def _existing(column, values: list[str]) -> set[str]:
+            found: set[str] = set()
+            for i in range(0, len(values), 500):
+                found.update(r[0] for r in db.query(column).filter(column.in_(values[i:i + 500])).all())
+            return found
+
+        # CHARGECREDITNUMBERs and RECEIPT_NUMBERs from this file already in the DB (duplicates)
+        existing_ccs = _existing(Transaction.pc_charge_credit_number, _file_values("CHARGECREDITNUMBER"))
+        existing_rcs = _existing(Transaction.pc_receipt_number, _file_values("RECEIPT_NUMBER"))
+
+        # Tuition already invoiced in A/R per (student, term, year), for scholarship rows
+        # whose tuition isn't in the file (one query instead of one per row).
+        sch_sids = sorted({
+            int(float(r["PEOPLE_ORG_ID"])) for _, r in df.iterrows()
+            if str(r.get("SUMMARY_TYPE") or "").strip() in ("SCHL", "SCHOLA", "SCHOLARSHIP")
+            and str(r.get("PEOPLE_ORG_ID") or "").replace(".", "", 1).isdigit()
+        })
+        db_tuition_rows: dict[int, list[tuple[str, int, float]]] = {}
+        for i in range(0, len(sch_sids), 500):
+            for t_sid, t_term, t_year, t_sum in (
+                db.query(Transaction.student_id, Transaction.term, Transaction.academic_year, func.sum(Transaction.debit))
+                .filter(Transaction.student_id.in_(sch_sids[i:i + 500]), Transaction.transaction_type.ilike("%Invoice%"))
+                .group_by(Transaction.student_id, Transaction.term, Transaction.academic_year)
+                .all()
+            ):
+                db_tuition_rows.setdefault(int(t_sid), []).append((str(t_term or "").lower(), int(t_year or 0), float(t_sum or 0.0)))
+
+        def _db_tuition(t_sid: int, term_text: str, year: int) -> float:
+            needle = term_text.strip().lower()
+            return sum(v for t, y, v in db_tuition_rows.get(t_sid, []) if y == year and needle in t)
+
+        fawry_dir = fawry_future.result()
 
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Error in pre-processing rows: {str(e)}")
@@ -1641,12 +1689,7 @@ def preview_power_campus(
                     pct = float(round((amt / csv_tuition) * 100, 2))
                 else:
                     # Fallback to DB tuition (requires calculating from existing DB transactions for this term/year)
-                    db_tuition = db.query(func.sum(Transaction.debit)).filter(
-                        Transaction.student_id == sid,
-                        Transaction.term.ilike(f"%{valid_row['term'].strip()}%"),
-                        Transaction.academic_year == int(valid_row["academic_year"]),
-                        Transaction.transaction_type.ilike("%Invoice%")
-                    ).scalar() or 0.0
+                    db_tuition = _db_tuition(sid, valid_row["term"], int(valid_row["academic_year"]))
                     
                     if db_tuition > 0:
                         pct = float(round((amt / db_tuition) * 100, 2))
@@ -1718,10 +1761,9 @@ def commit_power_campus(
     ]
     fawry_bridge.assert_periods_unlocked(row_dates)
 
-    for sid in {r.student_id for r in req.rows}:
-        fawry_bridge.ensure_ar_student_stub(db, sid)
+    fawry_bridge.ensure_ar_student_stubs(db, {r.student_id for r in req.rows})
 
-    batch_id = f"PC-BULK-{datetime.datetime.now().strftime('%Y%m%d%H%M%S')}"
+    batch_id = new_batch_id("PC-BULK", "%Y%m%d%H%M%S")
     
     # Reserve a block of reference numbers atomically to prevent duplicates
     start_ref = next_ref_block(db, len(req.rows))
@@ -1797,7 +1839,7 @@ def commit_power_campus(
             
         write_audit(db, current_user.username, "BULK_PC_SYNC", batch_id, f"Synced {len(txns)} transactions")
         db.commit()
-        get_static_lookups.cache_clear()
+        note_transaction_years(txns)
     except Exception:
         db.rollback()
         logger.exception("PowerCampus commit failed (batch=%s)", batch_id)

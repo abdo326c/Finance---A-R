@@ -623,6 +623,17 @@ def usd_rate_from_config_value(value) -> float:
     return DEFAULT_USD_TO_EGP
 
 
+def new_batch_id(prefix: str, time_format: str = "%y%m%d-%H%M%S") -> str:
+    """Batch ID like "FAWRY-SYNC-261209-190949-A3F29C".
+
+    The timestamp keeps IDs readable and sortable; the random suffix keeps two
+    postings made in the same second from sharing (and merging into) one batch."""
+    import secrets
+    from datetime import datetime as _dt
+
+    return f"{prefix}-{_dt.now().strftime(time_format)}-{secrets.token_hex(3).upper()}"
+
+
 def is_other_fees_mapping(mapping: str | None) -> bool:
     """Return True when a payment mapping represents Other Fees requiring an auto-offsetting fee invoice."""
     return str(mapping or "").strip().lower() in ("other fees", "other fee", "other_fees", "other_fee")

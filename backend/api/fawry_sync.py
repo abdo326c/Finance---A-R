@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date
 import logging
 from typing import Optional
 
@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from api.auth import get_current_user, require_accountant, require_editor
 import fawry_bridge
-from helpers import bulk_insert_transactions, is_other_fees_mapping
+from helpers import bulk_insert_transactions, is_other_fees_mapping, new_batch_id
 from helpers import normalize_currency
 from linked_payments import (
     fawry_item_names,
@@ -19,7 +19,7 @@ from linked_payments import (
     linked_fawry_refs,
 )
 from concurrency import in_background
-from models import PaymentLink, SystemConfig, Transaction, get_db, get_static_lookups, next_ref_block, write_audit
+from models import PaymentLink, SystemConfig, Transaction, get_db, next_ref_block, note_transaction_years, write_audit
 
 logger = logging.getLogger(__name__)
 
@@ -344,19 +344,15 @@ def post_fawry_payments(
         return [r for r in item_rows if is_other_fees_mapping(r.get("mapping")) and fawry_payment_amount(r) > 0]
 
     auto_fee_count = sum(len(_fee_items(item_rows)) for item_rows, *_ in to_post)
-    batch_id = f"FAWRY-SYNC-{datetime.now().strftime('%y%m%d-%H%M%S')}"
+    batch_id = new_batch_id("FAWRY-SYNC")
     start_ref = next_ref_block(db, len(to_post) + auto_fee_count)
     ref_seq = start_ref
 
     fee_txns = []
     links = []
     total_amount = 0.0
-    ensured_sids: set[int] = set()
+    fawry_bridge.ensure_ar_student_stubs(db, {sid for _, _, sid, _, _ in to_post})
     for item_rows, ref, sid, amount, entry_dt in to_post:
-        if sid not in ensured_sids:
-            fawry_bridge.ensure_ar_student_stub(db, sid)
-            ensured_sids.add(sid)
-
         fee_refs = []
         for fee_row in _fee_items(item_rows):
             # The matching fee CHARGE is A/R data, so it stays a ledger row.
@@ -412,7 +408,7 @@ def post_fawry_payments(
         ),
     )
     db.commit()
-    get_static_lookups.cache_clear()
+    note_transaction_years(fee_txns)
 
     return {
         "posted_count": len(to_post),
