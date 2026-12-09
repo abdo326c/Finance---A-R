@@ -349,7 +349,7 @@ export default function Sponsors() {
           <div className="form-grid cols-3">
             <div className="form-group">
               <label>Name</label>
-              <input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="e.g. Valeo Egypt" />
+              <input type="text" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="e.g. Valeo Egypt" />
             </div>
             <div className="form-group">
               <label>Type</label>
@@ -359,7 +359,7 @@ export default function Sponsors() {
             </div>
             <div className="form-group">
               <label>Contact Person</label>
-              <input value={form.contact_name} onChange={e => setForm({ ...form, contact_name: e.target.value })} />
+              <input type="text" value={form.contact_name} onChange={e => setForm({ ...form, contact_name: e.target.value })} />
             </div>
             <div className="form-group">
               <label>Email</label>
@@ -367,16 +367,16 @@ export default function Sponsors() {
             </div>
             <div className="form-group">
               <label>Phone</label>
-              <input value={form.phone} onChange={e => setForm({ ...form, phone: e.target.value })} />
+              <input type="text" value={form.phone} onChange={e => setForm({ ...form, phone: e.target.value })} />
             </div>
             <div className="form-group">
               <label>Tax Registration No.</label>
-              <input value={form.tax_id} onChange={e => setForm({ ...form, tax_id: e.target.value })} />
+              <input type="text" value={form.tax_id} onChange={e => setForm({ ...form, tax_id: e.target.value })} />
             </div>
           </div>
           <div className="form-group">
             <label>Notes</label>
-            <input value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })} placeholder="Agreement terms, billing address…" />
+            <input type="text" value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })} placeholder="Agreement terms, billing address…" />
           </div>
           <div className="row-between">
             <label className="checkbox-label">
@@ -394,7 +394,7 @@ export default function Sponsors() {
         <aside className="card card-flush spn-list">
           <div className="spn-search">
             <Search size={14} />
-            <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search sponsors…" />
+            <input type="text" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search sponsors…" />
           </div>
           {filtered.length === 0 ? (
             <div className="empty-state" style={{ border: 'none' }}>
@@ -593,7 +593,7 @@ export default function Sponsors() {
                       </div>
                       <div className="form-group">
                         <label>Amount</label>
-                        <input inputMode="decimal" value={post.amount} onChange={e => setPost({ ...post, amount: e.target.value })}
+                        <input type="text" inputMode="decimal" value={post.amount} onChange={e => setPost({ ...post, amount: e.target.value })}
                                placeholder={panel === 'adjustment' ? 'e.g. -500' : '0.00'} />
                       </div>
                       <div className="form-group">
@@ -611,13 +611,13 @@ export default function Sponsors() {
                       {panel === 'payment' && (
                         <div className="form-group">
                           <label>Cheque / Transfer Ref</label>
-                          <input value={post.external_ref} onChange={e => setPost({ ...post, external_ref: e.target.value })} />
+                          <input type="text" value={post.external_ref} onChange={e => setPost({ ...post, external_ref: e.target.value })} />
                         </div>
                       )}
                     </div>
                     <div className="form-group">
                       <label>Description{panel === 'adjustment' ? '' : ' (optional)'}</label>
-                      <input value={post.description} onChange={e => setPost({ ...post, description: e.target.value })} />
+                      <input type="text" value={post.description} onChange={e => setPost({ ...post, description: e.target.value })} />
                     </div>
                     <div className="row-between">
                       <span />
