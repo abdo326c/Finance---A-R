@@ -121,11 +121,19 @@ def parse_fawry_date(raw) -> date:
     return date.today()
 
 
-def fawry_description(row: dict, ref: str, item_name: Optional[str] = None) -> str:
+def fawry_description(
+    row: dict, ref: str, item_name: Optional[str] = None, mapping: Optional[str] = None
+) -> str:
+    """e.g. "Tuition | Bank: NUADCB136 | Ref: 9712441414 | EAS EGP 2026/27".
+
+    Starts with the payment's mapping (all of them for a multi-item payment, e.g.
+    "Tuition + Other Fees"); "Fawry" only when Fawry has no mapping for it."""
     bank = str(row.get("bank") or "Fawry").strip()
     if item_name is None:
         item_name = str(row.get("item_name") or "").strip()
-    return f"Fawry | Bank: {bank} | Ref: {ref} | {item_name}".strip(" |")
+    if mapping is None:
+        mapping = str(row.get("mapping") or "").strip()
+    return f"{mapping or 'Fawry'} | Bank: {bank} | Ref: {ref} | {item_name}".strip(" |")
 
 
 def query_links(
@@ -192,6 +200,7 @@ def resolve_links(links: list[PaymentLink]) -> list[LinkedPayment]:
             continue
         row = item_rows[0]
         items = fawry_item_names(item_rows)
+        mappings = fawry_mappings(item_rows)
         out.append(LinkedPayment(
             reference_no=link.reference_no,
             fawry_ref=link.fawry_ref,
@@ -201,11 +210,11 @@ def resolve_links(links: list[PaymentLink]) -> list[LinkedPayment]:
             currency=(link.currency or "EGP").upper(),
             credit=round_money(fawry_reference_amount(item_rows)),
             entry_date=parse_fawry_date(row.get("payment_date")),
-            description=fawry_description(row, link.fawry_ref, items),
+            description=fawry_description(row, link.fawry_ref, items, mappings),
             batch_id=link.batch_id,
             bank=str(row.get("bank") or ""),
             item_name=items,
-            mapping=fawry_mappings(item_rows),
+            mapping=mappings,
             created_at=link.created_at,
         ))
     if missing:
