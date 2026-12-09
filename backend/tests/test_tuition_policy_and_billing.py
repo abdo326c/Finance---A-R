@@ -1066,6 +1066,7 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
         self.assertEqual(types_3, ["Other Fees", "Payment Receipt"])
         pay_row = next(r for r in stmt_3["transactions"] if r["Type"] == "Payment Receipt")
         self.assertEqual(pay_row["Credit"], 600.0)
+        self.assertTrue(pay_row["Description"].lower().startswith("other fees | bank: "), pay_row["Description"])
         self.assertEqual(stmt_3["currency_totals"], [
             {"currency": "EGP", "total_debit": 600.0, "total_credit": 600.0, "net_balance": 0.0}
         ])
@@ -2199,9 +2200,95 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
         stmt = self.client.get(f"/api/statement/search?sid={sid}", headers=editor_hdr).json()
         pay = next(t for t in stmt["transactions"] if t["Type"] == "Payment Receipt")
         self.assertEqual(pay["Credit"], 46040.0)
-        self.assertIn("ITCS EGP Cohort 2025 + SU Fees", pay["Description"])
+        # The description leads with the payment's mapping(s) instead of "Fawry".
+        self.assertEqual(pay["Description"],
+                         "Tuition + Other Fees | Bank: NUADIB64 | Ref: MULTI-1 | ITCS EGP Cohort 2025 + SU Fees")
         self.assertEqual(stmt["currency_totals"][0]["total_credit"], 46040.0)
         self.assertEqual(stmt["currency_totals"][0]["total_debit"], 500.0)
 
         # Already-linked payments drop out of the preview.
         self.assertEqual([p["reference_number"] for p in preview(mapping="Tuition", student_ids=[str(sid)])["pending"]], ["MULTI-2"])
+
+    def test_20_audit_finds_and_fixes_missing_fee_invoices(self):
+        import audit_fawry_fee_invoices as audit_mod
+        from datetime import date
+
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+        fb = get_auth_store()._backend
+        sid_a, sid_b, sid_c = 967001, 967002, 967003
+        rows = [
+            # A: tuition first, SU fee second -> the old posting made no fee invoice.
+            ("AUD-A", sid_a, "ENGR EGP Cohort 2024", "Tuition", 43000),
+            ("AUD-A", sid_a, "SU Fees", "Other Fees", 500),
+            # B: fee invoice made and referenced by the link.
+            ("AUD-B", sid_b, "Transcript Fee", "Other Fees", 300),
+            # C: migrated link (no fee_invoice_ref) whose fee invoice sits in its batch.
+            ("AUD-C", sid_c, "Bus Fees", "Other Fees", 250),
+        ]
+        for ref, sid, item, mapping, price in rows:
+            fb.execute_write(
+                "INSERT OR IGNORE INTO student_master (student_id, full_name, college) VALUES (?, ?, ?)",
+                [str(sid), f"Audit Student {sid}", "ENG"],
+            )
+            fb.execute_write(
+                """
+                INSERT INTO transactions (reference_number, payment_date, student_id, total_amount, net_amount,
+                    payment_status, item_name, item_price, mapping, bank, id_status, is_settled)
+                VALUES (?, '2026-11-15', ?, ?, ?, 'PAID', ?, ?, ?, 'CIB', 'Valid', 1)
+                """,
+                [ref, str(sid), price, price, item, price, mapping],
+            )
+        fawry_bridge.invalidate_student_cache()
+
+        with SessionLocal() as db:
+            for sid in (sid_a, sid_b, sid_c):
+                if not db.get(Student, sid):
+                    db.add(Student(id=sid, name=f"Audit Student {sid}"))
+            db.add(Transaction(reference_no="FEE-AUDB01", batch_id="AUD-BATCH-B", student_id=sid_b,
+                               transaction_type="Other Fees", description="Transcript Fee", debit=300.0, credit=0.0,
+                               currency="EGP", entry_date=date(2026, 11, 15), term="Fall", academic_year=2026))
+            db.add(Transaction(reference_no="FEE-AUDC01", batch_id="AUD-BATCH-C", student_id=sid_c,
+                               transaction_type="Other Fees", description="Bus Fees", debit=250.0, credit=0.0,
+                               currency="EGP", entry_date=date(2026, 11, 15), term="Fall", academic_year=2026))
+            for ref, sid, batch, fee_ref in (("AUD-A", sid_a, "AUD-BATCH-A", None),
+                                             ("AUD-B", sid_b, "AUD-BATCH-B", "FEE-AUDB01"),
+                                             ("AUD-C", sid_c, "AUD-BATCH-C", None)):
+                db.add(PaymentLink(fawry_ref=ref, reference_no=f"PAY-{ref}", student_id=sid, term="Fall",
+                                   academic_year=2026, currency="EGP", fee_invoice_ref=fee_ref, batch_id=batch))
+            db.commit()
+
+        def run_audit():
+            with SessionLocal() as db:
+                links = db.query(PaymentLink).filter(PaymentLink.fawry_ref.like("AUD-%")).order_by(PaymentLink.id).all()
+                rows_by_ref = audit_mod.group_fawry_rows(
+                    fawry_bridge.fetch_fawry_payments_by_refs([l.fawry_ref for l in links]))
+                return audit_mod.build_audit(db, links, rows_by_ref)
+
+        audit = run_audit()
+        self.assertEqual([(m.link.fawry_ref, m.item_name, m.amount) for m in audit.missing],
+                         [("AUD-A", "SU Fees", 500.0)])
+        self.assertEqual([r["Fawry Ref"] for r in audit.multi_item], ["AUD-A"])
+        self.assertEqual(audit.multi_item[0]["Payment Total (A/R now shows)"], 43500.0)
+
+        # Before the fix student A shows a 43,500 credit with no fee charge.
+        stmt = self.client.get(f"/api/statement/search?sid={sid_a}", headers=editor_hdr).json()
+        self.assertEqual(stmt["currency_totals"][0]["net_balance"], -43500.0)
+
+        review = os.path.join(tempfile.mkdtemp(), "review.xlsx")
+        with SessionLocal() as db:
+            links = db.query(PaymentLink).filter(PaymentLink.fawry_ref.like("AUD-%")).order_by(PaymentLink.id).all()
+            audit = audit_mod.build_audit(db, links, audit_mod.group_fawry_rows(
+                fawry_bridge.fetch_fawry_payments_by_refs([l.fawry_ref for l in links])))
+            audit_mod.write_report(audit, review)
+            batch_id = audit_mod.apply_missing(db, audit)
+        self.assertEqual(pd.read_excel(review, sheet_name="Missing fee invoices")["Missing Fee Amount"].tolist(), [500.0])
+        self.assertTrue(batch_id.startswith("FEEFIX-"))
+
+        with SessionLocal() as db:
+            fee = db.query(Transaction).filter_by(batch_id=batch_id).one()
+            self.assertEqual((fee.student_id, fee.description, fee.debit, fee.term, fee.academic_year),
+                             (sid_a, "SU Fees", 500.0, "Fall", 2026))
+            self.assertEqual(db.query(PaymentLink).filter_by(fawry_ref="AUD-A").one().fee_invoice_ref, fee.reference_no)
+        stmt = self.client.get(f"/api/statement/search?sid={sid_a}", headers=editor_hdr).json()
+        self.assertEqual(stmt["currency_totals"][0]["net_balance"], -43000.0)
+        self.assertEqual(run_audit().missing, [])
