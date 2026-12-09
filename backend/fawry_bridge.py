@@ -16,6 +16,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from auth_store import _is_missing_column_error, _is_missing_table_error, get_auth_store
+from concurrency import in_background
 from helpers import STANDARD_COLLEGE_CODES, map_college_code
 
 logger = logging.getLogger(__name__)
@@ -25,6 +26,10 @@ _ROW_CACHE_TTL_SECONDS = 60.0
 _CACHE_LOCK = threading.Lock()
 _STUDENT_CACHE: dict[str, Any] = {"ts": 0.0, "data": {}}
 _ROW_CACHE: dict[int, tuple[float, "FawryStudent"]] = {}
+# Student IDs recently looked up and not found, so a miss isn't re-queried on every call.
+_MISS_CACHE: dict[int, float] = {}
+_TABLE_CHECK: dict[str, float] = {"ok_ts": 0.0}
+_IN_CHUNK = 500
 _OPTIONAL_COLS_SUPPORTED = True
 _YYYY_MM_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
@@ -65,7 +70,20 @@ def invalidate_student_cache() -> None:
         _STUDENT_CACHE["ts"] = 0.0
         _STUDENT_CACHE["data"] = {}
         _ROW_CACHE.clear()
+        _MISS_CACHE.clear()
         _OPTIONAL_COLS_SUPPORTED = True
+
+
+def _run_chunks(fn: Callable[[list[Any]], list[Any]], items: list[Any], size: int = _IN_CHUNK) -> list[Any]:
+    """fn(chunk) for each chunk of items; several chunks go out in parallel."""
+    chunks = [items[i : i + size] for i in range(0, len(items), size)]
+    if len(chunks) <= 1:
+        return fn(chunks[0]) if chunks else []
+    futures = [in_background(fn, c) for c in chunks]
+    out: list[Any] = []
+    for f in futures:
+        out.extend(f.result())
+    return out
 
 
 def _is_dir_cache_fresh_unlocked(now: float) -> bool:
@@ -137,9 +155,13 @@ def _row_to_fawry_student(row: dict[str, Any]) -> Optional[FawryStudent]:
 
 
 def has_student_master_table() -> bool:
+    now = time.monotonic()
+    if _TABLE_CHECK["ok_ts"] and now - _TABLE_CHECK["ok_ts"] < _CACHE_TTL_SECONDS:
+        return True
     backend = get_auth_store()._backend
     try:
         backend.query("SELECT 1 FROM student_master LIMIT 1")
+        _TABLE_CHECK["ok_ts"] = now
         return True
     except Exception as exc:
         if _is_missing_table_error(exc):
@@ -190,6 +212,9 @@ def get_student(student_id: int, force_refresh: bool = False) -> Optional[FawryS
             cached_row = _ROW_CACHE.get(sid)
             if cached_row and (now - cached_row[0]) < _ROW_CACHE_TTL_SECONDS:
                 return cached_row[1]
+            missed_at = _MISS_CACHE.get(sid)
+            if missed_at is not None and (now - missed_at) < _ROW_CACHE_TTL_SECONDS:
+                return None
 
     rows, ok = _run_student_master_select(
         lambda inc: (
@@ -206,6 +231,11 @@ def get_student(student_id: int, force_refresh: bool = False) -> Optional[FawryS
         )
 
     if not rows:
+        if ok:
+            with _CACHE_LOCK:
+                if len(_MISS_CACHE) > 5000:
+                    _MISS_CACHE.clear()
+                _MISS_CACHE[sid] = time.monotonic()
         return None
     fs = _row_to_fawry_student(rows[0])
     if fs:
@@ -245,23 +275,22 @@ def get_students_by_ids(student_ids: Iterable[int]) -> dict[int, FawryStudent]:
             else:
                 missing_ids.append(sid)
 
-    fetched: dict[int, FawryStudent] = {}
-    for i in range(0, len(missing_ids), 200):
-        chunk = missing_ids[i : i + 200]
+    def _fetch_chunk(chunk: list[int]) -> list[dict[str, Any]]:
         placeholders = ", ".join("?" for _ in chunk)
         args = [str(sid) for sid in chunk]
-        rows, ok = _run_student_master_select(
-            lambda inc, ph=placeholders, a=args: (
-                f"SELECT {_student_cols(inc)} FROM student_master WHERE student_id IN ({ph})",
-                a,
+        rows, _ok = _run_student_master_select(
+            lambda inc: (
+                f"SELECT {_student_cols(inc)} FROM student_master WHERE student_id IN ({placeholders})",
+                args,
             )
         )
-        if not ok:
-            continue
-        for row in rows:
-            fs = _row_to_fawry_student(row)
-            if fs:
-                fetched[fs.student_id] = fs
+        return rows
+
+    fetched: dict[int, FawryStudent] = {}
+    for row in _run_chunks(_fetch_chunk, missing_ids):
+        fs = _row_to_fawry_student(row)
+        if fs:
+            fetched[fs.student_id] = fs
 
     if fetched:
         now_done = time.monotonic()
@@ -809,9 +838,8 @@ def fetch_fawry_payments_by_refs(refs: list[str]) -> list[dict[str, Any]]:
     if not unique_refs:
         return []
     backend = get_auth_store()._backend
-    all_rows: list[dict[str, Any]] = []
-    for i in range(0, len(unique_refs), 200):
-        chunk = unique_refs[i : i + 200]
+
+    def _fetch_chunk(chunk: list[str]) -> list[dict[str, Any]]:
         placeholders = ", ".join("?" for _ in chunk)
         sql = f"""
             SELECT id, reference_number, payment_date, student_id, total_amount, net_amount,
@@ -821,14 +849,16 @@ def fetch_fawry_payments_by_refs(refs: list[str]) -> list[dict[str, Any]]:
             WHERE reference_number IN ({placeholders})
               AND COALESCE(id_status, '') = 'Valid'
               AND UPPER(COALESCE(payment_status, 'PAID')) = 'PAID'
+            ORDER BY id
         """
         try:
-            all_rows.extend(backend.query(sql, chunk))
+            return backend.query(sql, chunk)
         except Exception as exc:
             if _is_missing_table_error(exc):
                 return []
             raise
-    return all_rows
+
+    return _run_chunks(_fetch_chunk, unique_refs)
 
 
 def search_fawry_payment_refs(needle: str, limit: int = 500) -> list[str]:

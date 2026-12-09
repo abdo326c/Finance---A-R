@@ -233,7 +233,7 @@ def get_current_user(token: str = Depends(oauth2_scheme)) -> AuthUser:
         raise credentials_exception
 
     auth_store = get_auth_store()
-    login = auth_store.get_login_by_email(token_data.username.lower().strip())
+    login = auth_store.get_login_for_session(token_data.username.lower().strip())
     if login is None:
         raise credentials_exception
 

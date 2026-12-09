@@ -10,7 +10,15 @@ from api.auth import get_current_user, require_accountant, require_editor
 import fawry_bridge
 from helpers import bulk_insert_transactions, is_other_fees_mapping
 from helpers import normalize_currency
-from linked_payments import linked_fawry_refs
+from linked_payments import (
+    fawry_item_names,
+    fawry_mappings,
+    fawry_payment_amount,
+    fawry_reference_amount,
+    group_fawry_rows,
+    linked_fawry_refs,
+)
+from concurrency import in_background
 from models import PaymentLink, SystemConfig, Transaction, get_db, get_static_lookups, next_ref_block, write_audit
 
 logger = logging.getLogger(__name__)
@@ -26,16 +34,6 @@ def _parse_fawry_date(raw: Optional[str]) -> date:
         except ValueError:
             pass
     return date.today()
-
-
-def _fawry_amount(row: dict) -> float:
-    val = row.get("item_price")
-    if val is None:
-        val = row.get("total_amount")
-    try:
-        return round(float(val or 0.0), 2)
-    except (TypeError, ValueError):
-        return 0.0
 
 
 def _already_posted_refs(db: Session, refs: list[str]) -> set[str]:
@@ -194,9 +192,12 @@ def _preview(db: Session, f: FawryPreviewFilters) -> dict:
         max_amount=f.max_amount,
     )
 
-    posted_refs = _already_posted_refs(
-        db, [str(r.get("reference_number") or "").strip() for r in fawry_rows]
-    )
+    # The filters match item rows; a payment (reference) is shown with ALL its items,
+    # read here while the A/R checks below run.
+    matched_refs = list(group_fawry_rows(fawry_rows))
+    items_future = in_background(fawry_bridge.fetch_fawry_payments_by_refs, matched_refs) if matched_refs else None
+
+    posted_refs = _already_posted_refs(db, matched_refs)
     preview_sids = {
         int(str(row.get("student_id") or "").strip())
         for row in fawry_rows
@@ -212,10 +213,13 @@ def _preview(db: Session, f: FawryPreviewFilters) -> dict:
     legacy_refs = _legacy_blocked_refs(db, fawry_rows)
     already_synced_refs: list[str] = []
     migrated_refs: list[str] = []
-    for row in fawry_rows:
-        ref = str(row.get("reference_number") or "").strip()
-        if not ref:
-            continue
+    # One Fawry payment (reference) can hold several items, each its own row. It is
+    # listed once, with the total of its items, because it is linked as one payment.
+    items_by_ref = group_fawry_rows(items_future.result()) if items_future else {}
+    matched_by_ref = group_fawry_rows(fawry_rows)
+    for ref, matched_rows in matched_by_ref.items():
+        row = matched_rows[0]
+        item_rows = items_by_ref.get(ref) or matched_rows
         if ref in legacy_refs:
             migrated_refs.append(ref)
             continue
@@ -228,7 +232,7 @@ def _preview(db: Session, f: FawryPreviewFilters) -> dict:
         if not sid_str.isdigit():
             continue
         sid = int(sid_str)
-        amount = _fawry_amount(row)
+        amount = fawry_reference_amount(item_rows)
         if amount <= 0:
             continue
 
@@ -241,8 +245,16 @@ def _preview(db: Session, f: FawryPreviewFilters) -> dict:
             "payment_date": str(row.get("payment_date") or "")[:10],
             "amount": amount,
             "bank": str(row.get("bank") or "Fawry"),
-            "item_name": str(row.get("item_name") or ""),
-            "mapping": str(row.get("mapping") or ""),
+            "item_name": fawry_item_names(item_rows),
+            "mapping": fawry_mappings(item_rows),
+            "items": [
+                {
+                    "item_name": str(r.get("item_name") or ""),
+                    "mapping": str(r.get("mapping") or ""),
+                    "amount": fawry_payment_amount(r),
+                }
+                for r in item_rows
+            ],
             "is_settled": bool(row.get("is_settled")),
             "erp_batch_number": row.get("erp_batch_number"),
         })
@@ -296,24 +308,25 @@ def post_fawry_payments(
 
     posted_refs = _already_posted_refs(db, refs) | _legacy_blocked_refs(db, fawry_rows)
 
+    # One Fawry payment (reference) can hold several items, each its own row. It is
+    # linked once, for the total of its items.
+    by_ref = group_fawry_rows(fawry_rows)
     to_post = []
-    skipped_count = 0
-    seen_refs: set[str] = set()
-    for row in fawry_rows:
-        ref = str(row.get("reference_number") or "").strip()
-        if not ref or ref in seen_refs or ref in posted_refs:
+    skipped_count = len(set(refs) - by_ref.keys())
+    for ref, item_rows in by_ref.items():
+        row = item_rows[0]
+        if ref in posted_refs:
             skipped_count += 1
             continue
         sid_str = str(row.get("student_id") or "").strip()
         if not sid_str.isdigit():
             skipped_count += 1
             continue
-        amount = _fawry_amount(row)
+        amount = fawry_reference_amount(item_rows)
         if amount <= 0:
             skipped_count += 1
             continue
-        seen_refs.add(ref)
-        to_post.append((row, ref, int(sid_str), amount, _parse_fawry_date(row.get("payment_date"))))
+        to_post.append((item_rows, ref, int(sid_str), amount, _parse_fawry_date(row.get("payment_date"))))
 
     if not to_post:
         return {
@@ -326,7 +339,11 @@ def post_fawry_payments(
     # Respect Fawry Query closed accounting periods
     fawry_bridge.assert_periods_unlocked([item[4] for item in to_post])
 
-    auto_fee_count = sum(1 for row, *_ in to_post if is_other_fees_mapping(row.get("mapping")))
+    # Every Other Fees item gets its own matching fee invoice (its item name and price).
+    def _fee_items(item_rows):
+        return [r for r in item_rows if is_other_fees_mapping(r.get("mapping")) and fawry_payment_amount(r) > 0]
+
+    auto_fee_count = sum(len(_fee_items(item_rows)) for item_rows, *_ in to_post)
     batch_id = f"FAWRY-SYNC-{datetime.now().strftime('%y%m%d-%H%M%S')}"
     start_ref = next_ref_block(db, len(to_post) + auto_fee_count)
     ref_seq = start_ref
@@ -335,16 +352,17 @@ def post_fawry_payments(
     links = []
     total_amount = 0.0
     ensured_sids: set[int] = set()
-    for row, ref, sid, amount, entry_dt in to_post:
+    for item_rows, ref, sid, amount, entry_dt in to_post:
         if sid not in ensured_sids:
             fawry_bridge.ensure_ar_student_stub(db, sid)
             ensured_sids.add(sid)
 
-        item_name = str(row.get("item_name") or "").strip()
-        fee_ref = None
-        if is_other_fees_mapping(row.get("mapping")):
+        fee_refs = []
+        for fee_row in _fee_items(item_rows):
             # The matching fee CHARGE is A/R data, so it stays a ledger row.
             fee_ref = f"FEE-{ref_seq:06d}"
+            fee_refs.append(fee_ref)
+            item_name = str(fee_row.get("item_name") or "").strip()
             fee_txns.append(
                 Transaction(
                     reference_no=fee_ref,
@@ -353,7 +371,7 @@ def post_fawry_payments(
                     transaction_type="Other Fees",
                     description=item_name or "Other Fees",
                     hours_change=0.0,
-                    debit=amount,
+                    debit=fawry_payment_amount(fee_row),
                     credit=0.0,
                     currency=currency,
                     entry_date=entry_dt,
@@ -372,7 +390,7 @@ def post_fawry_payments(
                 term=req.term,
                 academic_year=req.year,
                 currency=currency,
-                fee_invoice_ref=fee_ref,
+                fee_invoice_ref=", ".join(fee_refs) or None,
                 batch_id=batch_id,
                 created_by=current_user.username,
             )

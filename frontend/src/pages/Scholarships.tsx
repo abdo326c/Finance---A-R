@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import axios from 'axios';
 import { useSearchParams } from 'react-router-dom';
 import { GraduationCap, Search, Plus, RefreshCw, Download, AlertTriangle, Info, Save, XCircle, Upload, Copy } from 'lucide-react';
@@ -121,17 +121,23 @@ function ManageTab({ lookups, canEdit = false, initialSid = '', showFlash }: Tab
     }
   }, [studentId, term, year, showFlash]);
 
+  // Auto-search once a whole student ID (6+ digits) is entered. `searched` is read
+  // without being a dependency, so the first result doesn't trigger a second search.
+  const searchedRef = useRef(searched);
+  useEffect(() => {
+    searchedRef.current = searched;
+  }, [searched]);
   useEffect(() => {
     const delayDebounceFn = setTimeout(() => {
-      if (studentId.length >= 3 && term && year) {
+      if (/^\d{6,}$/.test(studentId.trim()) && term && year) {
         void executeSearch();
-      } else if (!studentId && searched) {
+      } else if (!studentId && searchedRef.current) {
         setScholarships([]);
         setSearched(false);
       }
     }, 400);
     return () => clearTimeout(delayDebounceFn);
-  }, [studentId, term, year, searched, executeSearch]);
+  }, [studentId, term, year, executeSearch]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();

@@ -27,7 +27,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 import fawry_bridge  # noqa: E402
-from linked_payments import fawry_payment_amount, linked_fawry_refs  # noqa: E402
+from linked_payments import fawry_reference_amount, group_fawry_rows, linked_fawry_refs  # noqa: E402
 from models import PaymentLink, SessionLocal, Transaction, init_db  # noqa: E402
 
 
@@ -55,7 +55,8 @@ def main() -> int:
             return 0
 
         refs = [tx.pc_receipt_number[len("FAWRY:"):] for tx in copied]
-        fawry_rows = {str(r.get("reference_number") or "").strip(): r for r in fawry_bridge.fetch_fawry_payments_by_refs(refs)}
+        # A reference can hold several item rows; the payment is all of them.
+        fawry_rows = group_fawry_rows(fawry_bridge.fetch_fawry_payments_by_refs(refs))
         already = linked_fawry_refs(db, refs)
 
         convert, review = [], []
@@ -64,10 +65,10 @@ def main() -> int:
             row = fawry_rows.get(ref)
             if ref in already:
                 review.append((tx, "already linked; copied row is a duplicate"))
-            elif row is None:
+            elif not row:
                 review.append((tx, "not valid/paid in Fawry (missing or voided)"))
-            elif abs(fawry_payment_amount(row) - float(tx.credit or 0.0)) > 0.01:
-                review.append((tx, f"amount differs: Fawry {fawry_payment_amount(row):,.2f} vs A/R {tx.credit:,.2f}"))
+            elif abs(fawry_reference_amount(row) - float(tx.credit or 0.0)) > 0.01:
+                review.append((tx, f"amount differs: Fawry {fawry_reference_amount(row):,.2f} vs A/R {tx.credit:,.2f}"))
             else:
                 convert.append((tx, ref))
 

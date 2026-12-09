@@ -584,7 +584,11 @@ def get_active_academic_period(db) -> dict:
         .filter(SystemConfig.key.in_(["ACTIVE_ACADEMIC_YEAR", "ACTIVE_TERM"]))
         .all()
     )
-    cfg = {r.key: r.value for r in rows}
+    return active_period_from_config({r.key: r.value for r in rows})
+
+
+def active_period_from_config(cfg: dict) -> dict:
+    """Active period from already-loaded system_configs values (key -> value)."""
     raw_ay = cfg.get("ACTIVE_ACADEMIC_YEAR", "2025/2026")
     raw_term = str(cfg.get("ACTIVE_TERM", "Spring") or "Spring").strip()
     try:
@@ -605,9 +609,13 @@ DEFAULT_USD_TO_EGP = 50.0
 def get_usd_to_egp_rate(db) -> float:
     """Return configured positive USD -> EGP conversion rate from system_configs."""
     row = db.query(SystemConfig).filter(SystemConfig.key == "USD_TO_EGP").first()
-    if row and row.value is not None:
+    return usd_rate_from_config_value(row.value if row else None)
+
+
+def usd_rate_from_config_value(value) -> float:
+    if value is not None:
         try:
-            val = float(str(row.value).strip())
+            val = float(str(value).strip())
             if val > 0:
                 return val
         except ValueError:

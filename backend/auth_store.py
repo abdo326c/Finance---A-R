@@ -8,6 +8,8 @@ import hashlib
 import logging
 import os
 import secrets
+import threading
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -21,6 +23,22 @@ from sqlalchemy.engine import Engine
 from security import with_db_retry, with_db_write_retry
 
 logger = logging.getLogger(__name__)
+
+# How long an authenticated request may reuse the user's login/role row instead of
+# re-reading it from the Fawry Query DB. Changes made through this app clear it at
+# once; changes made elsewhere (the Fawry Query app) apply within this window.
+SESSION_CACHE_SECONDS = float(os.environ.get("AUTH_SESSION_CACHE_SECONDS", "20") or 0)
+
+
+def _invalidates_login_cache(fn):
+    def wrapper(self, *args, **kwargs):
+        try:
+            return fn(self, *args, **kwargs)
+        finally:
+            self.invalidate_login_cache()
+    wrapper.__name__ = fn.__name__
+    wrapper.__doc__ = fn.__doc__
+    return wrapper
 
 PRIMARY_ADMIN_EMAIL = os.environ.get("PRIMARY_ADMIN_EMAIL", "ammahmoud@nu.edu.eg").strip().lower()
 
@@ -355,6 +373,30 @@ class AuthStore:
         self._sso_table_ensured = False
         self._reset_table_ensured = False
         self._app_roles_ensured = False
+        self._login_cache: dict[str, tuple[float, LoginRecord]] = {}
+        self._login_cache_lock = threading.Lock()
+
+    def invalidate_login_cache(self) -> None:
+        with self._login_cache_lock:
+            self._login_cache.clear()
+
+    def get_login_for_session(self, email: str) -> Optional[LoginRecord]:
+        """get_login_by_email for per-request auth checks, cached for SESSION_CACHE_SECONDS."""
+        norm = str(email or "").strip().lower()
+        if SESSION_CACHE_SECONDS <= 0 or not norm:
+            return self.get_login_by_email(norm)
+        now = time.monotonic()
+        with self._login_cache_lock:
+            hit = self._login_cache.get(norm)
+            if hit and hit[0] > now:
+                return hit[1]
+        login = self.get_login_by_email(norm)
+        if login is not None:
+            with self._login_cache_lock:
+                if len(self._login_cache) > 2000:
+                    self._login_cache.clear()
+                self._login_cache[norm] = (time.monotonic() + SESSION_CACHE_SECONDS, login)
+        return login
 
     @property
     def is_remote_turso(self) -> bool:
@@ -582,6 +624,7 @@ class AuthStore:
                 [now_str, user_id],
             )
 
+    @_invalidates_login_cache
     def bump_token_version(self, email: str) -> int:
         norm = str(email or "").strip().lower()
         try:
@@ -600,6 +643,7 @@ class AuthStore:
                 return 0
             raise
 
+    @_invalidates_login_cache
     def update_password_and_bump(self, user_id: str, email: str, new_password_hash: str) -> int:
         norm = str(email or "").strip().lower()
         try:
@@ -724,6 +768,7 @@ class AuthStore:
         rows = self._backend.query("SELECT COUNT(*) AS cnt FROM app_users")
         return bool(rows and int(rows[0]["cnt"] or 0) > 0)
 
+    @_invalidates_login_cache
     def create_user(
         self,
         email: str,
@@ -769,6 +814,7 @@ class AuthStore:
         ])
         return user_id
 
+    @_invalidates_login_cache
     def update_user(
         self,
         user_id: str,

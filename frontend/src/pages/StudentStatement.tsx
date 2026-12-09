@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import axios from 'axios';
 import { useSearchParams } from 'react-router-dom';
 import { ArrowUpRight, Search, Download, FileText } from 'lucide-react';
 import './StudentStatement.css';
@@ -35,6 +36,10 @@ interface CurrencyTotals {
 
 type BalanceTone = 'due' | 'credit' | 'settled';
 
+// Auto-search only once the box holds a whole student ID (6+ digits). Partial IDs and
+// names are left to the autocomplete; Enter still searches any numeric ID.
+const isCompleteStudentId = (value: string) => /^\d{6,}$/.test(value.trim());
+
 const balanceToneOf = (net: number): BalanceTone =>
   net > 0.01 ? 'due' : net < -0.01 ? 'credit' : 'settled';
 
@@ -58,7 +63,7 @@ export default function StudentStatement() {
 
   const buildParams = useCallback(() => {
     const params: Record<string, string> = {};
-    if (sid) params.sid = sid;
+    if (/^\d+$/.test(sid.trim())) params.sid = sid.trim();
     if (sysRef) params.sys = sysRef;
     if (bankRef) params.bank = bankRef;
     if (term) params.terms = term;
@@ -66,42 +71,57 @@ export default function StudentStatement() {
     return params;
   }, [sid, sysRef, bankRef, term, year]);
 
+  // Only the latest search may update the page; an older one still in flight is cancelled.
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const hasSearchedRef = useRef(false);
+
+  useEffect(() => () => searchAbortRef.current?.abort(), []);
+
   const executeSearch = useCallback(async () => {
+    searchAbortRef.current?.abort();
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
     setLoading(true);
     setHasSearched(true);
+    hasSearchedRef.current = true;
     
     try {
       const response = await api.get('/api/statement/search', {
         params: buildParams(),
+        signal: controller.signal,
       });
       
       setTransactions(response.data.transactions);
       setCurrencyTotals(response.data.currency_totals || []);
     } catch (error: unknown) {
+      if (axios.isCancel(error) || controller.signal.aborted) return;
       console.error("Error fetching statement", error);
       setTransactions([]);
       toast.error(getApiErrorMessage(error, 'Failed to load statement transactions.'));
     } finally {
-      setLoading(false);
+      if (searchAbortRef.current === controller) setLoading(false);
     }
   }, [buildParams, toast]);
 
   useEffect(() => {
     const delayDebounceFn = setTimeout(() => {
-      if (sid.length >= 2 || sysRef.length >= 3 || bankRef.length >= 3) {
+      if (isCompleteStudentId(sid) || sysRef.length >= 3 || bankRef.length >= 3) {
         void executeSearch();
-      } else if (!sid && !sysRef && !bankRef && hasSearched) {
+      } else if (!sid && !sysRef && !bankRef && hasSearchedRef.current) {
+        searchAbortRef.current?.abort();
+        setLoading(false);
         setTransactions([]);
         setCurrencyTotals([]);
       }
     }, 400);
     return () => clearTimeout(delayDebounceFn);
-  }, [sid, sysRef, bankRef, term, year, hasSearched, executeSearch]);
+  }, [sid, sysRef, bankRef, term, year, executeSearch]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (sid || sysRef || bankRef) {
-      executeSearch();
+    const numericSid = /^\d+$/.test(sid.trim());
+    if (numericSid || sysRef || bankRef) {
+      void executeSearch();
     }
   };
 

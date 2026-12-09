@@ -56,22 +56,32 @@ export default function StudentAutocomplete({
       return;
     }
 
+    // Cancel the previous search when the text changes, so an older, slower answer
+    // can never replace the results for what is typed now.
+    const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setSearching(true);
       try {
         const res = await api.get<StudentOption[]>(
-          `/api/lookups/students/search?q=${encodeURIComponent(q)}`
+          `/api/lookups/students/search?q=${encodeURIComponent(q)}`,
+          { signal: controller.signal }
         );
         setResults(res.data);
         setOpen(res.data.length > 0);
       } catch {
-        setResults([]);
+        if (!controller.signal.aborted) setResults([]);
       } finally {
-        setSearching(false);
+        if (!controller.signal.aborted) setSearching(false);
       }
     }, 300);
 
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      if (!controller.signal.aborted) {
+        controller.abort();
+        setSearching(false);
+      }
+    };
   }, [value]);
 
   const handleSelect = (student: StudentOption) => {

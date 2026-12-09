@@ -11,11 +11,13 @@ from sqlalchemy.orm import Session
 
 from api.auth import get_current_user, require_admin
 import fawry_bridge
+from concurrency import in_background
 from config import VALID_COLLEGES, VALID_LEVELS, VALID_STATUSES, VALID_TERMS, get_dynamic_configs
 from helpers import (
     academic_year_label_to_tx_year,
+    active_period_from_config,
     get_active_academic_period,
-    get_usd_to_egp_rate,
+    usd_rate_from_config_value,
     infer_student_level,
     normalize_academic_year_label,
 )
@@ -70,11 +72,30 @@ def get_db_config_list(db: Session, key: str, default_list: List[str]) -> List[s
 def get_lookups(current_user=Depends(get_current_user), db: Session = Depends(get_db)):
     sch_map, db_colleges, db_years = with_db_retry(get_static_lookups)
 
-    colleges = get_db_config_list(db, "VALID_COLLEGES", VALID_COLLEGES if VALID_COLLEGES else db_colleges)
-    levels = get_db_config_list(db, "VALID_LEVELS", VALID_LEVELS)
-    terms = get_db_config_list(db, "VALID_TERMS", VALID_TERMS)
-    statuses = get_db_config_list(db, "VALID_STATUSES", VALID_STATUSES)
-    active_period = with_db_retry(lambda: get_active_academic_period(db))
+    # One read for every setting this page needs (was six separate round trips).
+    keys = [
+        "VALID_COLLEGES", "VALID_LEVELS", "VALID_TERMS", "VALID_STATUSES",
+        "ACTIVE_ACADEMIC_YEAR", "ACTIVE_TERM", "USD_TO_EGP",
+    ]
+    cfg = {
+        r.key: r.value
+        for r in with_db_retry(lambda: db.query(SystemConfig).filter(SystemConfig.key.in_(keys)).all())
+    }
+
+    def _cfg_list(key: str, default_list: List[str]) -> List[str]:
+        raw = cfg.get(key)
+        if raw is not None:
+            try:
+                return json.loads(raw)
+            except Exception as e:
+                logger.warning("Failed to parse config '%s' as JSON: %s", key, e)
+        return default_list
+
+    colleges = _cfg_list("VALID_COLLEGES", VALID_COLLEGES if VALID_COLLEGES else db_colleges)
+    levels = _cfg_list("VALID_LEVELS", VALID_LEVELS)
+    terms = _cfg_list("VALID_TERMS", VALID_TERMS)
+    statuses = _cfg_list("VALID_STATUSES", VALID_STATUSES)
+    active_period = active_period_from_config(cfg)
 
     years_set = {int(y) for y in (db_years or []) if y is not None}
     years_set.add(int(active_period["tx_year"]))
@@ -90,7 +111,7 @@ def get_lookups(current_user=Depends(get_current_user), db: Session = Depends(ge
         "active_academic_year": active_period["academic_year"],
         "active_term": active_period["term"],
         "active_tx_year": active_period["tx_year"],
-        "usd_to_egp": with_db_retry(lambda: get_usd_to_egp_rate(db)),
+        "usd_to_egp": usd_rate_from_config_value(cfg.get("USD_TO_EGP")),
     }
 
 
@@ -239,7 +260,19 @@ def delete_scholarship_type(id: int, current_user=Depends(require_admin), db: Se
 
 @router.get("/students/search")
 def search_students(q: str, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
-    fawry_matches = fawry_bridge.search_students(q, limit=20)
+    # The Fawry directory search runs while the A/R search below hits the other DB.
+    fawry_future = in_background(fawry_bridge.search_students, q, limit=20)
+    query = db.query(Student).filter(
+        or_(
+            cast(Student.id, String).ilike(f"%{q}%"),
+            Student.name.ilike(f"%{q}%"),
+            Student.arabic_name.ilike(f"%{q}%"),
+            Student.email.ilike(f"%{q}%"),
+            Student.personal_email.ilike(f"%{q}%"),
+        )
+    )
+    local_students = with_db_retry(lambda: query.limit(20).all())
+    fawry_matches = fawry_future.result()
     fawry_by_id = {fs.student_id: fs for fs in fawry_matches}
     by_id: dict[int, dict] = {}
 
@@ -252,17 +285,12 @@ def search_students(q: str, current_user=Depends(get_current_user), db: Session 
             "email": fs.email or f"student{fs.student_id}@nu.edu.eg",
         }
 
-    query = db.query(Student).filter(
-        or_(
-            cast(Student.id, String).ilike(f"%{q}%"),
-            Student.name.ilike(f"%{q}%"),
-            Student.arabic_name.ilike(f"%{q}%"),
-            Student.email.ilike(f"%{q}%"),
-            Student.personal_email.ilike(f"%{q}%"),
-        )
-    )
-    local_students = with_db_retry(lambda: query.limit(20).all())
     local_by_id = {s.id: s for s in local_students}
+
+    missing_fawry_ids = [s.id for s in local_students if s.id not in by_id]
+    extra_fawry_future = (
+        in_background(fawry_bridge.get_students_by_ids, missing_fawry_ids) if missing_fawry_ids else None
+    )
 
     missing_local_ids = [sid for sid in fawry_by_id if sid not in local_by_id]
     if missing_local_ids:
@@ -280,8 +308,7 @@ def search_students(q: str, current_user=Depends(get_current_user), db: Session 
             if not entry["college"] and local_s.college:
                 entry["college"] = local_s.college
 
-    missing_fawry_ids = [s.id for s in local_students if s.id not in by_id]
-    extra_fawry = fawry_bridge.get_students_by_ids(missing_fawry_ids) if missing_fawry_ids else {}
+    extra_fawry = extra_fawry_future.result() if extra_fawry_future else {}
     for s in local_students:
         if s.id not in by_id:
             merged = fawry_bridge.merge_student_view(s.id, s, extra_fawry)

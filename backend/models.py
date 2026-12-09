@@ -5,12 +5,14 @@
 # ─────────────────────────────────────────────
 import os
 import threading
+import time
 from sqlalchemy import (
     create_engine, Column, Integer, String, Float,
     ForeignKey, DateTime, Date, Boolean, LargeBinary, Index, text, event
 )
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
-from sqlalchemy.pool import NullPool
+from sqlalchemy.pool import NullPool, QueuePool
+from sqlalchemy import exc as sa_exc
 from sqlalchemy.sql import func
 from sqlalchemy.sql.dml import Delete, Insert, Update
 from sqlalchemy.sql.elements import TextClause
@@ -86,6 +88,25 @@ def _resolve_db_config():
 DB_URL, IS_TURSO, IS_LOCAL_SQLITE, TURSO_AUTH_TOKEN = _resolve_db_config()
 
 # ── Engine ────────────────────────────────────
+# Turso drops an idle HTTP stream after ~10 s, so a pooled connection that sat
+# idle longer than this is thrown away and reopened instead of being reused.
+_TURSO_MAX_IDLE_SECONDS = float(os.environ.get("TURSO_POOL_MAX_IDLE_SECONDS", "6") or 6)
+
+
+def _install_idle_guard(eng, max_idle_s: float) -> None:
+    @event.listens_for(eng, "checkin")
+    def _mark_checkin(_dbapi_connection, connection_record):
+        connection_record.info["_checked_in_at"] = time.monotonic()
+
+    @event.listens_for(eng, "checkout")
+    def _drop_if_idle(_dbapi_connection, connection_record, _connection_proxy):
+        last = connection_record.info.get("_checked_in_at")
+        if last is not None and (time.monotonic() - last) > max_idle_s:
+            connection_record.info.pop("_checked_in_at", None)
+            # The pool discards this connection and opens a fresh one.
+            raise sa_exc.DisconnectionError("idle Turso connection recycled")
+
+
 @lru_cache(maxsize=1)
 def get_db_engine():
     if os.environ.get("TURSO_HTTP_SCHEMA_ONLY") == "1":
@@ -94,7 +115,19 @@ def get_db_engine():
     if is_turso:
         try:
             connect_args = {"auth_token": turso_token} if turso_token else {}
-            eng = create_engine(db_url, connect_args=connect_args, poolclass=NullPool)
+            if os.environ.get("TURSO_NULLPOOL", "").strip() == "1":
+                eng = create_engine(db_url, connect_args=connect_args, poolclass=NullPool)
+            else:
+                # Reuse connections so each request doesn't pay a fresh TLS handshake to Turso.
+                eng = create_engine(
+                    db_url,
+                    connect_args=connect_args,
+                    poolclass=QueuePool,
+                    pool_size=8,
+                    max_overflow=16,
+                    pool_recycle=300,
+                )
+                _install_idle_guard(eng, _TURSO_MAX_IDLE_SECONDS)
 
             @event.listens_for(eng, "connect")
             def _set_turso_busy_timeout(dbapi_connection, connection_record):
@@ -614,10 +647,36 @@ def run_migrations():
         print(f"Note: Database auto-migration alert: {e}")
 
 
+def _ensure_declared_indexes():
+    """create_all only builds indexes together with a new table, so an index declared
+    after its table already existed was never created. Add any that are missing
+    (one catalog read; SQLite/libSQL only)."""
+    if engine.dialect.name != "sqlite":
+        return
+    try:
+        with engine.connect() as conn:
+            existing = {r[0] for r in conn.execute(text("SELECT name FROM sqlite_master WHERE type = 'index'"))}
+        missing = [
+            idx for table in Base.metadata.sorted_tables for idx in table.indexes
+            if idx.name and idx.name not in existing
+        ]
+    except Exception as e:
+        print(f"Note: index check skipped: {e}")
+        return
+    for idx in missing:
+        try:
+            with engine.begin() as conn:
+                idx.create(conn, checkfirst=False)
+            print(f"Created missing index {idx.name}")
+        except Exception as e:
+            print(f"Note: could not create index {idx.name}: {e}")
+
+
 def init_db():
     """Explicitly create schema tables/indexes and apply additive column migrations."""
     Base.metadata.create_all(engine)
     run_migrations()
+    _ensure_declared_indexes()
     from auth_store import get_auth_store
     get_auth_store().init_schema()
 

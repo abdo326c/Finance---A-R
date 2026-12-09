@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import axios from 'axios';
 import { RefreshCw, CheckCircle2, Lock, AlertCircle, Send, Search, Filter, ListFilter, X } from 'lucide-react';
 import './FawryLiveSync.css';
 import { api, BULK_TIMEOUT_MS } from '../utils/api';
@@ -31,6 +32,8 @@ interface PendingPayment {
   mapping: string;
   is_settled: boolean;
   erp_batch_number: string | null;
+  // One Fawry payment can hold several items; `amount` is their total.
+  items?: { item_name: string; mapping: string; amount: number }[];
 }
 
 interface TextFilters {
@@ -151,17 +154,17 @@ export default function FawryLiveSync() {
       .filter(v => v.trim()).length + (startDate || endDate ? 1 : 0);
   const hasUnappliedChanges = JSON.stringify(draft) !== JSON.stringify(applied);
 
+  // Only the newest load may fill the table: applying a filter cancels a slower,
+  // older load (e.g. the unfiltered first load) so it can't overwrite the result.
+  const loadAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => loadAbortRef.current?.abort(), []);
+
   const loadStatusAndPreview = useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     setLoadingPreview(true);
     try {
-      const statusRes = await api.get<SyncStatus>('/api/fawry-sync/status');
-      setStatus(statusRes.data);
-      if (!statusRes.data.connected) {
-        setPending([]);
-        setSelectedRefs(new Set());
-        return;
-      }
-
       const body = {
         settled_only: settledOnly,
         mapping,
@@ -177,7 +180,9 @@ export default function FawryLiveSync() {
         max_amount: toAmount(applied.maxAmount),
       };
 
-      const prevRes = await api.post<{
+      // Status and preview are independent, so they load side by side.
+      const statusPromise = api.get<SyncStatus>('/api/fawry-sync/status', { signal: controller.signal });
+      const previewPromise = api.post<{
         connected: boolean;
         pending: PendingPayment[];
         already_synced_count: number;
@@ -186,7 +191,16 @@ export default function FawryLiveSync() {
         unmatched_refs?: string[];
         migrated_count?: number;
         migrated_refs?: string[];
-      }>('/api/fawry-sync/preview', body, { timeout: BULK_TIMEOUT_MS });
+      }>('/api/fawry-sync/preview', body, { timeout: BULK_TIMEOUT_MS, signal: controller.signal });
+      const [statusRes, prevRes] = await Promise.all([statusPromise, previewPromise]);
+      if (controller.signal.aborted) return;
+
+      setStatus(statusRes.data);
+      if (!statusRes.data.connected) {
+        setPending([]);
+        setSelectedRefs(new Set());
+        return;
+      }
 
       const rows = prevRes.data.pending || [];
       setPending(rows);
@@ -200,9 +214,10 @@ export default function FawryLiveSync() {
         migrated: prevRes.data.migrated_refs || [],
       });
     } catch (err: unknown) {
+      if (axios.isCancel(err) || controller.signal.aborted) return;
       toast.error(getApiErrorMessage(err, 'Failed to load Student Payments Database payments.'));
     } finally {
-      setLoadingPreview(false);
+      if (loadAbortRef.current === controller) setLoadingPreview(false);
     }
   }, [applied, endDate, mapping, settledOnly, startDate, toast]);
 
@@ -584,8 +599,8 @@ export default function FawryLiveSync() {
                 </tr>
               </thead>
               <tbody>
-                {pending.map(p => (
-                  <tr key={p.reference_number}>
+                {pending.map((p, i) => (
+                  <tr key={`${p.reference_number}-${i}`}>
                     <td>
                       <input
                         type="checkbox"
@@ -599,7 +614,16 @@ export default function FawryLiveSync() {
                     <td className="numeric">{p.student_id}</td>
                     <td>{p.student_name}</td>
                     <td>{p.college || '—'}</td>
-                    <td>{p.bank}{p.item_name ? ` · ${p.item_name}` : ''}</td>
+                    <td
+                      title={(p.items?.length ?? 0) > 1
+                        ? p.items!.map(it => `${it.item_name || it.mapping}: ${it.amount.toLocaleString(undefined, { maximumFractionDigits: 2 })}`).join('\n')
+                        : undefined}
+                    >
+                      {p.bank}{p.item_name ? ` · ${p.item_name}` : ''}
+                      {(p.items?.length ?? 0) > 1 && (
+                        <span className="badge badge-info fls-items-badge">{p.items!.length} items</span>
+                      )}
+                    </td>
                     <td className="numeric" style={{ textAlign: 'right', fontWeight: 600 }}>
                       {p.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </td>

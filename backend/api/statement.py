@@ -10,7 +10,8 @@ from models import get_db, Transaction, Student
 from api.auth import get_current_user
 from auth_store import has_min_role
 import fawry_bridge
-from linked_payments import get_linked_payments
+from linked_payments import filter_by_entry_date, query_links, resolve_links
+from concurrency import in_background
 from export_utils import dataframe_to_compressed_excel
 from security import escape_pdf_text, safe_filename, sanitize_dataframe_for_excel
 
@@ -192,38 +193,95 @@ def _build_statement_base_query(
     return q
 
 
-def _linked_statement_rows(db, sid=None, sys=None, bank=None, start_date=None, end_date=None, terms=None, years=None):
-    """Live Fawry payments (via payment_links) matching the statement filters, as
-    (LinkedPayment, Student|None) pairs shaped like the SQL rows."""
+_MAX_ROWS = 5000
+
+
+def _start_linked_payments(db, sid=None, sys=None, bank=None, start_date=None, end_date=None, terms=None, years=None):
+    """Look up the payment_links rows now (A/R DB) and read the matching live Fawry
+    payments on a worker thread. Returns a future of [LinkedPayment], or None when
+    the filters can't match linked payments."""
     if not (sid or sys or bank):
-        return []
+        return None
     fawry_refs = None
     if bank:
         fawry_refs = fawry_bridge.search_fawry_payment_refs(bank)
         if not fawry_refs:
-            return []
-    has_range = bool(start_date and end_date)
-    payments = get_linked_payments(
+            return None
+    links = query_links(
         db,
         student_ids=[sid] if sid else None,
         terms=terms,
         years=years,
-        start_date=start_date if has_range else None,
-        end_date=end_date if has_range else None,
         ref_like=sys or None,
         fawry_refs=fawry_refs,
     )
-    if not payments:
-        return []
-    ids = {p.student_id for p in payments}
-    students = {st.id: st for st in db.query(Student).filter(Student.id.in_(ids)).all()}
-    return [(p, students.get(p.student_id)) for p in payments]
+    if not links:
+        return None
+    has_range = bool(start_date and end_date)
+    return in_background(
+        lambda: filter_by_entry_date(
+            resolve_links(links),
+            start_date if has_range else None,
+            end_date if has_range else None,
+        )
+    )
 
 
 def _entry_sort_key(pair):
     tx = pair[0]
     d = tx.entry_date
     return (d.isoformat() if hasattr(d, "isoformat") else str(d or ""), tx.reference_no or "")
+
+
+def _collect_statement(db, sid=None, sys=None, bank=None, start_date=None, end_date=None, terms=None, years=None):
+    """Statement rows (A/R charges + live Fawry payments) and the student directory.
+
+    Returns (rows, currency_totals, total_count, fawry_dir). The Fawry reads run in
+    parallel with the A/R queries so the request costs ~2 round trips, not ~7.
+    """
+    dir_future = in_background(fawry_bridge.get_students_by_ids, [sid]) if sid else None
+    payments_future = _start_linked_payments(db, sid, sys, bank, start_date, end_date, terms, years)
+
+    base_q = _build_statement_base_query(db, sid, sys, bank, start_date, end_date, terms, years)
+    ar_rows = list(base_q.order_by(Transaction.entry_date.asc()).limit(_MAX_ROWS + 1).all())
+
+    if len(ar_rows) > _MAX_ROWS:
+        # Too many rows to total in Python; let the DB aggregate the full match.
+        agg_rows = base_q.with_entities(
+            Transaction.currency,
+            func.count(Transaction.id).label("cnt"),
+            func.coalesce(func.sum(Transaction.debit), 0.0).label("td"),
+            func.coalesce(func.sum(Transaction.credit), 0.0).label("tc"),
+        ).group_by(Transaction.currency).all()
+        ar_count = sum(int(r.cnt or 0) for r in agg_rows)
+        ar_pairs = [(r.currency, r.td, r.tc) for r in agg_rows]
+        ar_rows = ar_rows[:_MAX_ROWS]
+    else:
+        ar_count = len(ar_rows)
+        ar_pairs = [(t.currency, t.debit, t.credit) for t, _ in ar_rows]
+
+    payments = payments_future.result() if payments_future else []
+    linked_rows = []
+    if payments:
+        students = {s.id: s for _, s in ar_rows if s is not None}
+        missing = {p.student_id for p in payments} - students.keys()
+        if missing:
+            students.update({st.id: st for st in db.query(Student).filter(Student.id.in_(missing)).all()})
+        linked_rows = [(p, students.get(p.student_id)) for p in payments]
+
+    total_count = ar_count + len(linked_rows)
+    currency_totals = _currency_totals(ar_pairs + [(p.currency, p.debit, p.credit) for p, _ in linked_rows])
+
+    rows = ar_rows + linked_rows
+    rows.sort(key=_entry_sort_key)
+    rows = rows[:_MAX_ROWS]
+
+    ids = {t.student_id for t, _ in rows}
+    if dir_future is not None and ids <= {sid}:
+        fawry_dir = dir_future.result()
+    else:
+        fawry_dir = fawry_bridge.get_students_by_ids(ids)
+    return rows, currency_totals, total_count, fawry_dir
 
 
 def get_transactions_query(
@@ -236,11 +294,8 @@ def get_transactions_query(
     terms: Optional[List[str]] = Query(None),
     years: Optional[List[int]] = Query(None)
 ):
-    q = _build_statement_base_query(db, sid, sys, bank, start_date, end_date, terms, years)
-    rows = list(q.order_by(Transaction.entry_date.asc()).limit(5000).all())
-    rows += _linked_statement_rows(db, sid, sys, bank, start_date, end_date, terms, years)
-    rows.sort(key=_entry_sort_key)
-    return rows[:5000]
+    rows, _, _, _ = _collect_statement(db, sid, sys, bank, start_date, end_date, terms, years)
+    return rows
 
 
 @router.get("/search")
@@ -255,27 +310,12 @@ def search_statement(
     current_user = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    base_q = _build_statement_base_query(db, sid, sys, bank, start_date, end_date, terms, years)
-    agg_rows = base_q.with_entities(
-        Transaction.currency,
-        func.count(Transaction.id).label("cnt"),
-        func.coalesce(func.sum(Transaction.debit), 0.0).label("td"),
-        func.coalesce(func.sum(Transaction.credit), 0.0).label("tc"),
-    ).group_by(Transaction.currency).all()
-    linked_rows = _linked_statement_rows(db, sid, sys, bank, start_date, end_date, terms, years)
-    total_count = sum(int(r.cnt or 0) for r in agg_rows) + len(linked_rows)
-    currency_totals = _currency_totals(
-        [(r.currency, r.td, r.tc) for r in agg_rows]
-        + [(p.currency, p.debit, p.credit) for p, _ in linked_rows]
+    rows, currency_totals, total_count, fawry_dir = _collect_statement(
+        db, sid, sys, bank, start_date, end_date, terms, years
     )
 
-    rows = list(base_q.order_by(Transaction.entry_date.asc()).limit(5000).all()) + linked_rows
-    rows.sort(key=_entry_sort_key)
-    rows = rows[:5000]
-    
     results = []
     is_staff = has_min_role(current_user.role, "operator")
-    fawry_dir = fawry_bridge.get_students_by_ids({t.student_id for t, _ in rows})
     for t, s in rows:
         merged = fawry_bridge.merge_student_view(t.student_id, s, fawry_dir)
         row = {
@@ -293,7 +333,7 @@ def search_statement(
 
     return {
         "transactions": results,
-        "truncated": total_count > 5000,
+        "truncated": total_count > _MAX_ROWS,
         "total_count": total_count,
         # One entry per currency present; balances are never netted across currencies.
         "currency_totals": currency_totals,
@@ -315,12 +355,12 @@ def download_statement_pdf(
     if not sid:
         raise HTTPException(status_code=400, detail="Student ID is required to generate a PDF statement.")
         
-    rows = get_transactions_query(db, sid, sys, bank, start_date, end_date, terms, years)
+    rows, _, _, fawry_dir = _collect_statement(db, sid, sys, bank, start_date, end_date, terms, years)
     if not rows:
         raise HTTPException(status_code=404, detail="No transactions found")
         
     totals = _currency_totals((t.currency, t.debit, t.credit) for t, _ in rows)
-    merged_first = fawry_bridge.merge_student_view(sid, rows[0][1])
+    merged_first = fawry_bridge.merge_student_view(sid, rows[0][1], fawry_dir)
     student_name = merged_first["name"]
     student_college = merged_first["college"] or "---"
     student_level = merged_first.get("level")
@@ -347,12 +387,11 @@ def download_statement_excel(
     current_user = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    rows = get_transactions_query(db, sid, sys, bank, start_date, end_date, terms, years)
+    rows, totals, _, fawry_dir = _collect_statement(db, sid, sys, bank, start_date, end_date, terms, years)
     if not rows:
         raise HTTPException(status_code=404, detail="No transactions found")
         
     is_staff = has_min_role(current_user.role, "operator")
-    fawry_dir = fawry_bridge.get_students_by_ids({t.student_id for t, _ in rows})
     data = []
     for t, s in rows:
         merged = fawry_bridge.merge_student_view(t.student_id, s, fawry_dir)
@@ -370,7 +409,7 @@ def download_statement_excel(
         
     df = pd.DataFrame(data)
     
-    for tot in _currency_totals((t.currency, t.debit, t.credit) for t, _ in rows):
+    for tot in totals:
         total_row = {col: "" for col in df.columns}
         total_row.update({
             "Description": f"TOTALS ({tot['currency']}) | Balance {tot['net_balance']:,.2f}",

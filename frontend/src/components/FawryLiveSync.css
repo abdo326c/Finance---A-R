@@ -60,3 +60,9 @@
   font-size: 0.82rem;
   resize: vertical;
 }
+
+.fls-items-badge {
+  margin-left: 6px;
+  font-size: 0.7rem;
+  vertical-align: middle;
+}
