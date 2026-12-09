@@ -1871,3 +1871,253 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
         # GET keeps working for the old client
         r_get = self.client.get("/api/fawry-sync/preview?mapping=Tuition", headers=admin_hdr)
         self.assertEqual(r_get.status_code, 200, r_get.content)
+
+    def test_16_sponsor_accounts(self):
+        admin_hdr = self._auth_header("policy_admin@nu.edu.eg", "AdminPass123!")
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+        import datetime as _dt
+
+        # Operators can read but not create sponsors
+        self.assertEqual(self.client.post("/api/sponsors", headers=editor_hdr, json={"name": "Acme Corp"}).status_code, 403)
+        r = self.client.post("/api/sponsors", headers=admin_hdr,
+                             json={"name": "Acme Corp", "sponsor_type": "Corporate", "contact_name": "HR"})
+        self.assertEqual(r.status_code, 200, r.content)
+        sp_id = r.json()["id"]
+        self.assertEqual(self.client.post("/api/sponsors", headers=admin_hdr, json={"name": "acme corp"}).status_code, 409)
+
+        sid = 963001
+        with SessionLocal() as db:
+            st_type = db.query(ScholarshipType).filter_by(name="Sponsor Share").first()
+            if st_type is None:
+                st_type = ScholarshipType(name="Sponsor Share")
+                db.add(st_type)
+                db.flush()
+            db.add(Student(id=sid, name="Sponsored Student", level="PG", college="MOT",
+                           is_sponsored=True, sponsor_name="Acme Corp", price_per_hr=0.0))
+            db.add(Transaction(reference_no="SCH-SP0001", batch_id="T16", student_id=sid,
+                               scholarship_type_id=st_type.id, transaction_type="Bulk Scholarships",
+                               description="Sponsor Share (40.0%)", debit=0.0, credit=5000.0, currency="EGP",
+                               entry_date=_dt.date(2026, 10, 1), term="Fall", academic_year=2026))
+            db.commit()
+
+        unb = self.client.get(f"/api/sponsors/{sp_id}/unbilled-shares?term=Fall&academic_year=2026", headers=editor_hdr).json()
+        self.assertEqual([x["source_ref"] for x in unb["rows"]], ["SCH-SP0001"])
+        self.assertEqual(unb["totals"], {"EGP": 5000.0})
+
+        r = self.client.post(f"/api/sponsors/{sp_id}/bill-shares", headers=admin_hdr, json={"term": "Fall", "academic_year": 2026})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()["posted_count"], 1)
+        # The same share can never be billed twice
+        self.assertEqual(self.client.post(f"/api/sponsors/{sp_id}/bill-shares", headers=admin_hdr,
+                                          json={"term": "Fall", "academic_year": 2026}).status_code, 400)
+
+        def bal():
+            lst = self.client.get("/api/sponsors", headers=editor_hdr).json()
+            return next(s for s in lst if s["id"] == sp_id)["balances"]["EGP"]["balance"]
+
+        self.assertEqual(bal(), 5000.0)
+        self.assertEqual(self.client.post(f"/api/sponsors/{sp_id}/payments", headers=admin_hdr, json={
+            "amount": 3000, "currency": "EGP", "entry_date": "2026-11-01", "external_ref": "CHQ-77"}).status_code, 200)
+        self.assertEqual(bal(), 2000.0)
+        self.assertEqual(self.client.post(f"/api/sponsors/{sp_id}/charges", headers=admin_hdr, json={
+            "student_id": sid, "amount": 1000, "currency": "EGP", "term": "Fall", "academic_year": 2026,
+            "entry_date": "2026-11-02"}).status_code, 200)
+        r_adj = self.client.post(f"/api/sponsors/{sp_id}/adjustments", headers=admin_hdr, json={
+            "amount": -500, "currency": "EGP", "entry_date": "2026-11-03", "description": "Agreed discount"})
+        self.assertEqual(r_adj.status_code, 200, r_adj.content)
+        self.assertEqual(bal(), 2500.0)
+
+        det = self.client.get(f"/api/sponsors/{sp_id}", headers=editor_hdr).json()
+        self.assertEqual(len(det["entries"]), 4)
+        row = next(s for s in det["students"] if s["student_id"] == sid)
+        self.assertEqual(row["charged"], 6000.0)  # adjustment above has no student
+        self.assertEqual(row["paid"], 0.0)
+        self.assertTrue(row["currently_linked"])
+
+        # The student's own statement is untouched by sponsor postings
+        stmt = self.client.get(f"/api/statement/search?sid={sid}", headers=editor_hdr).json()
+        self.assertEqual({t["currency"]: t for t in stmt["currency_totals"]}["EGP"]["net_balance"], -5000.0)
+
+        # Renaming keeps students linked; statement export works; only admins delete entries
+        self.assertEqual(self.client.put(f"/api/sponsors/{sp_id}", headers=admin_hdr,
+                                         json={"name": "Acme Corporation", "sponsor_type": "Corporate"}).status_code, 200)
+        with SessionLocal() as db:
+            self.assertEqual(db.get(Student, sid).sponsor_name, "Acme Corporation")
+        x = self.client.get(f"/api/sponsors/{sp_id}/statement.xlsx", headers=editor_hdr)
+        self.assertEqual(x.status_code, 200, x.content[:200])
+        ref = r_adj.json()["reference_no"]
+        self.assertEqual(self.client.delete(f"/api/sponsors/transactions/{ref}", headers=editor_hdr).status_code, 403)
+        self.assertEqual(self.client.delete(f"/api/sponsors/transactions/{ref}", headers=admin_hdr).status_code, 200)
+        self.assertEqual(bal(), 3000.0)
+
+    def test_17_pg_history_migration_and_fawry_guard(self):
+        admin_hdr = self._auth_header("policy_admin@nu.edu.eg", "AdminPass123!")
+        import datetime as _dt
+        import migrate_pg_legacy as mig
+        from models import Sponsor, SponsorTransaction, SystemConfig
+
+        sid = 964001
+        D = _dt.datetime
+
+        def row(fy, party, sponsor, when, term, cat, desc, ref, debit, credit):
+            return {"Fiscal Year": fy, "FY Start": int(fy[:4]), "Party": party, "Student ID": sid,
+                    "Full Name": "Mig Student", "Sponsor Name": sponsor, "Date": when, "Sort": 1, "Term": term,
+                    "Category": cat, "Description": desc, "Reference": ref, "Currency": "EGP",
+                    "Debit": debit, "Credit": credit}
+
+        ledger = pd.DataFrame([
+            row("2025-2026", "Student", None, D(2025, 10, 1), "Fall 2025", "Tuition",
+                "Tuition Fall 2025 - 6 cr. hrs (2 remedial)", None, 18000.0, 0.0),
+            row("2025-2026", "Student", "Globex", D(2025, 10, 1), "Fall 2025", "Sponsor Share",
+                "Covered by sponsor Globex 40% - Fall 2025", None, 0.0, 7200.0),
+            row("2025-2026", "Sponsor", "Globex", D(2025, 10, 1), "Fall 2025", "Sponsor Share",
+                "Student 964001 - Fall 2025 (40% of 18,000)", None, 7200.0, 0.0),
+            row("2025-2026", "Student", None, D(2025, 11, 1), None, "Payment",
+                "Payment Tuition - Fawry", "9799000001", 0.0, 5000.0),
+            row("2025-2026", "Student", None, D(2026, 2, 1), None, "Payment",
+                "Payment Tuition - History", "abc123hash1", 0.0, 1000.0),
+            row("2026-2027", "Student", None, D(2026, 10, 1), "Fall 2026", "Tuition",
+                "Tuition Fall 2026 - 3 cr. hrs", None, 9000.0, 0.0),
+        ])
+        students = pd.DataFrame([{"Student ID": sid, "Full Name": "Mig Student", "College": "ITCS", "Degree": "Master",
+                                  "Department": "x", "Nationality": "EG", "Status": "Active", "Source": "x",
+                                  "Student Currency": "EGP"}])
+        src = os.path.join(tempfile.mkdtemp(), "PG AR Reports.xlsx")
+        with pd.ExcelWriter(src, engine="openpyxl") as xw:
+            ledger.to_excel(xw, sheet_name="Ledger", index=False)
+            students.to_excel(xw, sheet_name="PG Students", index=False)
+        review = os.path.join(tempfile.mkdtemp(), "review.xlsx")
+
+        with patch_argv(["mig", "--source", src, "--review-file", review, "--dry-run"]):
+            self.assertEqual(mig.main(), 0)
+        with SessionLocal() as db:
+            self.assertEqual(db.query(Transaction).filter_by(student_id=sid).count(), 0)
+
+        with patch_argv(["mig", "--source", src, "--review-file", review]):
+            self.assertEqual(mig.main(), 0)
+        with SessionLocal() as db:
+            rows = db.query(Transaction).filter_by(student_id=sid).all()
+            self.assertEqual(len(rows), 4)  # the Fall 2026 row is not migrated
+            self.assertAlmostEqual(sum(r.debit - r.credit for r in rows), 18000 - 7200 - 5000 - 1000)
+            inv = next(r for r in rows if r.transaction_type == "Invoice")
+            self.assertEqual((inv.term, inv.academic_year, inv.hours_change, inv.remedial_hours_change),
+                             ("Fall", 2025, 6.0, 2.0))
+            pays = sorted(r.pc_receipt_number for r in rows if r.transaction_type == "Payment Receipt")
+            self.assertEqual(pays, ["PGMIG:9799000001", "PGMIG:abc123hash1"])
+            self.assertEqual({r.term for r in rows if r.transaction_type == "Payment Receipt"}, {"Fall", "Spring"})
+            st = db.get(Student, sid)
+            self.assertEqual((st.name, st.college, st.sponsor_name), ("Mig Student", "IT_CS", "Globex"))
+            sp = db.query(Sponsor).filter_by(name="Globex").one()
+            charge = db.query(SponsorTransaction).filter_by(sponsor_id=sp.id).one()
+            share = next(r for r in rows if r.transaction_type == "Discount")
+            self.assertEqual((charge.debit, charge.source_ref), (7200.0, share.reference_no))
+            self.assertEqual(db.get(SystemConfig, "LEGACY_CUTOVER_DATE").value, "2026-09-01")
+
+        # Running it again is refused
+        with patch_argv(["mig", "--source", src, "--review-file", review]):
+            self.assertEqual(mig.main(), 1)
+
+        # Fawry Live Sync must not link migrated history again
+        fb = get_auth_store()._backend
+        fb.execute_write("INSERT OR IGNORE INTO student_master (student_id, full_name, college) VALUES (?, ?, ?)",
+                         [str(sid), "Mig Student", "ITCS"])
+        for ref, day in (("9799000001", "2025-11-01"),   # same reference as a migrated payment
+                         ("9799000002", "2026-02-01"),   # before the cut-over, old system had it under a bank ref
+                         ("9799000003", "2026-10-05")):  # after the cut-over: allowed
+            fb.execute_write(
+                "INSERT INTO transactions (reference_number, payment_date, student_id, total_amount, net_amount, "
+                "payment_status, item_name, item_price, mapping, bank, id_status, is_settled) "
+                "VALUES (?, ?, ?, 1000, 1000, 'PAID', 'Tuition', 1000, 'Tuition', 'NUADIB64', 'Valid', 1)",
+                [ref, day, str(sid)],
+            )
+        fawry_bridge.invalidate_student_cache()
+        prev = self.client.post("/api/fawry-sync/preview", headers=admin_hdr, json={
+            "mapping": "All", "student_ids": [str(sid)],
+            "reference_numbers": ["9799000001", "9799000002", "9799000003"]}).json()
+        self.assertEqual([p["reference_number"] for p in prev["pending"]], ["9799000003"])
+        self.assertEqual(prev["migrated_count"], 2)
+        self.assertEqual(prev["migrated_refs"], ["9799000001", "9799000002"])
+        self.assertEqual(prev["unmatched_refs"], [])
+        r = self.client.post("/api/fawry-sync/post", headers=admin_hdr, json={
+            "term": "Fall", "year": 2026, "reference_numbers": ["9799000001", "9799000002", "9799000003"]})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()["posted_count"], 1)
+        with SessionLocal() as db:
+            self.assertEqual(db.query(PaymentLink).filter_by(student_id=sid).count(), 1)
+
+    def test_18_fall2026_alignment_with_old_system(self):
+        import datetime as _dt
+        import align_fall2026 as al
+
+        with SessionLocal() as db:
+            types = {}
+            for name in ("Sponsor Share", "NU Share", "Individual/Merit"):
+                t = db.query(ScholarshipType).filter_by(name=name).first()
+                if t is None:
+                    t = ScholarshipType(name=name)
+                    db.add(t)
+                    db.flush()
+                types[name] = t.id
+            for sid in (965001, 965002, 965003):
+                db.add(Student(id=sid, name=f"Align {sid}", level="PG", college="BBA", price_per_hr=0.0))
+            d = _dt.date(2026, 12, 5)
+            rows = [
+                # 965001: tuition too high in new system
+                ("INV-AL0001", 965001, None, 21000.0, 0.0, 6.0),
+                # 965002: wrong scholarship type / amount
+                ("INV-AL0002", 965002, None, 31500.0, 0.0, 9.0),
+                ("SCH-AL0003", 965002, types["Individual/Merit"], 0.0, 3150.0, 0.0),
+                # 965003: already matches
+                ("INV-AL0004", 965003, None, 9000.0, 0.0, 3.0),
+            ]
+            for ref, sid, tid, dr, cr, h in rows:
+                db.add(Transaction(reference_no=ref, batch_id="T18", student_id=sid, scholarship_type_id=tid,
+                                   transaction_type="Invoice" if ref.startswith("INV") else "Discount",
+                                   description="x", debit=dr, credit=cr, currency="EGP", hours_change=h,
+                                   entry_date=d, term="Fall", academic_year=2026))
+            db.commit()
+
+        def lr(sid, cat, desc, dr, cr, sponsor=None):
+            return {"Fiscal Year": "2026-2027", "FY Start": 2026, "Party": "Student", "Student ID": sid,
+                    "Full Name": "x", "Sponsor Name": sponsor, "Date": _dt.datetime(2026, 10, 1), "Sort": 1,
+                    "Term": "Fall 2026", "Category": cat, "Description": desc, "Reference": None,
+                    "Currency": "EGP", "Debit": dr, "Credit": cr, "Self Settled": False}
+
+        ledger = pd.DataFrame([
+            lr(965001, "Tuition", "Tuition Fall 2026 - 6 cr. hrs", 19999.98, 0.0),
+            lr(965001, "Other Fees", "MOT Registration Fee - Fall 2026", 1000.0, 0.0),
+            lr(965002, "Tuition", "Tuition Fall 2026 - 9 cr. hrs", 31500.0, 0.0),
+            lr(965002, "Scholarship", "NU share 15% (sponsor agreement Raya) - Fall 2026", 0.0, 4725.0),
+            lr(965002, "Sponsor Share", "Covered by sponsor Raya 85% - Fall 2026", 0.0, 26775.0, "Raya"),
+            lr(965003, "Tuition", "Tuition Fall 2026 - 3 cr. hrs", 9000.0, 0.0),
+        ])
+        src = os.path.join(tempfile.mkdtemp(), "PG AR Reports.xlsx")
+        with pd.ExcelWriter(src, engine="openpyxl") as xw:
+            ledger.to_excel(xw, sheet_name="Ledger", index=False)
+        review = os.path.join(tempfile.mkdtemp(), "align.xlsx")
+
+        with patch_argv(["al", "--source", src, "--review-file", review, "--dry-run", "--entry-date", "2026-12-09"]):
+            self.assertEqual(al.main(), 0)
+        with SessionLocal() as db:
+            self.assertEqual(db.query(Transaction).filter_by(batch_id="PGALIGN-Fall-2026").count(), 0)
+
+        with patch_argv(["al", "--source", src, "--review-file", review, "--entry-date", "2026-12-09"]):
+            self.assertEqual(al.main(), 0)
+        with SessionLocal() as db:
+            def net(sid, pfx):
+                rs = db.query(Transaction).filter(Transaction.student_id == sid,
+                                                  Transaction.reference_no.like(f"{pfx}-%")).all()
+                return round(sum(r.debit - r.credit for r in rs), 2)
+            self.assertEqual(net(965001, "INV"), 19999.98)
+            self.assertEqual(net(965001, "FEE"), 1000.0)
+            self.assertEqual(net(965002, "SCH"), -31500.0)
+            by_type = {}
+            for r in db.query(Transaction).filter(Transaction.student_id == 965002,
+                                                  Transaction.reference_no.like("SCH-%")).all():
+                by_type[r.scholarship_type_id] = by_type.get(r.scholarship_type_id, 0) + r.credit - r.debit
+            self.assertEqual(by_type, {types["Individual/Merit"]: 0.0, types["NU Share"]: 4725.0,
+                                       types["Sponsor Share"]: 26775.0})
+            self.assertEqual(db.query(Transaction).filter_by(batch_id="PGALIGN-Fall-2026", student_id=965003).count(), 0)
+            self.assertEqual(db.get(Student, 965002).sponsor_name, "Raya")
+        with patch_argv(["al", "--source", src, "--review-file", review]):
+            self.assertEqual(al.main(), 1)
