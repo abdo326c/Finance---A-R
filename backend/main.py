@@ -25,6 +25,7 @@ from api import (  # noqa: E402
     lookups,
     operations,
     policies,
+    sponsors,
     reconciliation,
     registration,
     reports,
@@ -129,6 +130,7 @@ app.include_router(batches.router, prefix="/api/batches", tags=["batches"])
 app.include_router(admin.router, prefix="/api/admin", tags=["admin"])
 app.include_router(explorer.router, prefix="/api/explorer", tags=["explorer"])
 app.include_router(fawry_sync.router, prefix="/api/fawry-sync", tags=["fawry-sync"])
+app.include_router(sponsors.router, prefix="/api/sponsors", tags=["sponsors"])
 
 
 @app.get("/")

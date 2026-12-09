@@ -14,6 +14,7 @@ import {
   Search,
   X,
   BookOpen,
+  Building2,
 } from 'lucide-react';
 import './Sidebar.css';
 import { isAccountantOrAdmin, isAdmin, isEditorOrAdmin } from '../utils/auth';
@@ -127,6 +128,15 @@ export default function Sidebar({
           >
             <Award size={16} />
             <span className="nav-label-text">Scholarships</span>
+          </NavLink>
+
+          <NavLink
+            to="/sponsors"
+            title="Sponsor Accounts"
+            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
+          >
+            <Building2 size={16} />
+            <span className="nav-label-text">Sponsors</span>
           </NavLink>
 
           <NavLink

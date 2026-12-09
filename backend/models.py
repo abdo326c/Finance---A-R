@@ -402,6 +402,55 @@ class PaymentLink(Base):
 Index("ix_payment_links_term_year", PaymentLink.term, PaymentLink.academic_year)
 
 
+class Sponsor(Base):
+    """A corporate / organization account that pays (part of) students' tuition.
+
+    Students point at a sponsor through Student.sponsor_name (same text as
+    Sponsor.name). The sponsor's own receivable lives in sponsor_transactions.
+    """
+    __tablename__ = "sponsors"
+    id           = Column(Integer, primary_key=True, autoincrement=True)
+    name         = Column(String, nullable=False, unique=True, index=True)
+    sponsor_type = Column(String, nullable=False, default="Corporate", server_default="Corporate")
+    contact_name = Column(String, nullable=True)
+    email        = Column(String, nullable=True)
+    phone        = Column(String, nullable=True)
+    tax_id       = Column(String, nullable=True)
+    notes        = Column(String, nullable=True)
+    is_active    = Column(Boolean, nullable=False, default=True, server_default="1")
+    created_by   = Column(String, nullable=True)
+    created_at   = Column(DateTime, server_default=func.now())
+
+
+class SponsorTransaction(Base):
+    """Sponsor ledger: charges (debit, e.g. a student's tuition share billed to
+    the sponsor), payments and adjustments. Amount sign follows the student
+    ledger: debit increases what the sponsor owes."""
+    __tablename__ = "sponsor_transactions"
+    id               = Column(Integer, primary_key=True, autoincrement=True)
+    reference_no     = Column(String, nullable=False, unique=True)
+    sponsor_id       = Column(Integer, ForeignKey("sponsors.id"), nullable=False, index=True)
+    student_id       = Column(Integer, nullable=True, index=True)
+    transaction_type = Column(String, nullable=False)   # Sponsor Charge | Sponsor Payment | Sponsor Adjustment
+    description      = Column(String, nullable=True)
+    debit            = Column(Money, default=0)
+    credit           = Column(Money, default=0)
+    currency         = Column(String(3), nullable=False, default="EGP", server_default="EGP")
+    entry_date       = Column(Date, nullable=False)
+    term             = Column(String, nullable=True)
+    academic_year    = Column(Integer, nullable=True)
+    # Student-ledger reference this charge mirrors (e.g. the SCH- sponsor-share
+    # credit). Unique so the same share can never be billed twice.
+    source_ref       = Column(String, nullable=True, unique=True)
+    external_ref     = Column(String, nullable=True)   # cheque / bank transfer no.
+    batch_id         = Column(String, nullable=True, index=True)
+    created_by       = Column(String, nullable=True)
+    created_at       = Column(DateTime, server_default=func.now())
+
+
+Index("ix_sponsor_tx_sponsor_term", SponsorTransaction.sponsor_id, SponsorTransaction.term, SponsorTransaction.academic_year)
+
+
 class DisputeLog(Base):
     """Stores student account disputes and internal follow-up logs."""
     __tablename__ = "dispute_logs"

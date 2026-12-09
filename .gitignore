@@ -34,3 +34,8 @@ backend/finance.db
 backend/finance_audit.log
 *.csv
 .pytest_cache/
+
+# Local migration review files (contain student data)
+migration_output/
+*_review.xlsx
+pg_migration_review.xlsx

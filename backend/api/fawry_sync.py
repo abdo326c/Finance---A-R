@@ -11,7 +11,7 @@ import fawry_bridge
 from helpers import bulk_insert_transactions, is_other_fees_mapping
 from helpers import normalize_currency
 from linked_payments import linked_fawry_refs
-from models import PaymentLink, Transaction, get_db, get_static_lookups, next_ref_block, write_audit
+from models import PaymentLink, SystemConfig, Transaction, get_db, get_static_lookups, next_ref_block, write_audit
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +50,61 @@ def _already_posted_refs(db: Session, refs: list[str]) -> set[str]:
             if r[0]
         )
     return posted
+
+
+# Payments migrated from the old PG A/R system are copied ledger rows marked
+# pc_receipt_number = "PGMIG:<original reference>", in batches named "PGMIG-...".
+LEGACY_REF_PREFIX = "PGMIG:"
+LEGACY_BATCH_PREFIX = "PGMIG-"
+LEGACY_CUTOVER_KEY = "LEGACY_CUTOVER_DATE"
+
+
+def _legacy_cutover(db: Session) -> Optional[str]:
+    row = db.query(SystemConfig).filter(SystemConfig.key == LEGACY_CUTOVER_KEY).first()
+    val = str(row.value).strip()[:10] if row and row.value else ""
+    return val or None
+
+
+def _legacy_blocked_refs(db: Session, fawry_rows: list[dict]) -> set[str]:
+    """Fawry payments that are already in A/R as migrated history, so they must
+    never be linked again:
+      * the same reference was migrated (PGMIG:<ref>), or
+      * the payment is dated before the migration cut-over and belongs to a
+        student whose history was migrated (the old system already counted it,
+        possibly under a bank-statement reference instead of the Fawry one)."""
+    refs = [str(r.get("reference_number") or "").strip() for r in fawry_rows]
+    refs = [r for r in refs if r]
+    blocked: set[str] = set()
+    for i in range(0, len(refs), 500):
+        chunk = [f"{LEGACY_REF_PREFIX}{r}" for r in refs[i:i + 500]]
+        blocked.update(
+            r[0][len(LEGACY_REF_PREFIX):]
+            for r in db.query(Transaction.pc_receipt_number).filter(Transaction.pc_receipt_number.in_(chunk)).all()
+            if r[0]
+        )
+
+    cutover = _legacy_cutover(db)
+    if not cutover:
+        return blocked
+    early: dict[str, int] = {}
+    for r in fawry_rows:
+        ref = str(r.get("reference_number") or "").strip()
+        sid = str(r.get("student_id") or "").strip()
+        day = str(r.get("payment_date") or "").strip()[:10]
+        if ref and sid.isdigit() and day and day < cutover:
+            early[ref] = int(sid)
+    if early:
+        sids = sorted(set(early.values()))
+        migrated: set[int] = set()
+        for i in range(0, len(sids), 500):
+            migrated.update(
+                r[0] for r in db.query(Transaction.student_id)
+                .filter(Transaction.student_id.in_(sids[i:i + 500]),
+                        Transaction.batch_id.like(f"{LEGACY_BATCH_PREFIX}%"))
+                .distinct().all()
+            )
+        blocked.update(ref for ref, sid in early.items() if sid in migrated)
+    return blocked
 
 
 @router.get("/status")
@@ -119,6 +174,8 @@ def _preview(db: Session, f: FawryPreviewFilters) -> dict:
             "total_pending_amount": 0.0,
             "already_synced_refs": [],
             "unmatched_refs": [],
+            "migrated_count": 0,
+            "migrated_refs": [],
         }
 
     wanted_refs = list(dict.fromkeys(r.strip() for r in f.reference_numbers if r and r.strip()))
@@ -152,10 +209,15 @@ def _preview(db: Session, f: FawryPreviewFilters) -> dict:
     total_pending_amount = 0.0
 
     returned_refs = {str(x.get("reference_number") or "").strip() for x in fawry_rows}
+    legacy_refs = _legacy_blocked_refs(db, fawry_rows)
     already_synced_refs: list[str] = []
+    migrated_refs: list[str] = []
     for row in fawry_rows:
         ref = str(row.get("reference_number") or "").strip()
         if not ref:
+            continue
+        if ref in legacy_refs:
+            migrated_refs.append(ref)
             continue
         if ref in posted_refs:
             already_synced_count += 1
@@ -194,6 +256,10 @@ def _preview(db: Session, f: FawryPreviewFilters) -> dict:
         # For pasted reference lists: which were already linked, and which did not
         # match (not in Fawry, not valid/paid, or excluded by the other filters).
         "already_synced_refs": sorted(set(already_synced_refs) & set(wanted_refs)),
+        # Already in A/R as history migrated from the old PG system - cannot be linked.
+        "migrated_count": len(migrated_refs),
+        "migrated_refs": sorted(set(migrated_refs) & set(wanted_refs)),
+        "legacy_cutover_date": _legacy_cutover(db),
         "unmatched_refs": [r for r in wanted_refs if r not in returned_refs],
     }
 
@@ -228,7 +294,7 @@ def post_fawry_payments(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    posted_refs = _already_posted_refs(db, refs)
+    posted_refs = _already_posted_refs(db, refs) | _legacy_blocked_refs(db, fawry_rows)
 
     to_post = []
     skipped_count = 0

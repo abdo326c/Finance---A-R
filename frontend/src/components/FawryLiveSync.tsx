@@ -115,6 +115,7 @@ export default function FawryLiveSync() {
 
   const [pending, setPending] = useState<PendingPayment[]>([]);
   const [alreadySyncedCount, setAlreadySyncedCount] = useState(0);
+  const [migratedCount, setMigratedCount] = useState(0);
   const [totalPendingAmount, setTotalPendingAmount] = useState(0);
   const [selectedRefs, setSelectedRefs] = useState<Set<string>>(new Set());
 
@@ -122,9 +123,10 @@ export default function FawryLiveSync() {
   const [draft, setDraft] = useState<TextFilters>(EMPTY_FILTERS);
   const [applied, setApplied] = useState<TextFilters>(EMPTY_FILTERS);
   const [showRefBox, setShowRefBox] = useState(false);
-  const [refReport, setRefReport] = useState<{ alreadySynced: string[]; unmatched: string[] }>({
+  const [refReport, setRefReport] = useState<{ alreadySynced: string[]; unmatched: string[]; migrated: string[] }>({
     alreadySynced: [],
     unmatched: [],
+    migrated: [],
   });
 
   const setDraftField = <K extends keyof TextFilters>(key: K, value: TextFilters[K]) =>
@@ -182,6 +184,8 @@ export default function FawryLiveSync() {
         total_pending_amount: number;
         already_synced_refs?: string[];
         unmatched_refs?: string[];
+        migrated_count?: number;
+        migrated_refs?: string[];
       }>('/api/fawry-sync/preview', body, { timeout: BULK_TIMEOUT_MS });
 
       const rows = prevRes.data.pending || [];
@@ -189,9 +193,11 @@ export default function FawryLiveSync() {
       setAlreadySyncedCount(prevRes.data.already_synced_count || 0);
       setTotalPendingAmount(prevRes.data.total_pending_amount || 0);
       setSelectedRefs(new Set(rows.map(r => r.reference_number)));
+      setMigratedCount(prevRes.data.migrated_count || 0);
       setRefReport({
         alreadySynced: prevRes.data.already_synced_refs || [],
         unmatched: prevRes.data.unmatched_refs || [],
+        migrated: prevRes.data.migrated_refs || [],
       });
     } catch (err: unknown) {
       toast.error(getApiErrorMessage(err, 'Failed to load Student Payments Database payments.'));
@@ -468,7 +474,7 @@ export default function FawryLiveSync() {
           </div>
         </div>
 
-        {(refReport.unmatched.length > 0 || refReport.alreadySynced.length > 0) && (
+        {(refReport.unmatched.length > 0 || refReport.alreadySynced.length > 0 || refReport.migrated.length > 0) && (
           <div className="alert alert-warning" style={{ marginBottom: 0 }}>
             <div className="alert-body">
               <AlertCircle size={16} />
@@ -477,6 +483,15 @@ export default function FawryLiveSync() {
                   <div>
                     <strong>{refReport.alreadySynced.length} already posted:</strong>{' '}
                     <span className="numeric">{refReport.alreadySynced.join(', ')}</span>
+                  </div>
+                )}
+                {refReport.migrated.length > 0 && (
+                  <div>
+                    <strong>{refReport.migrated.length} already in migrated history:</strong>{' '}
+                    <span className="numeric">{refReport.migrated.join(', ')}</span>
+                    <div className="text-muted" style={{ fontSize: '0.8rem' }}>
+                      These were brought over from the old PG system and cannot be linked again.
+                    </div>
                   </div>
                 )}
                 {refReport.unmatched.length > 0 && (
@@ -510,6 +525,11 @@ export default function FawryLiveSync() {
           <div className="row-gap" style={{ flexWrap: 'wrap' }}>
             <span className="badge badge-info">{pending.length} Pending</span>
             <span className="badge badge-success">{alreadySyncedCount} Already Synced</span>
+            {migratedCount > 0 && (
+              <span className="badge badge-neutral" title="Paid before the migration cut-over and already in the migrated PG history">
+                {migratedCount} In Migrated History
+              </span>
+            )}
             <span className="badge badge-neutral">
               Pending Total: {totalPendingAmount.toLocaleString(undefined, { maximumFractionDigits: 2 })} EGP
             </span>

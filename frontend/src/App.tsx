@@ -21,6 +21,7 @@ const D365Export = lazy(() => import('./pages/D365Export'));
 const Reconciliation = lazy(() => import('./pages/Reconciliation'));
 const BulkOperations = lazy(() => import('./pages/BulkOperations'));
 const BatchManagement = lazy(() => import('./pages/BatchManagement'));
+const Sponsors = lazy(() => import('./pages/Sponsors'));
 const Admin = lazy(() => import('./pages/Admin'));
 const StudentExplorer = lazy(() => import('./pages/StudentExplorer'));
 
@@ -185,6 +186,7 @@ function App() {
               <Route path="/reconciliation" element={<ProtectedRoute><Reconciliation /></ProtectedRoute>} />
               <Route path="/bulk" element={<ProtectedRoute><BulkOperations /></ProtectedRoute>} />
               <Route path="/batches" element={<ProtectedRoute minRole="accountant"><BatchManagement /></ProtectedRoute>} />
+              <Route path="/sponsors" element={<ProtectedRoute><Sponsors /></ProtectedRoute>} />
               <Route path="/admin" element={<ProtectedRoute minRole="admin"><Admin /></ProtectedRoute>} />
               <Route path="/explorer" element={<ProtectedRoute><StudentExplorer /></ProtectedRoute>} />
               <Route path="*" element={<Navigate to="/dashboard" replace />} />
