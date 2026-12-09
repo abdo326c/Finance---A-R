@@ -2088,7 +2088,7 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
             lr(965001, "Other Fees", "MOT Registration Fee - Fall 2026", 1000.0, 0.0),
             lr(965002, "Tuition", "Tuition Fall 2026 - 9 cr. hrs", 31500.0, 0.0),
             lr(965002, "Scholarship", "NU share 15% (sponsor agreement Raya) - Fall 2026", 0.0, 4725.0),
-            lr(965002, "Sponsor Share", "Covered by sponsor Raya 85% - Fall 2026", 0.0, 26775.0, "Raya"),
+            lr(965002, "Sponsor Share", "Covered by sponsor Raya 85% - Fall 2026", 0.0, 26775.0),
             lr(965003, "Tuition", "Tuition Fall 2026 - 3 cr. hrs", 9000.0, 0.0),
         ])
         src = os.path.join(tempfile.mkdtemp(), "PG AR Reports.xlsx")

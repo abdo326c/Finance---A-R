@@ -26,6 +26,7 @@ Usage (from backend/, with the same env vars as the API):
 from __future__ import annotations
 
 import argparse
+import re
 from collections import defaultdict
 from datetime import date
 
@@ -79,8 +80,9 @@ def build_plan(ledger: pd.DataFrame, new_rows: list[dict], fy_start: int, sch_ty
             label = scholarship_label(desc, cat)
             acc["sch"][label] += r["Credit"] - r["Debit"]
             acc["sch_desc"].setdefault(label, desc)
-            if label == "sponsor share" and clean(r.get("Sponsor Name")):
-                acc["sponsor"] = clean(r.get("Sponsor Name"))
+            if label == "sponsor share":
+                m = re.match(r"Covered by sponsor\s+(.*?)\s+[\d.]+%", desc, re.I)
+                acc["sponsor"] = clean(r.get("Sponsor Name")) or (m.group(1).strip() if m else "") or acc["sponsor"]
         elif cat == "Other Fees" and not r["self"]:
             acc["fees"] += r["Debit"] - r["Credit"]
             acc["fee_desc"].append(desc)
