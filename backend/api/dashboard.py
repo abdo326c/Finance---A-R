@@ -4,7 +4,8 @@ from sqlalchemy.orm import Session
 
 from api.auth import get_current_user
 import fawry_bridge
-from linked_payments import get_linked_payments
+from linked_payments import query_links, resolve_links
+from concurrency import in_background
 from helpers import get_usd_to_egp_rate, infer_student_level, normalize_student_level
 from models import StudentStatus, get_db
 from security import with_db_retry
@@ -72,17 +73,31 @@ def get_dashboard_data(
 
     # Every amount is converted to EGP by its OWN transaction currency (USD tuition and
     # scholarships at the configured rate; EGP fees/payments untouched).
-    usd_to_egp = with_db_retry(lambda: get_usd_to_egp_rate(db))
-    params = {"tf": term, "yf": year, "yv": year_val, "fx": usd_to_egp}
-    rows = with_db_retry(lambda: db.execute(per_student_sql, params).mappings().all())
-    fawry_dir = fawry_bridge.get_student_directory()
-
-    # Fawry payments are linked, not copied: add their live amounts (in EGP).
-    linked = get_linked_payments(
+    # The Fawry reads (student directory, linked payment amounts) run on worker
+    # threads while the A/R queries below run on this one.
+    dir_future = in_background(fawry_bridge.get_student_directory)
+    links = with_db_retry(lambda: query_links(
         db,
         terms=[term] if term != "All Terms" else None,
         years=[year_val] if year != "All Years" else None,
-    )
+    ))
+    linked_future = in_background(resolve_links, links)
+
+    usd_to_egp = with_db_retry(lambda: get_usd_to_egp_rate(db))
+    params = {"tf": term, "yf": year, "yv": year_val, "fx": usd_to_egp}
+    rows = with_db_retry(lambda: db.execute(per_student_sql, params).mappings().all())
+
+    # Active student status count (A/R), read before waiting on Fawry.
+    status_q = db.query(StudentStatus.student_id).filter(StudentStatus.status == "Active").distinct()
+    if term != "All Terms":
+        status_q = status_q.filter(StudentStatus.term == term)
+    if year != "All Years":
+        status_q = status_q.filter(StudentStatus.academic_year == year_val)
+    active_ids = [int(row[0]) for row in with_db_retry(lambda: status_q.all())]
+
+    fawry_dir = dir_future.result()
+    # Fawry payments are linked, not copied: add their live amounts (in EGP).
+    linked = linked_future.result()
     linked_egp_by_sid: dict[int, float] = {}
     for p in linked:
         fx_p = usd_to_egp if p.currency == "USD" else 1.0
@@ -156,14 +171,6 @@ def get_dashboard_data(
     net_balance = total_debit - total_credit
     net_adjustments = net_balance - (gross_billed - total_discounts - total_payments)
 
-    # Query 2: Active student status count
-    status_q = db.query(StudentStatus.student_id).filter(StudentStatus.status == "Active").distinct()
-    if term != "All Terms":
-        status_q = status_q.filter(StudentStatus.term == term)
-    if year != "All Years":
-        status_q = status_q.filter(StudentStatus.academic_year == year_val)
-
-    active_ids = [int(row[0]) for row in with_db_retry(lambda: status_q.all())]
     if college != "All Colleges" or level != "All Levels":
         active_count = sum(
             1

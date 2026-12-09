@@ -78,31 +78,40 @@ export default function Operations() {
   const [submitting, setSubmitting] = useState(false);
   const [flashMsg, setFlashMsg] = useState<{type: 'success' | 'error', text: string} | null>(null);
 
-  const fetchPreview = useCallback(async () => {
+  const fetchPreview = useCallback(async (signal?: AbortSignal) => {
     setPreviewLoading(true);
     try {
       const res = await api.get<StudentPreview>(`/api/operations/preview/${studentId}`, {
         params: { term, year },
+        signal,
       });
       setPreview(res.data);
     } catch {
-      setPreview(null);
+      if (!signal?.aborted) setPreview(null);
     } finally {
-      setPreviewLoading(false);
+      if (!signal?.aborted) setPreviewLoading(false);
     }
   }, [studentId, term, year]);
 
-  // Fetch Preview
+  // Fetch Preview once a whole student ID (6+ digits) is entered; a newer ID cancels
+  // the request for the previous one.
   useEffect(() => {
+    const controller = new AbortController();
     const delayDebounceFn = setTimeout(() => {
-      if (studentId && !isNaN(Number(studentId)) && term && year) {
-        void fetchPreview();
+      if (/^\d{6,}$/.test(studentId.trim()) && term && year) {
+        void fetchPreview(controller.signal);
       } else {
         setPreview(null);
       }
     }, 500);
 
-    return () => clearTimeout(delayDebounceFn);
+    return () => {
+      clearTimeout(delayDebounceFn);
+      if (!controller.signal.aborted) {
+        controller.abort();
+        setPreviewLoading(false);
+      }
+    };
   }, [studentId, term, year, fetchPreview]);
 
   const handleSubmit = async (e: React.FormEvent) => {

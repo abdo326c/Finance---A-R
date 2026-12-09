@@ -14,6 +14,7 @@ from api.auth import get_current_user, require_editor
 from api.lookups import get_db_config_list
 from config import VALID_COLLEGES
 import fawry_bridge
+from concurrency import in_background
 from linked_payments import get_linked_payments
 from export_utils import dataframe_to_compressed_excel
 from helpers import (
@@ -65,8 +66,9 @@ class FinancialStatusUpdate(BaseModel):
 
 @router.get("/profile/{student_id}")
 def get_student_profile(student_id: int, current_user = Depends(get_current_user), db: Session = Depends(get_db)):
+    fawry_future = in_background(fawry_bridge.get_student, student_id)  # overlaps the A/R read
     local_student = db.get(Student, student_id)
-    fawry_student = fawry_bridge.get_student(student_id)
+    fawry_student = fawry_future.result()
     if not local_student and not fawry_student:
         raise HTTPException(status_code=404, detail="Student not found")
 
@@ -218,8 +220,9 @@ def update_student_status(student_id: int, data: StatusUpdate, current_user = De
 
 @router.get("/clearance/{student_id}")
 def issue_clearance(student_id: int, current_user = Depends(get_current_user), db: Session = Depends(get_db)):
+    fawry_future = in_background(fawry_bridge.get_student, student_id)  # overlaps the A/R read
     local_student = db.get(Student, student_id)
-    fawry_student = fawry_bridge.get_student(student_id)
+    fawry_student = fawry_future.result()
     if not local_student and not fawry_student:
         raise HTTPException(status_code=404, detail="Student not found")
 

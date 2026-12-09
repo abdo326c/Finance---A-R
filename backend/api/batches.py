@@ -45,19 +45,20 @@ def get_active_batches(current_user = Depends(require_accountant), db: Session =
         } for b in summaries
     ]
 
-    # Linked Fawry payments (amounts read live from Fawry)
-    link_batches = (
-        db.query(PaymentLink.batch_id, func.max(PaymentLink.created_at))
-        .filter(PaymentLink.batch_id.isnot(None))
-        .group_by(PaymentLink.batch_id)
-        .all()
-    )
-    if link_batches:
+    # Linked Fawry payments (amounts read live from Fawry). Only links that belong to
+    # a batch are resolved, not every payment link in the system.
+    batch_links = db.query(PaymentLink).filter(PaymentLink.batch_id.isnot(None)).all()
+    if batch_links:
+        uploaded: dict[str, object] = {}
+        for link in batch_links:
+            prev = uploaded.get(link.batch_id)
+            if prev is None or (link.created_at is not None and link.created_at > prev):
+                uploaded[link.batch_id] = link.created_at
         by_batch: dict[str, list] = {}
-        for p in get_linked_payments(db):
+        for p in resolve_links(batch_links):
             if p.batch_id:
                 by_batch.setdefault(p.batch_id, []).append(p)
-        for bid, uploaded_at in link_batches:
+        for bid, uploaded_at in uploaded.items():
             pays = by_batch.get(bid, [])
             out.append({
                 "batch_id": bid,

@@ -55,14 +55,61 @@ class LinkedPayment:
         return f"FAWRY:{self.fawry_ref}"
 
 
-def fawry_payment_amount(row: dict) -> float:
-    val = row.get("item_price")
-    if val is None:
-        val = row.get("total_amount")
+def _num(val) -> Optional[float]:
+    if val is None or val == "":
+        return None
     try:
-        return round(float(val or 0.0), 2)
+        return float(val)
     except (TypeError, ValueError):
+        return None
+
+
+def fawry_payment_amount(row: dict) -> float:
+    """Amount of ONE Fawry item row (its item price, else the payment total)."""
+    val = _num(row.get("item_price"))
+    if val is None:
+        val = _num(row.get("total_amount"))
+    return round(val or 0.0, 2)
+
+
+def group_fawry_rows(rows: Iterable[dict]) -> dict[str, list[dict]]:
+    """Fawry item rows grouped by reference number, in first-seen order.
+
+    One Fawry payment (reference) can hold several items, each its own row with its
+    own item name, mapping and item price."""
+    grouped: dict[str, list[dict]] = {}
+    for row in rows:
+        ref = str(row.get("reference_number") or "").strip()
+        if ref:
+            grouped.setdefault(ref, []).append(row)
+    return grouped
+
+
+def fawry_reference_amount(rows: list[dict]) -> float:
+    """Whole-payment amount for all item rows of one reference.
+
+    Item prices are added up. total_amount is the whole payment, repeated on each
+    item row, so it is used once, and only when no row carries an item price."""
+    if not rows:
         return 0.0
+    prices = [_num(r.get("item_price")) for r in rows]
+    if all(p is None for p in prices):
+        return round(max((_num(r.get("total_amount")) or 0.0) for r in rows), 2)
+    return round(sum(fawry_payment_amount(r) for r in rows), 2)
+
+
+def fawry_item_names(rows: list[dict]) -> str:
+    names = [str(r.get("item_name") or "").strip() for r in rows]
+    return " + ".join(n for n in names if n)
+
+
+def fawry_mappings(rows: list[dict]) -> str:
+    seen: list[str] = []
+    for r in rows:
+        m = str(r.get("mapping") or "").strip()
+        if m and m not in seen:
+            seen.append(m)
+    return " + ".join(seen)
 
 
 def parse_fawry_date(raw) -> date:
@@ -74,9 +121,10 @@ def parse_fawry_date(raw) -> date:
     return date.today()
 
 
-def fawry_description(row: dict, ref: str) -> str:
+def fawry_description(row: dict, ref: str, item_name: Optional[str] = None) -> str:
     bank = str(row.get("bank") or "Fawry").strip()
-    item_name = str(row.get("item_name") or "").strip()
+    if item_name is None:
+        item_name = str(row.get("item_name") or "").strip()
     return f"Fawry | Bank: {bank} | Ref: {ref} | {item_name}".strip(" |")
 
 
@@ -133,14 +181,17 @@ def resolve_links(links: list[PaymentLink]) -> list[LinkedPayment]:
             detail="Student Payments Database is unavailable, so balances that include Fawry payments can't be shown. Please retry.",
         ) from exc
 
-    by_ref = {str(r.get("reference_number") or "").strip(): r for r in rows}
+    # A reference can hold several items: the linked payment is all of them.
+    by_ref = group_fawry_rows(rows)
     out: list[LinkedPayment] = []
     missing = 0
     for link in links:
-        row = by_ref.get(link.fawry_ref)
-        if row is None:
+        item_rows = by_ref.get(link.fawry_ref)
+        if not item_rows:
             missing += 1
             continue
+        row = item_rows[0]
+        items = fawry_item_names(item_rows)
         out.append(LinkedPayment(
             reference_no=link.reference_no,
             fawry_ref=link.fawry_ref,
@@ -148,13 +199,13 @@ def resolve_links(links: list[PaymentLink]) -> list[LinkedPayment]:
             term=link.term,
             academic_year=int(link.academic_year),
             currency=(link.currency or "EGP").upper(),
-            credit=round_money(fawry_payment_amount(row)),
+            credit=round_money(fawry_reference_amount(item_rows)),
             entry_date=parse_fawry_date(row.get("payment_date")),
-            description=fawry_description(row, link.fawry_ref),
+            description=fawry_description(row, link.fawry_ref, items),
             batch_id=link.batch_id,
             bank=str(row.get("bank") or ""),
-            item_name=str(row.get("item_name") or ""),
-            mapping=str(row.get("mapping") or ""),
+            item_name=items,
+            mapping=fawry_mappings(item_rows),
             created_at=link.created_at,
         ))
     if missing:
@@ -191,7 +242,10 @@ def get_linked_payments(
         db, student_ids=student_ids, terms=terms, years=years,
         batch_id=batch_id, ref_like=ref_like, fawry_refs=fawry_refs,
     )
-    payments = resolve_links(links)
+    return filter_by_entry_date(resolve_links(links), start_date, end_date)
+
+
+def filter_by_entry_date(payments: list[LinkedPayment], start_date=None, end_date=None) -> list[LinkedPayment]:
     s, e = _to_date(start_date), _to_date(end_date)
     if s or e:
         payments = [p for p in payments if (not s or p.entry_date >= s) and (not e or p.entry_date <= e)]

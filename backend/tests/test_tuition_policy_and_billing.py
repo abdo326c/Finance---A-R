@@ -1069,6 +1069,22 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
         self.assertEqual(stmt_3["currency_totals"], [
             {"currency": "EGP", "total_debit": 600.0, "total_credit": 600.0, "net_balance": 0.0}
         ])
+        self.assertEqual(stmt_3["total_count"], 2)
+
+        # Search by the payment's A/R reference finds the linked payment (and its student).
+        stmt_ref = self.client.get(
+            f"/api/statement/search?sys={pay_row['Ref No']}", headers=editor_hdr
+        ).json()
+        self.assertEqual([r["Ref No"] for r in stmt_ref["transactions"]], [pay_row["Ref No"]])
+        self.assertEqual(stmt_ref["transactions"][0]["Student ID"], 960003)
+        self.assertEqual(
+            self.client.get("/api/statement/excel?sid=960003", headers=editor_hdr).status_code, 200
+        )
+
+        # Batch Management lists the linked payment batch with its live Fawry amount.
+        batches = self.client.get("/api/batches/active", headers=admin_hdr).json()
+        pay_batch = next(b for b in batches if b["batch_id"] == link_3.batch_id and b["type"] == "Payment Receipt")
+        self.assertEqual((pay_batch["records"], pay_batch["total_credit"]), (1, 600.0))
 
     def test_09_department_to_system_code_translation(self):
         # 1) All 57 departments from the university mapping CSV + short-name aliases
@@ -2121,3 +2137,71 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
             self.assertEqual(db.get(Student, 965002).sponsor_name, "Raya")
         with patch_argv(["al", "--source", src, "--review-file", review]):
             self.assertEqual(al.main(), 1)
+
+    def test_19_fawry_multi_item_payment_is_one_payment_for_all_items(self):
+        admin_hdr = self._auth_header("policy_admin@nu.edu.eg", "AdminPass123!")
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+        sid = 966001
+        fb = get_auth_store()._backend
+        fb.execute_write(
+            "INSERT OR IGNORE INTO student_master (student_id, full_name, college) VALUES (?, ?, ?)",
+            [str(sid), "Multi Item Student", "ENG"],
+        )
+        # MULTI-1 is one Fawry payment holding two items (total_amount repeats the
+        # whole payment on each item row); MULTI-2 is a single-item payment.
+        for ref, item, mapping, price, total in (
+            ("MULTI-1", "ITCS EGP Cohort 2025", "Tuition", 45540, 46040),
+            ("MULTI-1", "SU Fees", "Other Fees", 500, 46040),
+            ("MULTI-2", "ITCS EGP Cohort 2025", "Tuition", 700, 700),
+        ):
+            fb.execute_write(
+                """
+                INSERT INTO transactions (reference_number, payment_date, student_id, total_amount, net_amount,
+                    payment_status, item_name, item_price, mapping, bank, id_status, is_settled)
+                VALUES (?, '2026-11-28', ?, ?, ?, 'PAID', ?, ?, ?, 'NUADIB64', 'Valid', 1)
+                """,
+                [ref, str(sid), total, total, item, price, mapping],
+            )
+        fawry_bridge.invalidate_student_cache()
+
+        def preview(**body):
+            body = {"settled_only": True, **body}
+            r = self.client.post("/api/fawry-sync/preview", headers=editor_hdr, json=body)
+            self.assertEqual(r.status_code, 200, r.content)
+            return r.json()
+
+        # Listed once per payment, for the total of all its items.
+        body = preview(mapping="Tuition", student_ids=[str(sid)])
+        by_ref = {p["reference_number"]: p for p in body["pending"]}
+        self.assertEqual(sorted(by_ref), ["MULTI-1", "MULTI-2"])
+        self.assertEqual(by_ref["MULTI-1"]["amount"], 46040.0)
+        self.assertEqual(by_ref["MULTI-1"]["item_name"], "ITCS EGP Cohort 2025 + SU Fees")
+        self.assertEqual([i["amount"] for i in by_ref["MULTI-1"]["items"]], [45540.0, 500.0])
+        self.assertEqual(body["total_pending_amount"], 46740.0)
+        # A payment with an Other Fees item is also found under Other Fees, still as a whole.
+        self.assertEqual([(p["reference_number"], p["amount"]) for p in preview(mapping="Other Fees", student_ids=[str(sid)])["pending"]],
+                         [("MULTI-1", 46040.0)])
+        # Searching for one reference returns just that payment.
+        self.assertEqual([p["reference_number"] for p in preview(mapping="Tuition", search="MULTI-2")["pending"]], ["MULTI-2"])
+
+        # Posting links the payment once and invoices only its Other Fees item.
+        r = self.client.post("/api/fawry-sync/post", headers=admin_hdr,
+                             json={"term": "Fall", "year": 2026, "reference_numbers": ["MULTI-1"]})
+        self.assertEqual(r.status_code, 200, r.content)
+        js = r.json()
+        self.assertEqual((js["posted_count"], js["auto_other_fees_count"], js["total_amount"]), (1, 1, 46040.0))
+        with SessionLocal() as db:
+            fee = db.query(Transaction).filter_by(student_id=sid, transaction_type="Other Fees").one()
+            self.assertEqual((fee.description, fee.debit), ("SU Fees", 500.0))
+            link = db.query(PaymentLink).filter_by(fawry_ref="MULTI-1").one()
+            self.assertEqual(link.fee_invoice_ref, fee.reference_no)
+
+        stmt = self.client.get(f"/api/statement/search?sid={sid}", headers=editor_hdr).json()
+        pay = next(t for t in stmt["transactions"] if t["Type"] == "Payment Receipt")
+        self.assertEqual(pay["Credit"], 46040.0)
+        self.assertIn("ITCS EGP Cohort 2025 + SU Fees", pay["Description"])
+        self.assertEqual(stmt["currency_totals"][0]["total_credit"], 46040.0)
+        self.assertEqual(stmt["currency_totals"][0]["total_debit"], 500.0)
+
+        # Already-linked payments drop out of the preview.
+        self.assertEqual([p["reference_number"] for p in preview(mapping="Tuition", student_ids=[str(sid)])["pending"]], ["MULTI-2"])
