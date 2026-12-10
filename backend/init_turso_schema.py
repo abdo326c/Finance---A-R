@@ -30,7 +30,11 @@ def _has_sqlalchemy_libsql() -> bool:
         return False
 
 
-if (os.environ.get("TURSO_DATABASE_URL", "").strip() or os.environ.get("DB_URL", "").startswith("sqlite+libsql://")) and not _has_sqlalchemy_libsql():
+if (
+    os.environ.get("TURSO_DATABASE_URL", "").strip()
+    or os.environ.get("UG_TURSO_DATABASE_URL", "").strip()
+    or os.environ.get("DB_URL", "").startswith("sqlite+libsql://")
+) and not _has_sqlalchemy_libsql():
     os.environ["TURSO_HTTP_SCHEMA_ONLY"] = "1"
 
 import models
@@ -263,24 +267,31 @@ def migrate_via_turso_http(turso_url: str, auth_token: str) -> None:
         print(f"  - {name}: {cnt} rows")
 
 
-def migrate_via_sqlalchemy() -> None:
+def migrate_via_sqlalchemy(workspace: str = "pg") -> None:
     """Create schema & defaults via SQLAlchemy engine (local SQLite, Postgres, or libSQL)."""
     from config import get_dynamic_configs
 
-    init_db()
-    with SessionLocal() as db:
+    ws = models.normalize_workspace(workspace)
+    factory = models.get_session_factory(ws)
+    eng = models.get_engine(ws)
+    if factory is None or eng is None:
+        raise RuntimeError(f"Workspace '{ws}' database is not configured.")
+
+    init_db(ws)
+    with factory() as db:
         if db.get(RefCounter, 1) is None:
             db.add(RefCounter(id=1, seq=0))
             db.commit()
 
-    get_dynamic_configs.cache_clear()
-    get_dynamic_configs()
+    with models.workspace_context(ws):
+        get_dynamic_configs.cache_clear(ws)
+        get_dynamic_configs()
     seed_default_users()
 
-    inspector = inspect(engine)
+    inspector = inspect(eng)
     table_names = sorted(inspector.get_table_names())
-    print(f"\nDatabase schema initialized ({len(table_names)} tables):")
-    with SessionLocal() as db:
+    print(f"\n[{ws.upper()}] Database schema initialized ({len(table_names)} tables):")
+    with factory() as db:
         for name in table_names:
             cnt = db.execute(text(f'SELECT COUNT(*) FROM "{name}"')).scalar()
             print(f"  - {name}: {cnt} rows")
@@ -292,6 +303,12 @@ def main() -> int:
         "--dry-run",
         action="store_true",
         help="Print compiled SQLite/libSQL DDL statements without modifying any database.",
+    )
+    parser.add_argument(
+        "--workspace",
+        choices=("pg", "ug"),
+        default="pg",
+        help="Target A/R workspace database ('pg' or 'ug'). Defaults to 'pg'.",
     )
     args = parser.parse_args()
 
@@ -305,15 +322,20 @@ def main() -> int:
             print(f"INSERT OR IGNORE INTO system_configs (key, value) VALUES ('{key}', '{val}');")
         return 0
 
-    turso_url = os.environ.get("TURSO_DATABASE_URL", "").strip()
-    turso_token = os.environ.get("TURSO_AUTH_TOKEN", "").strip()
+    ws = args.workspace
+    if ws == "ug":
+        turso_url = os.environ.get("UG_TURSO_DATABASE_URL", "").strip()
+        turso_token = os.environ.get("UG_TURSO_AUTH_TOKEN", "").strip()
+    else:
+        turso_url = os.environ.get("PG_TURSO_DATABASE_URL", "").strip() or os.environ.get("TURSO_DATABASE_URL", "").strip()
+        turso_token = os.environ.get("PG_TURSO_AUTH_TOKEN", "").strip() or os.environ.get("TURSO_AUTH_TOKEN", "").strip()
 
     if turso_url and not _has_sqlalchemy_libsql():
         migrate_via_turso_http(turso_url, turso_token)
-    elif models.IS_TURSO and not _has_sqlalchemy_libsql():
-        migrate_via_turso_http(models.DB_URL, turso_token)
+    elif (models.UG_IS_TURSO if ws == "ug" else models.IS_TURSO) and not _has_sqlalchemy_libsql():
+        migrate_via_turso_http(models.UG_DB_URL if ws == "ug" else models.DB_URL, turso_token)
     else:
-        migrate_via_sqlalchemy()
+        migrate_via_sqlalchemy(ws)
 
     return 0
 

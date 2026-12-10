@@ -19,9 +19,10 @@ import {
 import { useTheme } from '../context/useTheme';
 import { useToast } from '../context/useToast';
 import { useLookups } from '../context/useLookups';
-import { COOKIE_SESSION_HEADERS, formatRoleLabel, getUserRole, hasPaymentsAccess, isAdmin as checkIsAdmin, isEditorOrAdmin, logoutSession, storeSession, type SessionResponse } from '../utils/auth';
+import { COOKIE_SESSION_HEADERS, formatRoleLabel, getAvailableWorkspaces, getUserRole, hasPaymentsAccess, isAdmin as checkIsAdmin, isEditorOrAdmin, logoutSession, storeSession, type SessionResponse } from '../utils/auth';
+import { getActiveWorkspace, setActiveWorkspace, WORKSPACE_CHANGE_EVENT, WORKSPACE_META, type WorkspaceId } from '../utils/workspace';
 import { switchToFawryApp } from '../utils/sso';
-import { api } from '../utils/api';
+import { api, clearApiCache } from '../utils/api';
 import { getApiErrorMessage } from '../utils/apiError';
 import './Topbar.css';
 
@@ -67,10 +68,29 @@ export default function Topbar({
   const { theme, toggleTheme } = useTheme();
   const { toast } = useToast();
   const { lookups, refreshLookups } = useLookups();
-  const [role] = useState(() => getUserRole());
+  const [workspace, setWorkspace] = useState<WorkspaceId>(() => getActiveWorkspace());
+  const [role, setRole] = useState(() => getUserRole());
+  const [availableWorkspaces, setAvailableWorkspaces] = useState<WorkspaceId[]>(() => getAvailableWorkspaces());
   const username = localStorage.getItem('username') || 'User';
   const canWrite = isEditorOrAdmin();
   const isAdmin = checkIsAdmin();
+
+  useEffect(() => {
+    const syncWorkspace = () => {
+      setWorkspace(getActiveWorkspace());
+      setRole(getUserRole());
+      setAvailableWorkspaces(getAvailableWorkspaces());
+    };
+    window.addEventListener(WORKSPACE_CHANGE_EVENT, syncWorkspace);
+    return () => window.removeEventListener(WORKSPACE_CHANGE_EVENT, syncWorkspace);
+  }, []);
+
+  const handleWorkspaceSwitch = (next: WorkspaceId) => {
+    if (next === workspace) return;
+    setActiveWorkspace(next);
+    clearApiCache();
+    void refreshLookups();
+  };
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -283,6 +303,35 @@ export default function Topbar({
           >
             <PanelLeft size={15} />
           </button>
+
+          {availableWorkspaces.length > 1 ? (
+            <div className="workspace-switcher" role="tablist" aria-label="Academic module">
+              {(['pg', 'ug'] as const).map((wsId) => {
+                const meta = WORKSPACE_META[wsId];
+                const active = workspace === wsId;
+                return (
+                  <button
+                    key={wsId}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    className={`workspace-switch-btn ${active ? 'active' : ''}`}
+                    onClick={() => handleWorkspaceSwitch(wsId)}
+                    title={`Switch to ${meta.name} (${meta.code}) database`}
+                  >
+                    <span className={`workspace-dot workspace-dot-${wsId}`} aria-hidden="true" />
+                    <span>{meta.code}</span>
+                    <span className="workspace-switch-name">{meta.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <span className="workspace-badge-locked" title={`Assigned module: ${WORKSPACE_META[workspace].name}`}>
+              <span className={`workspace-dot workspace-dot-${workspace}`} aria-hidden="true" />
+              <span>{WORKSPACE_META[workspace].badge}</span>
+            </span>
+          )}
 
           <button
             type="button"

@@ -35,7 +35,15 @@ from api import (  # noqa: E402
 from alerts import notify_error  # noqa: E402
 from limiter_instance import limiter  # noqa: E402
 from request_timing import RequestTimingMiddleware, route_template  # noqa: E402
-from models import SessionLocal, init_db, seed_default_users, sync_ref_counter  # noqa: E402
+from models import (  # noqa: E402
+    get_configured_workspaces,
+    get_session_factory,
+    init_db,
+    is_workspace_configured,
+    seed_default_users,
+    sync_ref_counter,
+    workspace_context,
+)
 from security import is_retryable_db_error, is_write_retryable_db_error  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -49,8 +57,11 @@ disable_docs = (
 async def lifespan(_app: FastAPI):
     init_db()
     seed_default_users()
-    with SessionLocal() as db:
-        sync_ref_counter(db)
+    for ws in get_configured_workspaces():
+        factory = get_session_factory(ws)
+        if factory is not None:
+            with factory() as db:
+                sync_ref_counter(db)
     yield
 
 
@@ -78,7 +89,7 @@ app.add_middleware(
     allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-AR-Client", "X-AR-Session"],
+    allow_headers=["Authorization", "Content-Type", "X-AR-Client", "X-AR-Session", "X-AR-Workspace"],
     expose_headers=["Content-Disposition", "Retry-After", "X-DB-Retryable", "Server-Timing", "X-Response-Time"],
 )
 # Outermost, so its timing covers the whole request (see request_timing.py).
@@ -87,7 +98,13 @@ app.add_middleware(RequestTimingMiddleware)
 
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
-    response = await call_next(request)
+    raw_ws = request.headers.get("x-ar-workspace", "")
+    cleaned_ws = raw_ws.strip().lower()
+    if cleaned_ws and cleaned_ws not in ("pg", "ug"):
+        return JSONResponse(status_code=400, content={"detail": f"Invalid X-AR-Workspace '{raw_ws}'. Expected 'pg' or 'ug'."})
+    ws = cleaned_ws or "pg"
+    with workspace_context(ws):
+        response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
@@ -157,16 +174,19 @@ def health():
 
 @app.get("/health/db")
 def health_db():
-    """For the uptime check: proves the A/R database answers. No data returned."""
+    """For the uptime check: proves the configured A/R database answers. No data returned."""
     from sqlalchemy import text
 
     try:
-        with SessionLocal() as db:
+        pg_factory = get_session_factory("pg")
+        if pg_factory is None:
+            return JSONResponse(status_code=503, content={"status": "db_unreachable"})
+        with pg_factory() as db:
             db.execute(text("SELECT 1"))
     except Exception as exc:
         logger.warning("Health check: database unreachable (%s)", type(exc).__name__)
         return JSONResponse(status_code=503, content={"status": "db_unreachable"})
-    return {"status": "ok"}
+    return {"status": "ok", "ug_configured": is_workspace_configured("ug")}
 
 
 if __name__ == "__main__":

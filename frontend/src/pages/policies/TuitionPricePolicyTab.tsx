@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { Copy, RefreshCw, Plus, Save, CheckCircle } from 'lucide-react';
 import { api, BULK_TIMEOUT_MS } from '../../utils/api';
+import { getActiveWorkspace } from '../../utils/workspace';
 import { useToast } from '../../context/useToast';
 import { getApiErrorMessage } from '../../utils/apiError';
 
@@ -88,6 +89,8 @@ export default function TuitionPricePolicyTab({
   isAdmin: boolean;
 }) {
   const { toast, confirm } = useToast();
+  const workspace = getActiveWorkspace();
+  const isUgWorkspace = workspace === 'ug';
   const [pricingYears, setPricingYears] = useState<string[]>([]);
   const [selectedAy, setSelectedAy] = useState<string>(activeAcademicYear || '2025/2026');
   const [currencyTab, setCurrencyTab] = useState<'EGP' | 'USD'>('EGP');
@@ -262,50 +265,52 @@ export default function TuitionPricePolicyTab({
       notes: string | null;
     }> = [];
 
-    for (const coh of cohorts) {
-      const colMap = ugDrafts[coh] || {};
-      for (const col of colleges) {
-        const u = colMap[col];
-        if (!u) continue;
-        const ugEgp = parseRateField(u.egp, `UG (${formatCohortLabel(coh)}) EGP rate for ${col}`);
-        const ugUsd = parseRateField(u.usd, `UG (${formatCohortLabel(coh)}) USD rate for ${col}`);
-        if (ugEgp === 'invalid' || ugUsd === 'invalid') return;
-        if (ugEgp !== null || ugUsd !== null) {
-          items.push({
-            college: col,
-            level: 'UG',
-            cohort: coh,
-            price_per_hr: ugEgp,
-            price_per_hr_usd: ugUsd,
-            remedial_price_per_hr: null,
-            remedial_price_per_hr_usd: null,
-            notes: u.notes.trim() || null,
-          });
+    if (isUgWorkspace) {
+      for (const coh of cohorts) {
+        const colMap = ugDrafts[coh] || {};
+        for (const col of colleges) {
+          const u = colMap[col];
+          if (!u) continue;
+          const ugEgp = parseRateField(u.egp, `UG (${formatCohortLabel(coh)}) EGP rate for ${col}`);
+          const ugUsd = parseRateField(u.usd, `UG (${formatCohortLabel(coh)}) USD rate for ${col}`);
+          if (ugEgp === 'invalid' || ugUsd === 'invalid') return;
+          if (ugEgp !== null || ugUsd !== null) {
+            items.push({
+              college: col,
+              level: 'UG',
+              cohort: coh,
+              price_per_hr: ugEgp,
+              price_per_hr_usd: ugUsd,
+              remedial_price_per_hr: null,
+              remedial_price_per_hr_usd: null,
+              notes: u.notes.trim() || null,
+            });
+          }
         }
       }
-    }
-
-    for (const col of colleges) {
-      const p = pgDrafts[col];
-      if (!p) continue;
-      const pgEgp = parseRateField(p.egp, `PG EGP rate for ${col}`);
-      const pgRemEgp = parseRateField(p.remEgp, `PG Remedial EGP rate for ${col}`);
-      const pgUsd = parseRateField(p.usd, `PG USD rate for ${col}`);
-      const pgRemUsd = parseRateField(p.remUsd, `PG Remedial USD rate for ${col}`);
-      if (pgEgp === 'invalid' || pgRemEgp === 'invalid' || pgUsd === 'invalid' || pgRemUsd === 'invalid') {
-        return;
-      }
-      if (pgEgp !== null || pgUsd !== null || pgRemEgp !== null || pgRemUsd !== null) {
-        items.push({
-          college: col,
-          level: 'PG',
-          cohort: 'ALL',
-          price_per_hr: pgEgp,
-          price_per_hr_usd: pgUsd,
-          remedial_price_per_hr: pgRemEgp,
-          remedial_price_per_hr_usd: pgRemUsd,
-          notes: p.notes.trim() || null,
-        });
+    } else {
+      for (const col of colleges) {
+        const p = pgDrafts[col];
+        if (!p) continue;
+        const pgEgp = parseRateField(p.egp, `PG EGP rate for ${col}`);
+        const pgRemEgp = parseRateField(p.remEgp, `PG Remedial EGP rate for ${col}`);
+        const pgUsd = parseRateField(p.usd, `PG USD rate for ${col}`);
+        const pgRemUsd = parseRateField(p.remUsd, `PG Remedial USD rate for ${col}`);
+        if (pgEgp === 'invalid' || pgRemEgp === 'invalid' || pgUsd === 'invalid' || pgRemUsd === 'invalid') {
+          return;
+        }
+        if (pgEgp !== null || pgUsd !== null || pgRemEgp !== null || pgRemUsd !== null) {
+          items.push({
+            college: col,
+            level: 'PG',
+            cohort: 'ALL',
+            price_per_hr: pgEgp,
+            price_per_hr_usd: pgUsd,
+            remedial_price_per_hr: pgRemEgp,
+            remedial_price_per_hr_usd: pgRemUsd,
+            notes: p.notes.trim() || null,
+          });
+        }
       }
     }
 
@@ -547,6 +552,7 @@ export default function TuitionPricePolicyTab({
           </div>
         )}
 
+            {isUgWorkspace && (
             <div className="pol-currency-bar">
               <div className="pol-cohort-bar">
                 <span className="pol-cohort-label">UG Cohort:</span>
@@ -577,6 +583,7 @@ export default function TuitionPricePolicyTab({
                 Matches each UG student&apos;s Admit Year (e.g. 2021 uses Before 2023). Save stores all cohorts together.
               </span>
             </div>
+            )}
 
         {loading ? (
           <div style={{ display: 'flex', justifyContent: 'center', padding: '28px' }}>
@@ -588,10 +595,18 @@ export default function TuitionPricePolicyTab({
               <thead>
                 <tr>
                   <th>College</th>
-                  <th>UG Rate / CH &mdash; {formatCohortLabel(activeCohort)} ({currencyTab})</th>
-                  <th>PG Rate / CH ({currencyTab})</th>
-                  <th>PG Remedial / CH ({currencyTab})</th>
-                  <th>Notes ({formatCohortLabel(activeCohort)})</th>
+                  {isUgWorkspace ? (
+                    <>
+                      <th>UG Rate / CH &mdash; {formatCohortLabel(activeCohort)} ({currencyTab})</th>
+                      <th>Notes ({formatCohortLabel(activeCohort)})</th>
+                    </>
+                  ) : (
+                    <>
+                      <th>PG Rate / CH ({currencyTab})</th>
+                      <th>PG Remedial / CH ({currencyTab})</th>
+                      <th>Notes</th>
+                    </>
+                  )}
                   <th>Last Updated</th>
                 </tr>
               </thead>
@@ -605,65 +620,74 @@ export default function TuitionPricePolicyTab({
                   const ugVal = ugRow[ugField];
                   const pgVal = pgRow[pgField];
                   const remVal = pgRow[remField];
-                  const noteVal = ugRow.notes || pgRow.notes;
-                  const lastAt = ugRow.updatedAt || pgRow.updatedAt;
-                  const lastBy = ugRow.updatedAt ? ugRow.updatedBy : pgRow.updatedBy;
+                  const noteVal = isUgWorkspace ? ugRow.notes : pgRow.notes;
+                  const lastAt = isUgWorkspace ? ugRow.updatedAt : pgRow.updatedAt;
+                  const lastBy = isUgWorkspace ? ugRow.updatedBy : pgRow.updatedBy;
                   const step = currencyTab === 'EGP' ? '50' : '5';
                   return (
                     <tr key={col}>
                       <td><strong>{col}</strong></td>
-                      <td>
-                        {isAdmin ? (
-                          <input
-                            type="number"
-                            min="0"
-                            step={step}
-                            className="pol-rate-input"
-                            placeholder="Not set"
-                            value={ugVal}
-                            onChange={(e) => updateUgDraft(activeCohort, col, ugField, e.target.value)}
-                          />
-                        ) : (
-                          <span className="numeric">{ugVal ? `${Number(ugVal).toLocaleString()} ${currencyTab}` : '—'}</span>
-                        )}
-                      </td>
-                      <td>
-                        {isAdmin ? (
-                          <input
-                            type="number"
-                            min="0"
-                            step={step}
-                            className="pol-rate-input"
-                            placeholder="Not set"
-                            value={pgVal}
-                            onChange={(e) => updatePgDraft(col, pgField, e.target.value)}
-                          />
-                        ) : (
-                          <span className="numeric">{pgVal ? `${Number(pgVal).toLocaleString()} ${currencyTab}` : '—'}</span>
-                        )}
-                      </td>
-                      <td>
-                        {isAdmin ? (
-                          <input
-                            type="number"
-                            min="0"
-                            step={step}
-                            className="pol-rate-input"
-                            placeholder="Optional"
-                            value={remVal}
-                            onChange={(e) => updatePgDraft(col, remField, e.target.value)}
-                          />
-                        ) : (
-                          <span className="numeric">{remVal ? `${Number(remVal).toLocaleString()} ${currencyTab}` : '—'}</span>
-                        )}
-                      </td>
+                      {isUgWorkspace ? (
+                        <td>
+                          {isAdmin ? (
+                            <input
+                              type="number"
+                              min="0"
+                              step={step}
+                              className="pol-rate-input"
+                              placeholder="Not set"
+                              value={ugVal}
+                              onChange={(e) => updateUgDraft(activeCohort, col, ugField, e.target.value)}
+                            />
+                          ) : (
+                            <span className="numeric">{ugVal ? `${Number(ugVal).toLocaleString()} ${currencyTab}` : '—'}</span>
+                          )}
+                        </td>
+                      ) : (
+                        <>
+                          <td>
+                            {isAdmin ? (
+                              <input
+                                type="number"
+                                min="0"
+                                step={step}
+                                className="pol-rate-input"
+                                placeholder="Not set"
+                                value={pgVal}
+                                onChange={(e) => updatePgDraft(col, pgField, e.target.value)}
+                              />
+                            ) : (
+                              <span className="numeric">{pgVal ? `${Number(pgVal).toLocaleString()} ${currencyTab}` : '—'}</span>
+                            )}
+                          </td>
+                          <td>
+                            {isAdmin ? (
+                              <input
+                                type="number"
+                                min="0"
+                                step={step}
+                                className="pol-rate-input"
+                                placeholder="Optional"
+                                value={remVal}
+                                onChange={(e) => updatePgDraft(col, remField, e.target.value)}
+                              />
+                            ) : (
+                              <span className="numeric">{remVal ? `${Number(remVal).toLocaleString()} ${currencyTab}` : '—'}</span>
+                            )}
+                          </td>
+                        </>
+                      )}
                       <td>
                         {isAdmin ? (
                           <input
                             type="text"
                             placeholder="Optional note..."
-                            value={ugRow.notes}
-                            onChange={(e) => updateUgDraft(activeCohort, col, 'notes', e.target.value)}
+                            value={noteVal}
+                            onChange={(e) =>
+                              isUgWorkspace
+                                ? updateUgDraft(activeCohort, col, 'notes', e.target.value)
+                                : updatePgDraft(col, 'notes', e.target.value)
+                            }
                           />
                         ) : (
                           <span>{noteVal || '—'}</span>

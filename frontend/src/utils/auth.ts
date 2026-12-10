@@ -1,4 +1,5 @@
 import { api, clearApiCache, forgetDirectTicket, SESSION_KEYS } from './api';
+import { getActiveWorkspace, resolveAllowedWorkspace, setActiveWorkspace, type WorkspaceId } from './workspace';
 
 export type UserRole = 'admin' | 'accountant' | 'operator' | 'viewer';
 export type AppRole = UserRole | 'none';
@@ -34,7 +35,12 @@ export function formatRoleLabel(role: AppRole): string {
 
 export interface SessionResponse {
   user_role: string;
+  ar_role?: string | null;
+  pg_role?: string | null;
+  ug_role?: string | null;
   payments_role?: string | null;
+  available_workspaces?: string[] | null;
+  ug_configured?: boolean | null;
   username: string;
   /** Unix seconds, when the session cookie expires. */
   expires_at?: number | null;
@@ -47,11 +53,25 @@ export const COOKIE_SESSION_HEADERS = { 'X-AR-Session': 'cookie' } as const;
 export function storeSession(data: SessionResponse): void {
   localStorage.removeItem('token'); // tokens are no longer kept in page storage
   if (data.expires_at) localStorage.setItem('session_expires_at', String(data.expires_at * 1000));
-  localStorage.setItem('user_role', normalizeRole(data.user_role));
+  const arRole = normalizeAppRole(data.ar_role ?? data.user_role);
+  const pgRole = normalizeAppRole(data.pg_role ?? arRole);
+  const ugRole = normalizeAppRole(data.ug_role ?? arRole);
+  localStorage.setItem('user_role', normalizeRole(arRole === 'none' ? (pgRole !== 'none' ? pgRole : ugRole) : arRole));
+  localStorage.setItem('pg_role', pgRole);
+  localStorage.setItem('ug_role', ugRole);
+  if (typeof data.ug_configured === 'boolean') {
+    localStorage.setItem('ug_configured', data.ug_configured ? '1' : '0');
+  }
   if (data.payments_role) {
     localStorage.setItem('payments_role', normalizeAppRole(data.payments_role));
   }
   localStorage.setItem('username', data.username);
+
+  const preferred = getActiveWorkspace();
+  const allowed = resolveAllowedWorkspace(preferred, pgRole, ugRole);
+  if (allowed !== preferred) {
+    setActiveWorkspace(allowed);
+  }
 }
 
 /**
@@ -88,8 +108,48 @@ export function isTokenExpired(marker: string): boolean {
   return !Number.isFinite(expiresAt) || expiresAt <= Date.now();
 }
 
+export function getPgRole(): AppRole {
+  try {
+    const raw = localStorage.getItem('pg_role');
+    if (raw) return normalizeAppRole(raw);
+    return normalizeAppRole(localStorage.getItem('user_role'));
+  } catch {
+    return 'viewer';
+  }
+}
+
+export function getUgRole(): AppRole {
+  try {
+    const raw = localStorage.getItem('ug_role');
+    if (raw) return normalizeAppRole(raw);
+    return normalizeAppRole(localStorage.getItem('user_role'));
+  } catch {
+    return 'viewer';
+  }
+}
+
+export function getAvailableWorkspaces(): WorkspaceId[] {
+  const list: WorkspaceId[] = [];
+  if (getPgRole() !== 'none') list.push('pg');
+  if (getUgRole() !== 'none') list.push('ug');
+  return list.length > 0 ? list : ['pg'];
+}
+
+export function isUgConfigured(): boolean {
+  try {
+    return localStorage.getItem('ug_configured') !== '0';
+  } catch {
+    return true;
+  }
+}
+
 export function getUserRole(): UserRole {
   try {
+    const ws = getActiveWorkspace();
+    const wsRole = ws === 'ug' ? getUgRole() : getPgRole();
+    if (wsRole !== 'none') {
+      return normalizeRole(wsRole);
+    }
     return normalizeRole(localStorage.getItem('user_role'));
   } catch {
     return 'viewer';

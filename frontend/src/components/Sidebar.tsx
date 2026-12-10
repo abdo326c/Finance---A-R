@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import type { LucideIcon } from 'lucide-react';
 import {
@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import './Sidebar.css';
 import { isAccountantOrAdmin, isAdmin, isEditorOrAdmin } from '../utils/auth';
+import { getActiveWorkspace, WORKSPACE_CHANGE_EVENT, WORKSPACE_META, type WorkspaceId } from '../utils/workspace';
 
 interface NavItem {
   to: string;
@@ -54,6 +55,12 @@ export default function Sidebar({
   mobileOpen: boolean;
   setMobileOpen: (val: boolean) => void;
 }) {
+  const [workspace, setWorkspace] = useState<WorkspaceId>(() => getActiveWorkspace());
+  useEffect(() => {
+    const onWsChange = () => setWorkspace(getActiveWorkspace());
+    window.addEventListener(WORKSPACE_CHANGE_EVENT, onWsChange);
+    return () => window.removeEventListener(WORKSPACE_CHANGE_EVENT, onWsChange);
+  }, []);
   const canWrite = isEditorOrAdmin();
   const canViewBatches = isAccountantOrAdmin();
   const adminUser = isAdmin();
@@ -156,7 +163,7 @@ export default function Sidebar({
           </div>
           <div className="brand-info">
             <span className="brand-name">Student Accounts</span>
-            <span className="brand-tag">TUITION DATABASE</span>
+            <span className="brand-tag">{WORKSPACE_META[workspace].sidebarTag}</span>
           </div>
         </div>
 

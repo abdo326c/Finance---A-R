@@ -7,8 +7,9 @@ import Topbar from './components/Topbar';
 import { ThemeProvider } from './context/ThemeContext';
 import { ToastProvider } from './context/ToastContext';
 import { LookupsProvider } from './context/LookupsContext';
-import { api } from './utils/api';
-import { clearAuthStorage, getToken, isAccountantOrAdmin, isAdmin, isTokenExpired, logoutSession, normalizeAppRole, normalizeRole } from './utils/auth';
+import { api, clearApiCache } from './utils/api';
+import { clearAuthStorage, getToken, isAccountantOrAdmin, isAdmin, isTokenExpired, isUgConfigured, logoutSession, storeSession, type SessionResponse } from './utils/auth';
+import { applyWorkspaceAttribute, getActiveWorkspace, WORKSPACE_CHANGE_EVENT, type WorkspaceId } from './utils/workspace';
 import { exchangeIncomingSsoTicket } from './utils/sso';
 
 const Dashboard = lazy(() => import('./pages/Dashboard'));
@@ -37,12 +38,25 @@ const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
 const AppLayout = ({ children }: { children: React.ReactNode }) => {
   const { pathname } = useLocation();
+  const [workspace, setWorkspace] = useState<WorkspaceId>(() => getActiveWorkspace());
+  const [ugConfigured, setUgConfigured] = useState<boolean>(() => isUgConfigured());
   const [sidebarCollapsed, setSidebarCollapsed] = useState(
     () => localStorage.getItem('nu-ar-sidebar-collapsed') === 'true'
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [, setAuthSyncTick] = useState(0);
   const lastActivityRef = useRef<number>(0);
+
+  useEffect(() => {
+    applyWorkspaceAttribute(workspace);
+    const onWsChange = () => {
+      setWorkspace(getActiveWorkspace());
+      setUgConfigured(isUgConfigured());
+      clearApiCache();
+    };
+    window.addEventListener(WORKSPACE_CHANGE_EVENT, onWsChange);
+    return () => window.removeEventListener(WORKSPACE_CHANGE_EVENT, onWsChange);
+  }, [workspace]);
 
   useEffect(() => {
     const handleResize = () => {
@@ -57,15 +71,16 @@ const AppLayout = ({ children }: { children: React.ReactNode }) => {
   // Verify live session against backend on app mount (enforces token_version revocation)
   useEffect(() => {
     api
-      .get<{ username: string; role: string; ar_role?: string; payments_role?: string }>('/api/auth/me')
+      .get<SessionResponse & { role?: string }>('/api/auth/me')
       .then((res) => {
-        if (res.data?.role || res.data?.ar_role) {
-          localStorage.setItem('user_role', normalizeRole(res.data.ar_role || res.data.role));
+        if (res.data?.username) {
+          storeSession({
+            ...res.data,
+            user_role: res.data.ar_role || res.data.role || res.data.user_role || 'viewer',
+          });
         }
-        if (res.data?.payments_role) {
-          localStorage.setItem('payments_role', normalizeAppRole(res.data.payments_role));
-        }
-        if (res.data?.username) localStorage.setItem('username', res.data.username);
+        setWorkspace(getActiveWorkspace());
+        setUgConfigured(isUgConfigured());
         setAuthSyncTick((t) => t + 1);
       })
       .catch(() => {
@@ -113,6 +128,7 @@ const AppLayout = ({ children }: { children: React.ReactNode }) => {
 
   return (
     <div className={`app-layout ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
+      <div className="workspace-accent-bar" aria-hidden="true" />
       <Sidebar
         mobileOpen={mobileMenuOpen}
         setMobileOpen={setMobileMenuOpen}
@@ -121,7 +137,16 @@ const AppLayout = ({ children }: { children: React.ReactNode }) => {
       <div className="workspace-column">
         <Topbar onToggleSidebar={handleToggleSidebar} />
         <main className="main-content">
-          <ErrorBoundary resetKey={pathname}>
+          {workspace === 'ug' && !ugConfigured && (
+            <div style={{ maxWidth: '1520px', margin: '1rem auto 0', padding: '0 clamp(1.25rem, 2.5vw, 2.25rem)' }}>
+              <div className="alert alert-warning" role="alert" style={{ marginBottom: 0 }}>
+                <div className="alert-body">
+                  <strong>Undergraduate (UG) database is not connected yet.</strong> Add <code>UG_TURSO_DATABASE_URL</code> and <code>UG_TURSO_AUTH_TOKEN</code> in Google Cloud Run environment variables to activate the UG ledger. PG data remains active and isolated in the PG workspace.
+                </div>
+              </div>
+            </div>
+          )}
+          <ErrorBoundary key={workspace} resetKey={`${workspace}:${pathname}`}>
             <Suspense fallback={<PageLoader />}>{children}</Suspense>
           </ErrorBoundary>
         </main>

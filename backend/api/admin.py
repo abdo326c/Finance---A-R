@@ -21,6 +21,7 @@ from auth_store import (
     compute_legacy_role,
     get_auth_store,
     normalize_role,
+    role_level,
 )
 import fawry_bridge
 from export_utils import dataframe_to_compressed_excel
@@ -38,11 +39,15 @@ class UserCreate(BaseModel):
     password: str
     role: Optional[str] = None
     ar_role: Optional[str] = None
+    pg_role: Optional[str] = None
+    ug_role: Optional[str] = None
     payments_role: Optional[str] = None
 
 class UserUpdate(BaseModel):
     role: Optional[str] = None
     ar_role: Optional[str] = None
+    pg_role: Optional[str] = None
+    ug_role: Optional[str] = None
     payments_role: Optional[str] = None
     is_active: bool
     password: Optional[str] = None
@@ -58,12 +63,19 @@ def create_user(data: UserCreate, current_user = Depends(require_admin), db: Ses
         raise HTTPException(status_code=400, detail="Valid email is required")
 
     fallback_role = data.role if data.role is not None else "viewer"
-    eff_ar = normalize_role(data.ar_role if data.ar_role is not None else fallback_role)
+    base_ar = normalize_role(data.ar_role if data.ar_role is not None else fallback_role)
+    eff_pg = normalize_role(data.pg_role if data.pg_role is not None else base_ar)
+    eff_ug = normalize_role(data.ug_role if data.ug_role is not None else base_ar)
+    eff_ar = eff_pg if role_level(eff_pg) >= role_level(eff_ug) else eff_ug
     eff_pay = normalize_role(data.payments_role if data.payments_role is not None else fallback_role)
-    if eff_ar not in VALID_APP_ROLE_SET or eff_pay not in VALID_APP_ROLE_SET:
+    if (
+        eff_pg not in VALID_APP_ROLE_SET
+        or eff_ug not in VALID_APP_ROLE_SET
+        or eff_pay not in VALID_APP_ROLE_SET
+    ):
         raise HTTPException(status_code=400, detail=f"Invalid role. Must be one of: {', '.join(VALID_APP_ROLES)}")
-    if eff_ar == "none" and eff_pay == "none":
-        raise HTTPException(status_code=400, detail="Assign at least one app role (Finance A/R or Payments).")
+    if eff_pg == "none" and eff_ug == "none" and eff_pay == "none":
+        raise HTTPException(status_code=400, detail="Assign at least one app role (PG A/R, UG A/R, or Payments).")
     if len(data.password or "") < 8:
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
 
@@ -82,13 +94,15 @@ def create_user(data: UserCreate, current_user = Depends(require_admin), db: Ses
         current_user.email,
         ar_role=eff_ar,
         payments_role=eff_pay,
+        pg_role=eff_pg,
+        ug_role=eff_ug,
     )
     write_audit(
         db,
         current_user.username,
         "CREATE_USER",
         f"username={norm_email}",
-        f"Created user (ar_role={eff_ar}, payments_role={eff_pay})",
+        f"Created user (pg_role={eff_pg}, ug_role={eff_ug}, payments_role={eff_pay})",
     )
     db.commit()
     return {"message": "User created successfully"}
@@ -101,24 +115,33 @@ def update_user(user_id: str, data: UserUpdate, current_user = Depends(require_a
         raise HTTPException(status_code=404, detail="User not found")
 
     stored_ar = normalize_role(record.ar_role if record.ar_role is not None else record.role)
+    stored_pg = normalize_role(record.pg_role if record.pg_role is not None else stored_ar)
+    stored_ug = normalize_role(record.ug_role if record.ug_role is not None else stored_ar)
     stored_pay = normalize_role(record.payments_role if record.payments_role is not None else record.role)
-    if stored_ar not in VALID_APP_ROLE_SET:
-        stored_ar = "viewer"
+    if stored_pg not in VALID_APP_ROLE_SET:
+        stored_pg = "viewer"
+    if stored_ug not in VALID_APP_ROLE_SET:
+        stored_ug = "viewer"
     if stored_pay not in VALID_APP_ROLE_SET:
         stored_pay = "viewer"
 
-    eff_ar = normalize_role(
-        data.ar_role if data.ar_role is not None else (data.role if data.role is not None else stored_ar)
-    )
+    fallback_ar = data.ar_role if data.ar_role is not None else data.role
+    eff_pg = normalize_role(data.pg_role if data.pg_role is not None else (fallback_ar if fallback_ar is not None else stored_pg))
+    eff_ug = normalize_role(data.ug_role if data.ug_role is not None else (fallback_ar if fallback_ar is not None else stored_ug))
+    eff_ar = eff_pg if role_level(eff_pg) >= role_level(eff_ug) else eff_ug
     eff_pay = normalize_role(
         data.payments_role if data.payments_role is not None else (data.role if data.role is not None else stored_pay)
     )
-    if eff_ar not in VALID_APP_ROLE_SET or eff_pay not in VALID_APP_ROLE_SET:
+    if (
+        eff_pg not in VALID_APP_ROLE_SET
+        or eff_ug not in VALID_APP_ROLE_SET
+        or eff_pay not in VALID_APP_ROLE_SET
+    ):
         raise HTTPException(status_code=400, detail=f"Invalid role. Must be one of: {', '.join(VALID_APP_ROLES)}")
-    if data.is_active and eff_ar == "none" and eff_pay == "none":
+    if data.is_active and eff_pg == "none" and eff_ug == "none" and eff_pay == "none":
         raise HTTPException(
             status_code=400,
-            detail="Assign at least one app role (Finance A/R or Payments) or deactivate the account.",
+            detail="Assign at least one app role (PG A/R, UG A/R, or Payments) or deactivate the account.",
         )
 
     target_email = record.email.lower().strip()
@@ -126,7 +149,7 @@ def update_user(user_id: str, data: UserUpdate, current_user = Depends(require_a
     if is_primary:
         if data.password is not None and data.password != "" and current_user.email.lower().strip() != PRIMARY_ADMIN_EMAIL:
             raise HTTPException(status_code=403, detail="Only the primary admin can change the primary admin account password.")
-        if not data.is_active or eff_ar != "admin" or eff_pay != "admin":
+        if not data.is_active or eff_pg != "admin" or eff_ug != "admin" or eff_pay != "admin":
             raise HTTPException(status_code=400, detail="Primary Admin account cannot be deactivated or demoted.")
 
     if target_email == current_user.email.lower().strip() and (not data.is_active or eff_ar != "admin"):
@@ -146,6 +169,8 @@ def update_user(user_id: str, data: UserUpdate, current_user = Depends(require_a
 
     should_revoke = (
         eff_ar != resolved_current.ar_role
+        or eff_pg != resolved_current.pg_role
+        or eff_ug != resolved_current.ug_role
         or eff_pay != resolved_current.payments_role
         or bool(data.is_active) != bool(resolved_current.is_active)
         or bool(data.password)
@@ -162,6 +187,8 @@ def update_user(user_id: str, data: UserUpdate, current_user = Depends(require_a
         revoke_sessions=should_revoke,
         ar_role=eff_ar,
         payments_role=eff_pay,
+        pg_role=eff_pg,
+        ug_role=eff_ug,
     )
 
     write_audit(
@@ -169,7 +196,7 @@ def update_user(user_id: str, data: UserUpdate, current_user = Depends(require_a
         current_user.username,
         "UPDATE_USER",
         f"user_id={record.id}",
-        f"Updated {target_email} (ar_role={eff_ar}, payments_role={eff_pay}, active={bool(data.is_active)})",
+        f"Updated {target_email} (pg_role={eff_pg}, ug_role={eff_ug}, payments_role={eff_pay}, active={bool(data.is_active)})",
     )
     db.commit()
     return {"message": "User updated successfully"}

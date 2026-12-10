@@ -1,4 +1,5 @@
 import axios, { type AxiosRequestConfig } from 'axios';
+import { getActiveWorkspace } from './workspace';
 
 /**
  * The app calls the API on its own origin: Vercel proxies /api to Cloud Run
@@ -16,7 +17,16 @@ export const DIRECT_API_BASE_URL: string =
 export const PROXY_TIMEOUT_MS = 110_000;
 
 /** Local markers of the signed-in user (no secrets: the token is in the cookie). */
-export const SESSION_KEYS = ['session_expires_at', 'user_role', 'payments_role', 'username', 'token'] as const;
+export const SESSION_KEYS = [
+  'session_expires_at',
+  'user_role',
+  'pg_role',
+  'ug_role',
+  'ug_configured',
+  'payments_role',
+  'username',
+  'token',
+] as const;
 
 const RETRY_DELAYS_MS = [200, 600, 1400];
 const WRITE_RETRY_DELAYS_MS = [350, 800, 1600];
@@ -37,7 +47,7 @@ export function clearApiCache(): void {
 
 function buildCacheKey(url: string, config?: AxiosRequestConfig): string {
   const params = config?.params ? JSON.stringify(config.params) : '';
-  return `${url}::${params}`;
+  return `${getActiveWorkspace()}::${url}::${params}`;
 }
 
 export const BULK_TIMEOUT_MS = 300_000;
@@ -74,6 +84,7 @@ async function getDirectTicket(): Promise<string> {
 api.interceptors.request.use(async (config) => {
   config.headers = config.headers ?? {};
   config.headers['X-AR-Client'] = '1';
+  config.headers['X-AR-Workspace'] = getActiveWorkspace();
   const isLong = (config.timeout ?? 0) > PROXY_TIMEOUT_MS;
   if (isLong && DIRECT_API_BASE_URL && !config.url?.startsWith('http')) {
     config.baseURL = DIRECT_API_BASE_URL;
