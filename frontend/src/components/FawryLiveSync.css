@@ -66,3 +66,8 @@
   font-size: 0.7rem;
   vertical-align: middle;
 }
+
+/* BM deposits that can't be posted yet (no matched student). */
+.fls-blocked td {
+  color: var(--text-secondary);
+}

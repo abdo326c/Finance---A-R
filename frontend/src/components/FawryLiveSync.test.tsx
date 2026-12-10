@@ -82,4 +82,40 @@ describe('FawryLiveSync', () => {
     expect(previewCalls()).toHaveLength(2);
     expect(previewCalls()[1][1]).toMatchObject({ start_date: '2026-11-01' });
   });
+
+  it('lists BM deposits in USD, blocks unmatched ones and posts only matched ones', async () => {
+    previewWith([]);
+    renderWithProviders(<FawryLiveSync />);
+    await flush();
+
+    apiPost.mockImplementation(async (url: string) => (url === '/api/fawry-sync/preview'
+      ? {
+        data: {
+          connected: true, source: 'bm', currency: 'USD', already_synced_count: 0, migrated_count: 0,
+          total_pending_amount: 1500, unmatched_student_count: 1,
+          pending: [
+            payment('BM-1', 1500, { bank: 'Banque Misr', item_name: 'Cash Deposit', currency: 'USD', postable: true }),
+            payment('BM-2', 900, {
+              student_id: null, bank: 'Banque Misr', item_name: 'Cash Deposit', currency: 'USD',
+              postable: false, block_reason: 'No student ID',
+            }),
+          ],
+        },
+      }
+      : { data: { posted_count: 1, skipped_count: 0, batch_id: 'BM-SYNC-X', total_amount: 1500, totals_by_currency: { USD: 1500 } } }));
+    await act(async () => {
+      fireEvent.change(screen.getByDisplayValue('Fawry payments'), { target: { value: 'bm' } });
+    });
+    await flush();
+
+    expect(previewCalls().at(-1)![1]).toMatchObject({ source: 'bm' });
+    expect(screen.getByText('Amount (USD)', { selector: 'th' })).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Select BM-2' })).toBeDisabled();
+    expect(screen.getByText('No student ID')).toBeInTheDocument();
+    expect(screen.getByText('1 Not Matched to a Student')).toBeInTheDocument();
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Post 1 Payment\(s\) \(1,500 USD\)/ })); });
+    const post = apiPost.mock.calls.find(([url]) => url === '/api/fawry-sync/post');
+    expect(post![1]).toMatchObject({ source: 'bm', reference_numbers: ['BM-1'] });
+  });
 });

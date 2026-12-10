@@ -1,6 +1,6 @@
 from datetime import date
 import logging
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -122,6 +122,8 @@ def get_fawry_sync_status(current_user=Depends(get_current_user)):
 
 
 class FawryPreviewFilters(BaseModel):
+    # "fawry" = Fawry payments; "bm" = Banque Misr USD deposits (always tuition).
+    source: Literal["fawry", "bm"] = "fawry"
     start_date: Optional[str] = None
     end_date: Optional[str] = None
     settled_only: bool = True
@@ -164,6 +166,8 @@ def preview_fawry_payments_filtered(
 
 
 def _preview(db: Session, f: FawryPreviewFilters) -> dict:
+    if f.source == "bm" and fawry_bridge.is_fawry_connected():
+        return _preview_bm(db, f)
     if not fawry_bridge.is_fawry_connected():
         return {
             "connected": False,
@@ -257,11 +261,15 @@ def _preview(db: Session, f: FawryPreviewFilters) -> dict:
             ],
             "is_settled": bool(row.get("is_settled")),
             "erp_batch_number": row.get("erp_batch_number"),
+            "currency": "EGP",
+            "postable": True,
         })
         total_pending_amount += amount
 
     return {
         "connected": True,
+        "source": "fawry",
+        "currency": "EGP",
         "pending": pending,
         "already_synced_count": already_synced_count,
         "total_pending_amount": round(total_pending_amount, 2),
@@ -276,7 +284,173 @@ def _preview(db: Session, f: FawryPreviewFilters) -> dict:
     }
 
 
+def _bm_posted_refs(db: Session, raw_refs: list[str]) -> set[str]:
+    """BM references (without the prefix) already linked in A/R."""
+    prefix = fawry_bridge.BM_REF_PREFIX
+    linked = linked_fawry_refs(db, [fawry_bridge.bm_link_ref(r) for r in raw_refs if r])
+    return {r[len(prefix):] for r in linked}
+
+
+def _bm_block_reason(row: dict) -> Optional[str]:
+    """Why a BM deposit can't be posted yet, or None when it can."""
+    sid = str(row.get("student_id") or "").strip()
+    if not sid.isdigit():
+        return "No student ID"
+    status = str(row.get("id_status") or "").strip()
+    if status != "Valid":
+        return f"Student not matched ({status or 'no ID status'})"
+    return None
+
+
+def _preview_bm(db: Session, f: FawryPreviewFilters) -> dict:
+    """BM USD deposits for Live Sync: every row is listed, but only the ones
+    matched to a student can be posted (always as tuition)."""
+    wanted_refs = list(dict.fromkeys(r.strip() for r in f.reference_numbers if r and r.strip()))
+    rows = fawry_bridge.fetch_bm_deposits(
+        start_date=f.start_date,
+        end_date=f.end_date,
+        limit=f.limit,
+        refs=wanted_refs or None,
+        student_ids=[x.strip() for x in f.student_ids if x and x.strip()] or None,
+        search=f.search,
+        min_amount=f.min_amount,
+        max_amount=f.max_amount,
+    )
+    refs = [str(r.get("reference_number") or "").strip() for r in rows]
+    posted = _bm_posted_refs(db, refs)
+    legacy = _legacy_blocked_refs(db, rows)
+    sids = {int(str(r.get("student_id")).strip()) for r in rows if str(r.get("student_id") or "").strip().isdigit()}
+    directory = fawry_bridge.get_students_by_ids(sids) if sids else {}
+
+    pending, already, migrated = [], [], []
+    totals: dict[str, float] = {}
+    unmatched_count = 0
+    for row in rows:
+        ref = str(row.get("reference_number") or "").strip()
+        if not ref:
+            continue
+        if ref in legacy:
+            migrated.append(ref)
+            continue
+        if ref in posted:
+            already.append(ref)
+            continue
+        sid_str = str(row.get("student_id") or "").strip()
+        sid = int(sid_str) if sid_str.isdigit() else None
+        fs = directory.get(sid) if sid is not None else None
+        reason = _bm_block_reason(row)
+        amount = round(float(row.get("amount") or 0.0), 2)
+        currency = fawry_bridge.bm_deposit_currency(row)
+        if reason:
+            unmatched_count += 1
+        else:
+            totals[currency] = round(totals.get(currency, 0.0) + amount, 2)
+        name = (fs.full_name if fs and fs.full_name else "") or str(
+            row.get("matched_student_name") or row.get("extracted_name") or ""
+        ).strip()
+        pending.append({
+            "reference_number": ref,
+            "student_id": sid,
+            "student_name": name or "—",
+            "college": fs.college if fs else None,
+            "payment_date": str(row.get("payment_date") or "")[:10],
+            "amount": amount,
+            "currency": currency,
+            "bank": fawry_bridge.BM_BANK,
+            "item_name": str(row.get("deposit_method") or "Deposit").strip(),
+            "description": str(row.get("description") or "").strip(),
+            "mapping": "Tuition",
+            "items": [],
+            "is_settled": True,
+            "erp_batch_number": row.get("erp_batch_number"),
+            "postable": reason is None,
+            "block_reason": reason,
+        })
+
+    currencies = sorted(totals) or ["USD"]
+    returned = set(refs)
+    return {
+        "connected": True,
+        "source": "bm",
+        "currency": currencies[0] if len(currencies) == 1 else "mixed",
+        "pending": pending,
+        "already_synced_count": len(already),
+        "total_pending_amount": round(sum(totals.values()), 2),
+        "total_pending_by_currency": totals,
+        "unmatched_student_count": unmatched_count,
+        "already_synced_refs": sorted(set(already) & set(wanted_refs)),
+        "migrated_count": len(migrated),
+        "migrated_refs": sorted(set(migrated) & set(wanted_refs)),
+        "legacy_cutover_date": _legacy_cutover(db),
+        "unmatched_refs": [r for r in wanted_refs if r not in returned],
+    }
+
+
+def _post_bm(db: Session, term: str, year: int, refs: list[str], username: str) -> dict:
+    """Link BM deposits matched to a student as tuition payments in their own currency."""
+    rows = fawry_bridge.fetch_bm_deposits_by_refs(refs, valid_only=True)
+    by_ref = {str(r.get("reference_number") or "").strip(): r for r in rows}
+    blocked = _bm_posted_refs(db, list(by_ref)) | _legacy_blocked_refs(db, rows)
+
+    to_post = []
+    skipped_count = len(set(refs) - by_ref.keys())
+    for ref, row in by_ref.items():
+        if ref in blocked or _bm_block_reason(row):
+            skipped_count += 1
+            continue
+        amount = round(float(row.get("amount") or 0.0), 2)
+        try:
+            currency = normalize_currency(fawry_bridge.bm_deposit_currency(row))
+        except ValueError:
+            currency = None
+        if amount <= 0 or not currency:
+            skipped_count += 1
+            continue
+        to_post.append((ref, int(str(row.get("student_id")).strip()), amount, currency,
+                        _parse_fawry_date(row.get("payment_date"))))
+
+    if not to_post:
+        return {"posted_count": 0, "skipped_count": skipped_count, "batch_id": None,
+                "total_amount": 0.0, "totals_by_currency": {}, "source": "bm"}
+
+    fawry_bridge.assert_periods_unlocked([item[4] for item in to_post])
+    batch_id = new_batch_id("BM-SYNC")
+    ref_seq = next_ref_block(db, len(to_post))
+    fawry_bridge.ensure_ar_student_stubs(db, {sid for _, sid, _, _, _ in to_post})
+    totals: dict[str, float] = {}
+    links = []
+    for ref, sid, amount, currency, _ in to_post:
+        links.append(PaymentLink(
+            fawry_ref=fawry_bridge.bm_link_ref(ref),
+            reference_no=f"PAY-{ref_seq:06d}",
+            student_id=sid,
+            term=term,
+            academic_year=year,
+            currency=currency,
+            batch_id=batch_id,
+            created_by=username,
+        ))
+        ref_seq += 1
+        totals[currency] = round(totals.get(currency, 0.0) + amount, 2)
+
+    db.add_all(links)
+    summary = ", ".join(f"{v:,.2f} {k}" for k, v in sorted(totals.items()))
+    write_audit(db, username, "SYNC_BM_DEPOSITS", batch_id,
+                f"Posted {len(to_post)} BM deposit(s) as tuition, total={summary} (linked, not copied)")
+    db.commit()
+    return {
+        "posted_count": len(to_post),
+        "auto_other_fees_count": 0,
+        "skipped_count": skipped_count,
+        "batch_id": batch_id,
+        "total_amount": round(sum(totals.values()), 2),
+        "totals_by_currency": totals,
+        "source": "bm",
+    }
+
+
 class FawrySyncPostRequest(BaseModel):
+    source: Literal["fawry", "bm"] = "fawry"
     term: str
     year: int
     reference_numbers: list[str]
@@ -295,7 +469,9 @@ def post_fawry_payments(
 
     refs = [str(r).strip() for r in req.reference_numbers if str(r).strip()]
     if not refs:
-        raise HTTPException(status_code=400, detail="Select at least one Fawry payment to post.")
+        raise HTTPException(status_code=400, detail="Select at least one payment to post.")
+    if req.source == "bm":
+        return _post_bm(db, req.term, req.year, refs, current_user.username)
 
     fawry_rows = fawry_bridge.fetch_fawry_payments_by_refs(refs)
     if not fawry_rows:

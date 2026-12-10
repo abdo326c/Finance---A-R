@@ -222,7 +222,8 @@ def main() -> int:
         return 1
 
     with SessionLocal() as db:
-        links = db.query(PaymentLink).order_by(PaymentLink.id).all()
+        # BM deposits never carry fee invoices; only Fawry links are audited.
+        links = [l for l in db.query(PaymentLink).order_by(PaymentLink.id).all() if not fawry_bridge.is_bm_ref(l.fawry_ref)]
         print(f"Linked Fawry payments: {len(links)}")
         rows = fawry_bridge.fetch_fawry_payments_by_refs([link.fawry_ref for link in links])
         audit = build_audit(db, links, group_fawry_rows(rows))

@@ -52,7 +52,8 @@ class LinkedPayment:
 
     @property
     def pc_receipt_number(self) -> str:
-        return f"FAWRY:{self.fawry_ref}"
+        # BM deposits already carry their "BM:" prefix.
+        return self.fawry_ref if fawry_bridge.is_bm_ref(self.fawry_ref) else f"FAWRY:{self.fawry_ref}"
 
 
 def _num(val) -> Optional[float]:
@@ -136,6 +137,17 @@ def fawry_description(
     return f"{mapping or 'Fawry'} | Bank: {bank} | Ref: {ref} | {item_name}".strip(" |")
 
 
+BM_MAPPING = "Tuition"  # BM USD deposits always post as tuition
+
+
+def bm_description(row: dict, ref: str) -> str:
+    """e.g. "Tuition | Bank: Banque Misr | Ref: FT2612... | Cash Deposit | AHMED ALI"."""
+    method = str(row.get("deposit_method") or "Deposit").strip()
+    name = str(row.get("matched_student_name") or row.get("extracted_name") or "").strip()
+    parts = [BM_MAPPING, f"Bank: {fawry_bridge.BM_BANK}", f"Ref: {ref}", method, name]
+    return " | ".join(p for p in parts if p)
+
+
 def query_links(
     db,
     *,
@@ -180,8 +192,10 @@ def resolve_links(links: list[PaymentLink]) -> list[LinkedPayment]:
     """
     if not links:
         return []
+    fawry_refs, bm_refs = fawry_bridge.split_link_refs(l.fawry_ref for l in links)
     try:
-        rows = fawry_bridge.fetch_fawry_payments_by_refs([l.fawry_ref for l in links])
+        rows = fawry_bridge.fetch_fawry_payments_by_refs(fawry_refs) if fawry_refs else []
+        bm_rows = fawry_bridge.fetch_bm_deposits_by_refs(bm_refs) if bm_refs else []
     except Exception as exc:
         logger.exception("Fawry payments read failed")
         raise HTTPException(
@@ -191,9 +205,33 @@ def resolve_links(links: list[PaymentLink]) -> list[LinkedPayment]:
 
     # A reference can hold several items: the linked payment is all of them.
     by_ref = group_fawry_rows(rows)
+    bm_by_ref = {fawry_bridge.bm_link_ref(r.get("reference_number")): r for r in bm_rows}
     out: list[LinkedPayment] = []
     missing = 0
     for link in links:
+        if fawry_bridge.is_bm_ref(link.fawry_ref):
+            bm = bm_by_ref.get(link.fawry_ref)
+            if not bm:
+                missing += 1
+                continue
+            raw_ref = link.fawry_ref[len(fawry_bridge.BM_REF_PREFIX):]
+            out.append(LinkedPayment(
+                reference_no=link.reference_no,
+                fawry_ref=link.fawry_ref,
+                student_id=int(link.student_id),
+                term=link.term,
+                academic_year=int(link.academic_year),
+                currency=(link.currency or fawry_bridge.bm_deposit_currency(bm)).upper(),
+                credit=round_money(round(_num(bm.get("amount")) or 0.0, 2)),
+                entry_date=parse_fawry_date(bm.get("payment_date")),
+                description=bm_description(bm, raw_ref),
+                batch_id=link.batch_id,
+                bank=fawry_bridge.BM_BANK,
+                item_name=str(bm.get("deposit_method") or ""),
+                mapping=BM_MAPPING,
+                created_at=link.created_at,
+            ))
+            continue
         item_rows = by_ref.get(link.fawry_ref)
         if not item_rows:
             missing += 1
@@ -218,7 +256,7 @@ def resolve_links(links: list[PaymentLink]) -> list[LinkedPayment]:
             created_at=link.created_at,
         ))
     if missing:
-        logger.warning("%d linked Fawry payment(s) are no longer valid/paid in Fawry and were skipped", missing)
+        logger.warning("%d linked payment(s) are no longer valid/paid in the Student Payments Database and were skipped", missing)
     return out
 
 

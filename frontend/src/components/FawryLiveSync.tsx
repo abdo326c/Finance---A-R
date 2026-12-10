@@ -21,9 +21,12 @@ interface SyncStatus {
   student_master_count: number;
 }
 
+type SyncSource = 'fawry' | 'bm';
+
 interface PendingPayment {
   reference_number: string;
-  student_id: number;
+  /** Null for BM deposits not matched to a student yet. */
+  student_id: number | null;
   student_name: string;
   college: string | null;
   payment_date: string;
@@ -35,7 +38,14 @@ interface PendingPayment {
   erp_batch_number: string | null;
   // One Fawry payment can hold several items; `amount` is their total.
   items?: { item_name: string; mapping: string; amount: number }[];
+  currency?: string;
+  /** False for BM deposits that can't be posted yet (see block_reason). */
+  postable?: boolean;
+  block_reason?: string | null;
+  description?: string;
 }
+
+const isPostable = (p: PendingPayment) => p.postable !== false;
 
 interface TextFilters {
   search: string;
@@ -109,6 +119,9 @@ export default function FawryLiveSync() {
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [posting, setPosting] = useState(false);
 
+  // Fawry payments, or Banque Misr USD deposits (always posted as tuition).
+  const [source, setSource] = useState<SyncSource>('fawry');
+  const isBm = source === 'bm';
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [mapping, setMapping] = useState('Tuition');
@@ -124,6 +137,8 @@ export default function FawryLiveSync() {
   const [alreadySyncedCount, setAlreadySyncedCount] = useState(0);
   const [migratedCount, setMigratedCount] = useState(0);
   const [totalPendingAmount, setTotalPendingAmount] = useState(0);
+  const [previewCurrency, setPreviewCurrency] = useState('EGP');
+  const [unmatchedStudentCount, setUnmatchedStudentCount] = useState(0);
   const [selectedRefs, setSelectedRefs] = useState<Set<string>>(new Set());
 
   // Text filters are edited in `draft` and only sent when applied (Apply / Enter).
@@ -170,6 +185,7 @@ export default function FawryLiveSync() {
     setLoadingPreview(true);
     try {
       const body = {
+        source,
         settled_only: settledOnly,
         mapping,
         start_date: queryStartDate || null,
@@ -195,6 +211,8 @@ export default function FawryLiveSync() {
         unmatched_refs?: string[];
         migrated_count?: number;
         migrated_refs?: string[];
+        currency?: string;
+        unmatched_student_count?: number;
       }>('/api/fawry-sync/preview', body, { timeout: BULK_TIMEOUT_MS, signal: controller.signal });
       const [statusRes, prevRes] = await Promise.all([statusPromise, previewPromise]);
       if (controller.signal.aborted) return;
@@ -210,8 +228,10 @@ export default function FawryLiveSync() {
       setPending(rows);
       setAlreadySyncedCount(prevRes.data.already_synced_count || 0);
       setTotalPendingAmount(prevRes.data.total_pending_amount || 0);
-      setSelectedRefs(new Set(rows.map(r => r.reference_number)));
+      setSelectedRefs(new Set(rows.filter(isPostable).map(r => r.reference_number)));
       setMigratedCount(prevRes.data.migrated_count || 0);
+      setPreviewCurrency(prevRes.data.currency || (source === 'bm' ? 'USD' : 'EGP'));
+      setUnmatchedStudentCount(prevRes.data.unmatched_student_count || 0);
       setRefReport({
         alreadySynced: prevRes.data.already_synced_refs || [],
         unmatched: prevRes.data.unmatched_refs || [],
@@ -223,7 +243,7 @@ export default function FawryLiveSync() {
     } finally {
       if (loadAbortRef.current === controller) setLoadingPreview(false);
     }
-  }, [applied, queryEndDate, mapping, settledOnly, queryStartDate, toast]);
+  }, [applied, queryEndDate, mapping, settledOnly, queryStartDate, source, toast]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -234,7 +254,7 @@ export default function FawryLiveSync() {
 
   const toggleAll = (checked: boolean) => {
     if (checked) {
-      setSelectedRefs(new Set(pending.map(p => p.reference_number)));
+      setSelectedRefs(new Set(pending.filter(isPostable).map(p => p.reference_number)));
     } else {
       setSelectedRefs(new Set());
     }
@@ -267,21 +287,30 @@ export default function FawryLiveSync() {
         skipped_count: number;
         batch_id: string | null;
         total_amount: number;
+        totals_by_currency?: Record<string, number>;
       }>('/api/fawry-sync/post', {
+        source,
         term,
         year,
         reference_numbers: Array.from(selectedRefs),
       }, { timeout: BULK_TIMEOUT_MS });
 
       const autoFees = res.data.auto_other_fees_count ?? 0;
-      toast.success(
-        `Posted ${res.data.posted_count} payment(s)` +
-          (autoFees > 0 ? ` + ${autoFees} Other Fees invoice(s)` : '') +
-          ` (${res.data.total_amount.toLocaleString()} EGP) as batch ${res.data.batch_id}.`
-      );
+      const totals = res.data.totals_by_currency
+        ? Object.entries(res.data.totals_by_currency).map(([cur, v]) => `${v.toLocaleString()} ${cur}`).join(' + ')
+        : `${res.data.total_amount.toLocaleString()} EGP`;
+      if (res.data.posted_count === 0) {
+        toast.warning(`Nothing posted: ${res.data.skipped_count} payment(s) were already posted or can't be posted.`);
+      } else {
+        toast.success(
+          `Posted ${res.data.posted_count} ${isBm ? 'BM deposit(s) as tuition' : 'payment(s)'}` +
+            (autoFees > 0 ? ` + ${autoFees} Other Fees invoice(s)` : '') +
+            ` (${totals || '0'}) as batch ${res.data.batch_id}.`
+        );
+      }
       void loadStatusAndPreview();
     } catch (err: unknown) {
-      toast.error(getApiErrorMessage(err, 'Failed to post Fawry payments.'));
+      toast.error(getApiErrorMessage(err, isBm ? 'Failed to post BM deposits.' : 'Failed to post Fawry payments.'));
     } finally {
       setPosting(false);
     }
@@ -306,6 +335,11 @@ export default function FawryLiveSync() {
   const selectedAmount = pending
     .filter(p => selectedRefs.has(p.reference_number))
     .reduce((acc, p) => acc + p.amount, 0);
+  const postablePending = pending.filter(isPostable);
+  // Amount labels: EGP for Fawry; the deposits' currency for BM (USD).
+  const amountCurrency = isBm ? (previewCurrency === 'mixed' ? '' : previewCurrency) : 'EGP';
+  const withCurrency = (label: string) => (amountCurrency ? `${label} (${amountCurrency})` : label);
+  const money = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 2 });
 
   return (
     <div className="stack-lg animate-fade-in">
@@ -331,6 +365,20 @@ export default function FawryLiveSync() {
 
         <div className="filter-bar">
           <div className="form-group">
+            <label>Source</label>
+            <select
+              value={source}
+              onChange={e => {
+                setPending([]);
+                setSelectedRefs(new Set());
+                setSource(e.target.value as SyncSource);
+              }}
+            >
+              <option value="fawry">Fawry payments</option>
+              <option value="bm">BM USD deposits</option>
+            </select>
+          </div>
+          <div className="form-group">
             <label>From Date</label>
             <input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} />
           </div>
@@ -340,11 +388,17 @@ export default function FawryLiveSync() {
           </div>
           <div className="form-group">
             <label>Mapping</label>
-            <select value={mapping} onChange={e => setMapping(e.target.value)}>
-              <option value="Tuition">Tuition</option>
-              <option value="Other Fees">Other Fees (Auto-Invoice + Payment)</option>
-              <option value="All">All Valid Mappings</option>
-            </select>
+            {isBm ? (
+              <select value="Tuition" disabled title="BM deposits always post as tuition">
+                <option value="Tuition">Tuition (always)</option>
+              </select>
+            ) : (
+              <select value={mapping} onChange={e => setMapping(e.target.value)}>
+                <option value="Tuition">Tuition</option>
+                <option value="Other Fees">Other Fees (Auto-Invoice + Payment)</option>
+                <option value="All">All Valid Mappings</option>
+              </select>
+            )}
           </div>
           <div className="form-group">
             <label>Post To Term</label>
@@ -358,10 +412,12 @@ export default function FawryLiveSync() {
               {lookups.years.map(y => <option key={y} value={y}>{y}</option>)}
             </select>
           </div>
-          <label className="checkbox-label" style={{ alignSelf: 'flex-end', paddingBottom: '8px' }}>
-            <input type="checkbox" checked={settledOnly} onChange={e => setSettledOnly(e.target.checked)} />
-            Settled Only
-          </label>
+          {!isBm && (
+            <label className="checkbox-label" style={{ alignSelf: 'flex-end', paddingBottom: '8px' }}>
+              <input type="checkbox" checked={settledOnly} onChange={e => setSettledOnly(e.target.checked)} />
+              Settled Only
+            </label>
+          )}
         </div>
 
         <div className="fls-presets">
@@ -392,7 +448,7 @@ export default function FawryLiveSync() {
                 value={draft.search}
                 onChange={e => setDraftField('search', e.target.value)}
                 onKeyDown={onFilterKey}
-                placeholder="Ref #, Student ID, Mobile, Item or Mapping…"
+                placeholder={isBm ? 'Ref #, Student ID, name or description…' : 'Ref #, Student ID, Mobile, Item or Mapping…'}
               />
             </div>
           </div>
@@ -406,7 +462,7 @@ export default function FawryLiveSync() {
               placeholder="e.g. 251001765, 251002937"
             />
           </div>
-          <div className="form-group">
+          {!isBm && <div className="form-group">
             <label>Bank</label>
             <input
               type="text"
@@ -415,8 +471,8 @@ export default function FawryLiveSync() {
               onKeyDown={onFilterKey}
               placeholder="e.g. CIB"
             />
-          </div>
-          <div className="form-group">
+          </div>}
+          {!isBm && <div className="form-group">
             <label>Item Name</label>
             <input
               type="text"
@@ -425,9 +481,9 @@ export default function FawryLiveSync() {
               onKeyDown={onFilterKey}
               placeholder="contains…"
             />
-          </div>
+          </div>}
           <div className="form-group fls-amount">
-            <label>Amount (EGP)</label>
+            <label>{isBm ? 'Amount (USD)' : 'Amount (EGP)'}</label>
             <div className="fls-range">
               <input
                 type="text"
@@ -467,7 +523,7 @@ export default function FawryLiveSync() {
               rows={4}
               value={draft.refs}
               onChange={e => setDraftField('refs', e.target.value)}
-              placeholder="Paste Fawry reference numbers — one per line, or separated by commas or spaces (up to 2,000)."
+              placeholder={`Paste ${isBm ? 'BM' : 'Fawry'} reference numbers — one per line, or separated by commas or spaces (up to 2,000).`}
               className="fls-refs"
             />
           </div>
@@ -518,8 +574,9 @@ export default function FawryLiveSync() {
                     <strong>{refReport.unmatched.length} not found:</strong>{' '}
                     <span className="numeric">{refReport.unmatched.join(', ')}</span>
                     <div className="text-muted" style={{ fontSize: '0.8rem' }}>
-                      Not in the Student Payments Database, not valid/paid, or excluded by the filters above
-                      (Mapping, dates, Settled Only).
+                      {isBm
+                        ? 'Not in the BM deposits, or outside the dates and filters above.'
+                        : 'Not in the Student Payments Database, not valid/paid, or excluded by the filters above (Mapping, dates, Settled Only).'}
                     </div>
                   </div>
                 )}
@@ -527,7 +584,18 @@ export default function FawryLiveSync() {
             </div>
           </div>
         )}
-        {(mapping === 'Other Fees' || mapping === 'All') && (
+        {isBm && (
+          <div className="alert alert-info" style={{ marginBottom: 0 }}>
+            <div className="alert-body">
+              <CheckCircle2 size={16} />
+              <span>
+                BM deposits post as <strong>Tuition</strong> payments in their own currency (USD). Deposits not matched to a
+                student are listed but can&apos;t be posted until they are matched in the Student Payments Database.
+              </span>
+            </div>
+          </div>
+        )}
+        {!isBm && (mapping === 'Other Fees' || mapping === 'All') && (
           <div className="alert alert-info" style={{ marginBottom: 0 }}>
             <div className="alert-body">
               <CheckCircle2 size={16} />
@@ -542,7 +610,12 @@ export default function FawryLiveSync() {
       <div className="card stack-md">
         <div className="row-between" style={{ flexWrap: 'wrap', gap: '12px' }}>
           <div className="row-gap" style={{ flexWrap: 'wrap' }}>
-            <span className="badge badge-info">{pending.length} Pending</span>
+            <span className="badge badge-info">{postablePending.length} Pending</span>
+            {unmatchedStudentCount > 0 && (
+              <span className="badge badge-warning" title="Listed for reference; match them to a student in the Student Payments Database first">
+                {unmatchedStudentCount} Not Matched to a Student
+              </span>
+            )}
             <span className="badge badge-success">{alreadySyncedCount} Already Synced</span>
             {migratedCount > 0 && (
               <span className="badge badge-neutral" title="Paid before the migration cut-over and already in the migrated PG history">
@@ -550,7 +623,7 @@ export default function FawryLiveSync() {
               </span>
             )}
             <span className="badge badge-neutral">
-              Pending Total: {totalPendingAmount.toLocaleString(undefined, { maximumFractionDigits: 2 })} EGP
+              Pending Total: {money(totalPendingAmount)}{amountCurrency ? ` ${amountCurrency}` : ''}
             </span>
           </div>
 
@@ -559,10 +632,10 @@ export default function FawryLiveSync() {
             className="btn-primary"
             disabled={!canPost || posting || selectedRefs.size === 0}
             onClick={handlePostSelected}
-            title={canPost ? 'Link selected payments to Finance A/R (they stay in Fawry; amounts are read live)' : 'Accountant or Admin role required'}
+            title={canPost ? 'Link selected payments to Finance A/R (they stay in the Student Payments Database; amounts are read live)' : 'Accountant or Admin role required'}
           >
             {posting ? <span className="spinner-small" /> : <Send size={15} />}
-            Post {selectedRefs.size} Payment(s) ({selectedAmount.toLocaleString(undefined, { maximumFractionDigits: 2 })} EGP)
+            Post {selectedRefs.size} Payment(s) ({money(selectedAmount)}{amountCurrency ? ` ${amountCurrency}` : ''})
           </button>
         </div>
 
@@ -577,7 +650,7 @@ export default function FawryLiveSync() {
             <CheckCircle2 size={22} className="text-success" />
             <h4 style={{ margin: '8px 0 4px' }}>All caught up</h4>
             <p className="text-muted" style={{ margin: 0 }}>
-              No unsynced Fawry payments matched your current filters.
+              No unsynced {isBm ? 'BM deposits' : 'Fawry payments'} matched your current filters.
             </p>
           </div>
         ) : (
@@ -588,40 +661,45 @@ export default function FawryLiveSync() {
                   <th style={{ width: '36px' }}>
                     <input
                       type="checkbox"
-                      checked={selectedRefs.size === pending.length && pending.length > 0}
+                      checked={selectedRefs.size === postablePending.length && postablePending.length > 0}
                       onChange={e => toggleAll(e.target.checked)}
                       aria-label="Select all pending payments"
                     />
                   </th>
-                  <th>Fawry Ref</th>
+                  <th>{isBm ? 'BM Ref' : 'Fawry Ref'}</th>
                   <th>Date</th>
                   <th>Student ID</th>
                   <th>Student Name</th>
                   <th>College</th>
                   <th>Bank / Item</th>
-                  <th style={{ textAlign: 'right' }}>Amount (EGP)</th>
+                  <th style={{ textAlign: 'right' }}>{withCurrency('Amount')}</th>
                 </tr>
               </thead>
               <tbody>
                 {pending.map((p, i) => (
-                  <tr key={`${p.reference_number}-${i}`}>
+                  <tr key={`${p.reference_number}-${i}`} className={isPostable(p) ? undefined : 'fls-blocked'}>
                     <td>
                       <input
                         type="checkbox"
                         checked={selectedRefs.has(p.reference_number)}
                         onChange={() => toggleOne(p.reference_number)}
+                        disabled={!isPostable(p)}
+                        title={p.block_reason || undefined}
                         aria-label={`Select ${p.reference_number}`}
                       />
                     </td>
                     <td className="numeric">{p.reference_number}</td>
                     <td className="numeric">{p.payment_date || '—'}</td>
-                    <td className="numeric">{p.student_id}</td>
+                    <td className="numeric">
+                      {p.student_id ?? '—'}
+                      {p.block_reason && <span className="badge badge-warning fls-items-badge">{p.block_reason}</span>}
+                    </td>
                     <td>{p.student_name}</td>
                     <td>{p.college || '—'}</td>
                     <td
                       title={(p.items?.length ?? 0) > 1
                         ? p.items!.map(it => `${it.item_name || it.mapping}: ${it.amount.toLocaleString(undefined, { maximumFractionDigits: 2 })}`).join('\n')
-                        : undefined}
+                        : p.description || undefined}
                     >
                       {p.bank}{p.item_name ? ` · ${p.item_name}` : ''}
                       {(p.items?.length ?? 0) > 1 && (
@@ -630,6 +708,7 @@ export default function FawryLiveSync() {
                     </td>
                     <td className="numeric" style={{ textAlign: 'right', fontWeight: 600 }}>
                       {p.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      {!amountCurrency && p.currency ? ` ${p.currency}` : ''}
                     </td>
                   </tr>
                 ))}
