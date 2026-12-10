@@ -46,4 +46,25 @@ describe('FawryDailyCheck', () => {
     expect(screen.getByText(/2 linked payment\(s\) are no longer valid/i)).toBeInTheDocument();
     expect(apiGet).toHaveBeenLastCalledWith('/api/reconciliation/daily-check', { params: { days: 7 } });
   });
+
+  it('reports BM deposits not posted, and unmatched ones separately', async () => {
+    apiGet.mockResolvedValueOnce({
+      data: {
+        ...base, ok: false,
+        bm: {
+          currency: 'USD', deposit_count: 4, deposit_amount: 6000, unposted_count: 1, unposted_amount: 1500,
+          unmatched_count: 2, unmatched_amount: 900,
+          unposted_days: [{ date: '2026-11-25', deposit_count: 2, deposit_amount: 3000, posted_count: 1, posted_amount: 1500, unposted_count: 1, unposted_amount: 1500 }],
+        },
+      },
+    });
+    renderWithProviders(<FawryDailyCheck />);
+    fireEvent.click(screen.getByRole('button', { name: /check now/i }));
+
+    expect(await screen.findByText(/BM deposits: 4 matched to a student/)).toBeInTheDocument();
+    expect(screen.getByText(/1 not posted in A\/R \(1,500.00 USD\)/)).toBeInTheDocument();
+    expect(screen.getByText(/2 deposit\(s\) \(900.00 USD\) are not matched/)).toBeInTheDocument();
+    const table = screen.getByRole('table', { name: 'BM deposits not posted' });
+    expect(within(table).getByText('2026-11-25')).toBeInTheDocument();
+  });
 });

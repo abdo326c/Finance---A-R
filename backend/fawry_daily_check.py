@@ -1,10 +1,13 @@
-"""Daily check that Fawry and A/R agree.
+"""Daily check that the Student Payments Database and A/R agree.
 
 For every payment day in a window it compares the settled, valid, paid Fawry
 Tuition payments with the ones A/R has posted (linked, or copied from the old PG
-system), and lists the days where some were never posted. It also counts linked
-payments that Fawry no longer has as valid and paid (the Missing Fawry Payments
-card lists those one by one).
+system), and lists the days where some were never posted. Banque Misr (BM) USD
+deposits get the same check: a deposit matched to a student that A/R has not
+posted is a gap; deposits not matched to a student are counted but do not fail
+the check, because Live Sync can't post them until they are matched in the
+payments app. It also counts linked payments that are no longer valid there
+(the Missing Fawry Payments card lists those one by one).
 
 The most recent ``grace_days`` are left out, because new payments are posted by
 hand through Fawry Live Sync and a day or two of lag is normal.
@@ -52,6 +55,81 @@ def _fetch_window(start: date, end: date, mapping: str) -> list[dict[str, Any]]:
         if _is_missing_table_error(exc):
             return []
         raise
+
+
+def _fetch_bm_window(start: date, end: date) -> list[dict[str, Any]]:
+    """Every BM deposit dated start..end (value date, else transaction date), matched or not."""
+    date_expr = fawry_bridge._BM_DATE
+    sql = f"""
+        SELECT reference_number, {date_expr} AS payment_date, amount, currency, student_id, id_status
+        FROM foreign_transactions
+        WHERE COALESCE(amount, 0) > 0
+          AND substr({date_expr}, 1, 10) >= ?
+          AND substr({date_expr}, 1, 10) <= ?
+        ORDER BY {date_expr}, id
+    """
+    try:
+        return get_auth_store()._backend.query(sql, [start.isoformat(), end.isoformat()])
+    except Exception as exc:
+        if _is_missing_table_error(exc):
+            return []
+        raise
+
+
+def _check_bm(db: Session, start: date, end: date) -> dict[str, Any]:
+    from api.fawry_sync import _bm_block_reason, _bm_posted_refs, _legacy_blocked_refs
+
+    rows = [r for r in _fetch_bm_window(start, end) if str(r.get("reference_number") or "").strip()]
+    refs = [str(r.get("reference_number")).strip() for r in rows]
+    posted = _bm_posted_refs(db, refs) if refs else set()
+    migrated = _legacy_blocked_refs(db, rows) if rows else set()
+
+    per_day: dict[str, dict[str, Any]] = {}
+    currencies: set[str] = set()
+    unmatched_count = 0
+    unmatched_amount = 0.0
+    for row, ref in zip(rows, refs):
+        day = str(row.get("payment_date") or "").strip()[:10]
+        amount = round(float(row.get("amount") or 0.0), 2)
+        currencies.add(fawry_bridge.bm_deposit_currency(row))
+        bucket = per_day.setdefault(day, {
+            "date": day,
+            "deposit_count": 0, "deposit_amount": 0.0,
+            "posted_count": 0, "posted_amount": 0.0,
+            "unposted_count": 0, "unposted_amount": 0.0,
+        })
+        if ref in posted or ref in migrated:
+            bucket["deposit_count"] += 1
+            bucket["deposit_amount"] += amount
+            bucket["posted_count"] += 1
+            bucket["posted_amount"] += amount
+        elif _bm_block_reason(row):
+            unmatched_count += 1
+            unmatched_amount += amount
+        else:
+            bucket["deposit_count"] += 1
+            bucket["deposit_amount"] += amount
+            bucket["unposted_count"] += 1
+            bucket["unposted_amount"] += amount
+
+    day_list = []
+    for day in sorted(per_day):
+        b = per_day[day]
+        for k in ("deposit_amount", "posted_amount", "unposted_amount"):
+            b[k] = round(b[k], 2)
+        if b["deposit_count"]:
+            day_list.append(b)
+    unposted_days = [d for d in day_list if d["unposted_count"]]
+    return {
+        "currency": (sorted(currencies)[0] if len(currencies) == 1 else "mixed") if currencies else "USD",
+        "deposit_count": sum(d["deposit_count"] for d in day_list),
+        "deposit_amount": round(sum(d["deposit_amount"] for d in day_list), 2),
+        "unposted_count": sum(d["unposted_count"] for d in day_list),
+        "unposted_amount": round(sum(d["unposted_amount"] for d in day_list), 2),
+        "unposted_days": unposted_days,
+        "unmatched_count": unmatched_count,
+        "unmatched_amount": round(unmatched_amount, 2),
+    }
 
 
 def run_check(
@@ -116,8 +194,9 @@ def run_check(
 
     unposted_count = sum(d["unposted_count"] for d in day_list)
     unposted_amount = round(sum(d["unposted_amount"] for d in day_list), 2)
+    bm = _check_bm(db, start, end)
     return {
-        "ok": unposted_count == 0 and vanished == 0,
+        "ok": unposted_count == 0 and vanished == 0 and bm["unposted_count"] == 0,
         "mapping": CHECK_MAPPING,
         "start_date": start.isoformat(),
         "end_date": end.isoformat(),
@@ -131,4 +210,5 @@ def run_check(
         "no_student_id_count": no_student_id,
         "vanished_count": vanished,
         "links_checked": len(links),
+        "bm": bm,
     }

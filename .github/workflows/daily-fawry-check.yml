@@ -42,10 +42,15 @@ jobs:
           r = json.load(open("result.json"))
           print(f"Window {r['start_date']} to {r['end_date']} ({r['mapping']}, settled)")
           print(f"Fawry payments: {r['fawry_count']}")
-          print(f"Not posted in A/R: {r['unposted_count']} on {len(r['unposted_days'])} day(s)")
-          print(f"Linked payments gone from Fawry: {r['vanished_count']} of {r['links_checked']}")
+          print(f"Fawry payments not posted in A/R: {r['unposted_count']} on {len(r['unposted_days'])} day(s)")
           print(f"Without a numeric student ID: {r['no_student_id_count']}")
+          bm = r.get("bm") or {}
+          if bm:
+              print(f"BM deposits matched to a student: {bm['deposit_count']} ({bm['currency']})")
+              print(f"BM deposits not posted in A/R: {bm['unposted_count']} on {len(bm['unposted_days'])} day(s)")
+              print(f"BM deposits not matched to a student (not a failure): {bm['unmatched_count']}")
+          print(f"Linked payments no longer valid in the payments database: {r['vanished_count']} of {r['links_checked']}")
           if not r["ok"]:
-              print("::error::Fawry and A/R disagree. Open Reconciliation in the A/R app for the days and payments.")
+              print("::error::The payments database and A/R disagree. Open Reconciliation in the A/R app for the days and payments.")
               sys.exit(1)
           PY
