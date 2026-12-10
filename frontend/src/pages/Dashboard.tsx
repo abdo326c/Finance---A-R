@@ -171,12 +171,22 @@ export default function Dashboard() {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const [term, setTerm] = useState('All Terms');
-  const [year, setYear] = useState('All Years');
+  const defaultTerm = lookups.active_term || 'All Terms';
+  const defaultYear = lookups.active_tx_year ? String(lookups.active_tx_year) : 'All Years';
+  const [termOverride, setTermOverride] = useState<string | null>(null);
+  const [yearOverride, setYearOverride] = useState<string | null>(null);
+  const term = termOverride ?? defaultTerm;
+  const year = yearOverride ?? defaultYear;
   const [college, setCollege] = useState('All Colleges');
   const [level, setLevel] = useState('All Levels');
   const [sortKey, setSortKey] = useState<SortKey>('Net_Balance');
   const [sortDesc, setSortDesc] = useState(true);
+
+  const yearOptions = useMemo(() => {
+    const set = new Set<number>(lookups.years || []);
+    if (lookups.active_tx_year) set.add(lookups.active_tx_year);
+    return Array.from(set).sort((a, b) => b - a);
+  }, [lookups.years, lookups.active_tx_year]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -204,11 +214,11 @@ export default function Dashboard() {
   }, [term, year, college, level, toast]);
 
   const hasFilters =
-    term !== 'All Terms' || year !== 'All Years' || college !== 'All Colleges' || level !== 'All Levels';
+    term !== defaultTerm || year !== defaultYear || college !== 'All Colleges' || level !== 'All Levels';
 
   const resetFilters = () => {
-    setTerm('All Terms');
-    setYear('All Years');
+    setTermOverride(null);
+    setYearOverride(null);
     setCollege('All Colleges');
     setLevel('All Levels');
   };
@@ -354,7 +364,7 @@ export default function Dashboard() {
         <div className="filter-bar">
           <div className="form-group">
             <label htmlFor="dash-term">Term</label>
-            <select id="dash-term" value={term} onChange={(e) => setTerm(e.target.value)}>
+            <select id="dash-term" value={term} onChange={(e) => setTermOverride(e.target.value)}>
               <option value="All Terms">All Terms</option>
               {lookups.terms.map((t: string) => (
                 <option key={t} value={t}>{t}</option>
@@ -364,9 +374,9 @@ export default function Dashboard() {
 
           <div className="form-group">
             <label htmlFor="dash-year">Academic Year</label>
-            <select id="dash-year" value={year} onChange={(e) => setYear(e.target.value)}>
+            <select id="dash-year" value={year} onChange={(e) => setYearOverride(e.target.value)}>
               <option value="All Years">All Years</option>
-              {lookups.years.map((y: number) => (
+              {yearOptions.map((y: number) => (
                 <option key={y} value={y}>{y}</option>
               ))}
             </select>

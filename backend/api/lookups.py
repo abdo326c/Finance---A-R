@@ -26,8 +26,12 @@ from models import (
     ScholarshipType,
     Student,
     SystemConfig,
+    get_configured_workspaces,
+    get_current_workspace,
     get_db,
+    get_engine,
     get_static_lookups,
+    open_workspace_session,
     write_audit,
 )
 from security import read_upload_bounded, with_db_retry
@@ -141,9 +145,13 @@ def update_active_period_endpoint(
         )
 
     tx_year = academic_year_label_to_tx_year(ay_label, term_val)
-    _upsert_system_config(db, "ACTIVE_ACADEMIC_YEAR", ay_label)
-    _upsert_system_config(db, "ACTIVE_TERM", term_val)
-    _upsert_system_config(db, "DEFAULT_YEAR", str(tx_year))
+    period_pairs = (
+        ("ACTIVE_ACADEMIC_YEAR", ay_label),
+        ("ACTIVE_TERM", term_val),
+        ("DEFAULT_YEAR", str(tx_year)),
+    )
+    for k, v in period_pairs:
+        _upsert_system_config(db, k, v)
 
     write_audit(
         db,
@@ -154,11 +162,32 @@ def update_active_period_endpoint(
     )
     db.commit()
 
+    # Keep active academic period synchronized across both PG and UG databases
+    current_ws = get_current_workspace()
+    current_bind = None
+    try:
+        current_bind = db.get_bind()
+    except Exception:
+        pass
+    for other_ws in get_configured_workspaces():
+        if other_ws == current_ws:
+            continue
+        other_eng = get_engine(other_ws)
+        if other_eng is None or other_eng is current_bind:
+            continue
+        try:
+            with open_workspace_session(other_ws) as other_db:
+                for k, v in period_pairs:
+                    _upsert_system_config(other_db, k, v)
+                other_db.commit()
+        except Exception as exc:
+            logger.warning("Failed to sync active period to workspace '%s': %s", other_ws, exc)
+
     get_dynamic_configs.cache_clear()
     get_static_lookups.cache_clear()
 
     return {
-        "message": f"Active period set to {ay_label} · {term_val} ({tx_year}).",
+        "message": f"Active period set to {ay_label} · {term_val} ({tx_year}) for both PG and UG.",
         "academic_year": ay_label,
         "term": term_val,
         "tx_year": tx_year,
