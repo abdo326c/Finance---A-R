@@ -30,7 +30,7 @@ export const WORKSPACE_META: Record<WorkspaceId, WorkspaceMeta> = {
     shortLabel: 'UG',
     badge: 'UG · Undergraduate',
     sidebarTag: 'UG · Undergraduate A/R',
-    themeLabel: 'Ocean Teal',
+    themeLabel: 'Deep Indigo',
   },
 };
 
