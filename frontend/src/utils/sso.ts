@@ -1,5 +1,5 @@
 import { api } from './api';
-import { normalizeAppRole, normalizeRole } from './auth';
+import { COOKIE_SESSION_HEADERS, storeSession, type SessionResponse } from './auth';
 
 const DEFAULT_FAWRY_URL = (import.meta.env.VITE_FAWRY_APP_URL as string | undefined) || '';
 
@@ -31,19 +31,13 @@ export async function exchangeIncomingSsoTicket(): Promise<boolean> {
 
   _pendingExchange = (async () => {
     try {
-      const res = await api.post<{
-        access_token: string;
-        user_role: string;
-        payments_role?: string;
-        username: string;
-      }>('/api/auth/sso/exchange', { ticket });
-      if (res.data?.access_token) {
-        localStorage.setItem('token', res.data.access_token);
-        localStorage.setItem('user_role', normalizeRole(res.data.user_role));
-        if (res.data.payments_role) {
-          localStorage.setItem('payments_role', normalizeAppRole(res.data.payments_role));
-        }
-        localStorage.setItem('username', res.data.username);
+      const res = await api.post<SessionResponse>(
+        '/api/auth/sso/exchange',
+        { ticket },
+        { headers: COOKIE_SESSION_HEADERS },
+      );
+      if (res.data?.expires_at) {
+        storeSession(res.data);
         return true;
       }
       return false;

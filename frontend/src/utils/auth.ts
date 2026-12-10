@@ -1,4 +1,4 @@
-import { api, clearApiCache } from './api';
+import { api, clearApiCache, forgetDirectTicket, SESSION_KEYS } from './api';
 
 export type UserRole = 'admin' | 'accountant' | 'operator' | 'viewer';
 export type AppRole = UserRole | 'none';
@@ -32,16 +32,41 @@ export function formatRoleLabel(role: AppRole): string {
   return ROLE_LABELS[role] ?? 'Viewer';
 }
 
+export interface SessionResponse {
+  user_role: string;
+  payments_role?: string | null;
+  username: string;
+  /** Unix seconds, when the session cookie expires. */
+  expires_at?: number | null;
+}
+
+/** Header that asks the API to put the session in its httpOnly cookie. */
+export const COOKIE_SESSION_HEADERS = { 'X-AR-Session': 'cookie' } as const;
+
+/** Remember who is signed in and until when. The token itself stays in the cookie. */
+export function storeSession(data: SessionResponse): void {
+  localStorage.removeItem('token'); // tokens are no longer kept in page storage
+  if (data.expires_at) localStorage.setItem('session_expires_at', String(data.expires_at * 1000));
+  localStorage.setItem('user_role', normalizeRole(data.user_role));
+  if (data.payments_role) {
+    localStorage.setItem('payments_role', normalizeAppRole(data.payments_role));
+  }
+  localStorage.setItem('username', data.username);
+}
+
+/**
+ * The session marker: when the cookie session ends (ms since epoch), or null when
+ * signed out. Not a credential. (Named getToken for the callers that predate the
+ * cookie; isTokenExpired takes this marker.)
+ */
 export function getToken(): string | null {
-  return localStorage.getItem('token');
+  return localStorage.getItem('session_expires_at');
 }
 
 export function clearAuthStorage(): void {
   clearApiCache();
-  localStorage.removeItem('token');
-  localStorage.removeItem('user_role');
-  localStorage.removeItem('payments_role');
-  localStorage.removeItem('username');
+  forgetDirectTicket();
+  SESSION_KEYS.forEach((k) => localStorage.removeItem(k));
 }
 
 export async function logoutSession(): Promise<void> {
@@ -57,29 +82,15 @@ export async function logoutSession(): Promise<void> {
   }
 }
 
-export function isTokenExpired(token: string): boolean {
-  try {
-    const payload = JSON.parse(atob(token.split('.')[1])) as { exp?: number };
-    if (!payload.exp) return true;
-    return payload.exp * 1000 < Date.now();
-  } catch {
-    return true;
-  }
+/** True when the session marker from getToken() is missing, unreadable or past. */
+export function isTokenExpired(marker: string): boolean {
+  const expiresAt = Number(marker);
+  return !Number.isFinite(expiresAt) || expiresAt <= Date.now();
 }
 
 export function getUserRole(): UserRole {
   try {
-    const storedRole = localStorage.getItem('user_role');
-    if (storedRole) {
-      return normalizeRole(storedRole);
-    }
-    const token = getToken();
-    if (!token) return 'viewer';
-    const payload = JSON.parse(atob(token.split('.')[1])) as { role?: string };
-    if (payload.role) {
-      return normalizeRole(payload.role);
-    }
-    return 'viewer';
+    return normalizeRole(localStorage.getItem('user_role'));
   } catch {
     return 'viewer';
   }

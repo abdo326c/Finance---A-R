@@ -1,3 +1,4 @@
+import math
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import func
@@ -137,6 +138,33 @@ def preview_student(
         "scholarships": scholarships
     }
 
+def _check_amounts(req: "TransactionRequest") -> None:
+    """Refuse zero, negative or non-numeric amounts before anything is written.
+    A -500 payment used to post and raise the student's balance."""
+    def bad(value) -> bool:
+        return value is None or not math.isfinite(float(value))
+
+    action = req.action_type
+    if action == "Payment Receipt":
+        if bad(req.amount_paid) or req.amount_paid <= 0:
+            raise HTTPException(status_code=400, detail="Payment amount must be greater than zero.")
+    elif action == "Other Fees":
+        if bad(req.fee_amount) or req.fee_amount <= 0:
+            raise HTTPException(status_code=400, detail="Fee amount must be greater than zero.")
+    elif action == "Invoice":
+        if bad(req.reg_hours) or req.reg_hours <= 0:
+            raise HTTPException(status_code=400, detail="Registered hours must be greater than zero.")
+    elif action == "Credit Hours Adjustment":
+        if bad(req.hours_delta) or req.hours_delta == 0:
+            raise HTTPException(status_code=400, detail="Hours change cannot be zero.")
+    elif action == "General Adjustment":
+        dr, cr = req.debit or 0.0, req.credit or 0.0
+        if bad(dr) or bad(cr) or dr < 0 or cr < 0:
+            raise HTTPException(status_code=400, detail="Debit and credit cannot be negative.")
+        if dr == 0 and cr == 0:
+            raise HTTPException(status_code=400, detail="Enter a debit or a credit amount.")
+
+
 @router.post("/transaction")
 def process_transaction(
     req: TransactionRequest, 
@@ -146,6 +174,7 @@ def process_transaction(
     action = req.action_type
     if action not in ALLOWED_ACTIONS:
         raise HTTPException(status_code=400, detail=f"Invalid action_type '{action}'.")
+    _check_amounts(req)
 
     fawry_bridge.assert_periods_unlocked([req.date])
 

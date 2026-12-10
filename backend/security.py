@@ -2,6 +2,7 @@
 Shared backend security, upload-bounding, sanitization, and database retry helpers.
 Inspired by the Fawry Query defense-in-depth patterns.
 """
+import hmac
 import os
 import posixpath
 import random
@@ -155,6 +156,19 @@ def _trusted_proxy_count() -> int:
         return 1
 
 
+def came_through_vercel(request: Request) -> bool:
+    """True when the request carries the secret header Vercel's /api proxy adds.
+
+    vercel.json sets x-origin-secret from the ORIGIN_SECRET env var on Vercel;
+    Cloud Run must have the same ORIGIN_SECRET. Vercel replaces any value a
+    visitor sends, and a direct request to Cloud Run can't know the secret."""
+    secret = os.getenv("ORIGIN_SECRET", "").strip()
+    if not secret:
+        return False
+    sent = request.headers.get("x-origin-secret", "").strip()
+    return bool(sent) and hmac.compare_digest(sent.encode(), secret.encode())
+
+
 def get_client_ip(request: Request) -> str:
     """Resolve the real client IP without trusting client-supplied header values.
 
@@ -164,10 +178,17 @@ def get_client_ip(request: Request) -> str:
     Cloud Run's front end) the client IP is the N-th entry from the right.
     Set TRUSTED_PROXY_COUNT=0 when running with no proxy in front (local dev).
 
+    Requests proxied by Vercel pass one more proxy: Vercel puts the visitor's IP
+    in X-Forwarded-For and Cloud Run appends Vercel's. Those are trusted one
+    hop further only when Vercel's secret header proves where they came from,
+    so every user doesn't share Vercel's address for rate limits and lockouts.
+
     request.client.host is not used when the header is present because uvicorn's
     --forwarded-allow-ips='*' rewrites it from the *leftmost* (forgeable) entry.
     """
     hops = _trusted_proxy_count()
+    if hops > 0 and came_through_vercel(request):
+        hops += 1
     if hops > 0:
         xff = request.headers.get("x-forwarded-for", "")
         entries = [e.strip() for e in xff.split(",") if e.strip()]

@@ -8,6 +8,7 @@ import { isEditorOrAdmin } from '../utils/auth';
 import { getApiErrorMessage } from '../utils/apiError';
 import PageHeader from '../components/PageHeader';
 import MissingFawryPayments from '../components/MissingFawryPayments';
+import FawryDailyCheck from '../components/FawryDailyCheck';
 
 interface ReconMismatchRecord {
   student_id: string;
@@ -357,6 +358,7 @@ export default function Reconciliation() {
       />
 
       <div className="stack-lg">
+        <FawryDailyCheck />
         <MissingFawryPayments />
 
         <form className="card stack-lg" onSubmit={handleAnalyze}>

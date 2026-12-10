@@ -1,0 +1,49 @@
+import { fireEvent, screen, within } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import FawryDailyCheck, { type FawryDailyCheckResult } from './FawryDailyCheck';
+import { renderWithProviders } from '../test/renderWithProviders';
+
+vi.mock('../utils/api', () => ({ api: { get: vi.fn() } }));
+
+const { api } = await import('../utils/api');
+const apiGet = vi.mocked(api.get);
+
+const base: FawryDailyCheckResult = {
+  ok: true, mapping: 'Tuition', start_date: '2026-11-08', end_date: '2026-12-07', grace_days: 3,
+  fawry_count: 40, fawry_amount: 400000, unposted_count: 0, unposted_amount: 0, unposted_days: [],
+  no_student_id_count: 0, vanished_count: 0, links_checked: 120,
+};
+
+describe('FawryDailyCheck', () => {
+  it('says all is posted when Fawry and A/R agree', async () => {
+    apiGet.mockResolvedValueOnce({ data: base });
+    renderWithProviders(<FawryDailyCheck />);
+    fireEvent.click(screen.getByRole('button', { name: /check now/i }));
+
+    expect(await screen.findByText(/all are posted in a\/r/i)).toBeInTheDocument();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    expect(apiGet).toHaveBeenCalledWith('/api/reconciliation/daily-check', { params: { days: 30 } });
+  });
+
+  it('lists the days with unposted payments and asks for the chosen window', async () => {
+    apiGet.mockResolvedValueOnce({
+      data: {
+        ...base, ok: false, unposted_count: 3, unposted_amount: 1500, vanished_count: 2,
+        unposted_days: [
+          { date: '2026-11-20', fawry_count: 5, fawry_amount: 5000, posted_count: 3, posted_amount: 4000, unposted_count: 2, unposted_amount: 1000 },
+          { date: '2026-11-21', fawry_count: 1, fawry_amount: 500, posted_count: 0, posted_amount: 0, unposted_count: 1, unposted_amount: 500 },
+        ],
+      },
+    });
+    renderWithProviders(<FawryDailyCheck />);
+    fireEvent.change(screen.getByLabelText('Days to check'), { target: { value: '7' } });
+    fireEvent.click(screen.getByRole('button', { name: /check now/i }));
+
+    const table = await screen.findByRole('table');
+    const rows = within(table).getAllByRole('row').slice(1);
+    expect(rows.map(r => within(r).getAllByRole('cell')[0].textContent)).toEqual(['2026-11-20', '2026-11-21']);
+    expect(screen.getByText(/3 not posted in a\/r/i)).toBeInTheDocument();
+    expect(screen.getByText(/2 linked payment\(s\) are no longer valid/i)).toBeInTheDocument();
+    expect(apiGet).toHaveBeenLastCalledWith('/api/reconciliation/daily-check', { params: { days: 7 } });
+  });
+});

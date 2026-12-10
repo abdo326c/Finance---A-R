@@ -97,3 +97,38 @@
 .soa-summary-stack .soa-summary-grid + .soa-summary-grid {
   padding-top: 0.5rem;
 }
+
+/* Mixed-currency statements: one section per currency, never interleaved. */
+.soa-currency-section + .soa-currency-section .soa-currency-head td {
+  border-top: 2px solid var(--border-strong);
+}
+
+.soa-currency-head td {
+  background: var(--bg-subtle);
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+
+.soa-currency-code {
+  display: inline-block;
+  margin-right: 10px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  font-weight: 700;
+  font-size: 0.8rem;
+  letter-spacing: 0.04em;
+}
+
+.soa-currency-meta {
+  color: var(--text-secondary);
+  font-size: 0.82rem;
+}
+
+.soa-running {
+  color: var(--text-secondary);
+}
+
+.soa-balance-due {
+  color: var(--danger);
+}

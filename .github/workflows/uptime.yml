@@ -1,0 +1,39 @@
+name: Uptime check
+
+# Every 15 minutes, check that the site, the API and the A/R database answer.
+# A failed run makes GitHub email the repository's watchers (Settings ->
+# Notifications -> Actions: "Send notifications for failed workflows only").
+# Set the repository variable API_BASE_URL (Settings -> Secrets and variables
+# -> Actions -> Variables) to the Cloud Run URL, e.g. https://xxx.run.app.
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      API_BASE_URL: ${{ vars.API_BASE_URL }}
+      FRONTEND_URL: ${{ vars.FRONTEND_URL || 'https://finance-a-r.vercel.app' }}
+    steps:
+      - name: Frontend loads
+        run: |
+          curl -fsS --retry 2 --retry-delay 10 --max-time 20 "$FRONTEND_URL/login" -o page.html
+          grep -q 'id="root"' page.html || { echo "Frontend returned an unexpected page"; exit 1; }
+
+      - name: API and database answer
+        run: |
+          if [ -z "$API_BASE_URL" ]; then
+            echo "::warning::API_BASE_URL repository variable is not set; skipping API checks."
+            exit 0
+          fi
+          curl -fsS --retry 2 --retry-delay 10 --max-time 20 "$API_BASE_URL/health"
+          echo
+          curl -fsS --retry 2 --retry-delay 15 --max-time 30 "$API_BASE_URL/health/db"
+          echo

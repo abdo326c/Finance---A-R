@@ -38,6 +38,20 @@ def _currency_totals(pairs) -> list[dict]:
         out.append({"currency": cur, "total_debit": td, "total_credit": tc, "net_balance": round(td - tc, 2)})
     return out
 
+def _group_by_currency(rows, totals):
+    """[(currency, rows), ...] in the totals' order (EGP, USD, others), keeping date order.
+
+    Statements show one block per currency instead of interleaving them, so USD tuition
+    and EGP fees are never read as one running column.
+    """
+    groups: dict[str, list] = {}
+    for pair in rows:
+        groups.setdefault((pair[0].currency or "EGP").upper(), []).append(pair)
+    order = [tot["currency"] for tot in totals]
+    order += sorted(c for c in groups if c not in order)
+    return [(cur, groups[cur]) for cur in order if cur in groups]
+
+
 def create_landscape_pdf(student_id, student_name, student_college, rows, totals, student_level=None):
     from reportlab.lib.pagesizes import letter, landscape
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
@@ -78,28 +92,37 @@ def create_landscape_pdf(student_id, student_name, student_college, rows, totals
     story.append(Spacer(1, 20))
     
     table_data = [["Date", "Reference", "Type", "Description", "Term / Year", "Debit", "Credit"]]
-    
-    for t, _ in rows:
-        tx_date = t.entry_date.strftime("%Y-%m-%d") if hasattr(t.entry_date, 'strftime') else str(t.entry_date)
-        type_p = Paragraph(escape_pdf_text(t.transaction_type), cell_style)
-        desc_p = Paragraph(escape_pdf_text(t.description or ""), cell_style)
-        cur = (t.currency or "EGP").upper()
-        debit_str = f"{t.debit:,.2f} {cur}" if t.debit > 0 else "—"
-        credit_str = f"{t.credit:,.2f} {cur}" if t.credit > 0 else "—"
-        table_data.append([tx_date, escape_pdf_text(t.reference_no), type_p, desc_p, f"{escape_pdf_text(t.term)} {t.academic_year}", debit_str, credit_str])
-    
-    n_rows = len(rows)
+
     lbl_base = ParagraphStyle('BalanceLabel', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=10, leading=12, alignment=TA_RIGHT)
     val_base = ParagraphStyle('BalanceVal', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=10, leading=12, alignment=TA_CENTER)
+    section_style = ParagraphStyle('CurrencySection', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=10, leading=12, textColor=colors.HexColor(NAVY_HEX))
 
-    # One totals row and one balance row per currency (never netted across currencies).
+    # One block per currency: its rows, then its totals and balance (never netted across currencies).
+    totals_by_cur = {tot["currency"]: tot for tot in totals}
+    groups = _group_by_currency(rows, totals)
+    mixed = len(groups) > 1
+    tx_rows = []       # table row indexes holding transactions
+    keep_together = [] # (first, last) row ranges a page break must not split
     summary_rows = []  # (row_index, kind, balance)
-    for tot in totals:
-        cur = tot["currency"]
+    for cur, group in groups:
+        if mixed:
+            table_data.append([Paragraph(f"{cur} transactions ({len(group)})", section_style), "", "", "", "", "", ""])
+            summary_rows.append((len(table_data) - 1, "section", 0.0))
+        for t, _ in group:
+            tx_date = t.entry_date.strftime("%Y-%m-%d") if hasattr(t.entry_date, 'strftime') else str(t.entry_date)
+            type_p = Paragraph(escape_pdf_text(t.transaction_type), cell_style)
+            desc_p = Paragraph(escape_pdf_text(t.description or ""), cell_style)
+            debit_str = f"{t.debit:,.2f} {cur}" if t.debit > 0 else "—"
+            credit_str = f"{t.credit:,.2f} {cur}" if t.credit > 0 else "—"
+            table_data.append([tx_date, escape_pdf_text(t.reference_no), type_p, desc_p, f"{escape_pdf_text(t.term)} {t.academic_year}", debit_str, credit_str])
+            tx_rows.append(len(table_data) - 1)
+
+        block_tail = len(table_data) - 1  # this currency's last transaction row
+        tot = totals_by_cur.get(cur) or _currency_totals((x.currency, x.debit, x.credit) for x, _ in group)[0]
         table_data.append(["", "", "", "", f"Totals ({cur}):", f"{tot['total_debit']:,.2f}", f"{tot['total_credit']:,.2f}"])
         summary_rows.append((len(table_data) - 1, "total", 0.0))
-    for tot in totals:
-        cur, bal = tot["currency"], tot["net_balance"]
+
+        bal = tot["net_balance"]
         if bal > 0.005:
             lbl, val = f"Balance Due ({cur}):", f"{bal:,.2f} {cur}"
         elif bal < -0.005:
@@ -114,8 +137,10 @@ def create_landscape_pdf(student_id, student_name, student_college, rows, totals
             "",
         ])
         summary_rows.append((len(table_data) - 1, "balance", bal))
+        # Keep the last row, totals and balance of each currency on one page.
+        keep_together.append((block_tail, len(table_data) - 1))
 
-    t = Table(table_data, colWidths=[70, 85, 95, 182, 95, 105, 105])
+    t = Table(table_data, colWidths=[70, 85, 95, 182, 95, 105, 105], repeatRows=1)
 
     t_style = [
         ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor(NAVY_HEX)),
@@ -126,15 +151,27 @@ def create_landscape_pdf(student_id, student_name, student_college, rows, totals
         ('BOTTOMPADDING', (0, 0), (-1, 0), 8),
         ('TOPPADDING', (0, 0), (-1, 0), 8),
         ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-        ('GRID', (0, 0), (-1, n_rows), 0.5, colors.HexColor("#dcdee6")),
+        ('GRID', (0, 0), (-1, 0), 0.5, colors.HexColor("#dcdee6")),
     ]
 
-    for idx in range(1, n_rows + 1):
-        if idx % 2 == 1:
+    for first, last in keep_together:
+        t_style.append(('NOSPLIT', (0, first), (-1, last)))
+
+    for n, idx in enumerate(tx_rows):
+        t_style.append(('GRID', (0, idx), (-1, idx), 0.5, colors.HexColor("#dcdee6")))
+        if n % 2 == 0:
             t_style.append(('BACKGROUND', (0, idx), (-1, idx), colors.HexColor("#f8f9fa")))
 
     for r, kind, bal in summary_rows:
-        if kind == "total":
+        if kind == "section":
+            t_style.extend([
+                ('SPAN', (0, r), (-1, r)),
+                ('BACKGROUND', (0, r), (-1, r), colors.HexColor("#ebf0fa")),
+                ('LINEABOVE', (0, r), (-1, r), 1.2, colors.HexColor(NAVY_HEX)),
+                ('TOPPADDING', (0, r), (-1, r), 7),
+                ('BOTTOMPADDING', (0, r), (-1, r), 7),
+            ])
+        elif kind == "total":
             t_style.extend([
                 ('ALIGN', (4, r), (4, r), 'RIGHT'),
                 ('BACKGROUND', (4, r), (-1, r), colors.HexColor("#ebf0fa")),
@@ -392,33 +429,40 @@ def download_statement_excel(
         raise HTTPException(status_code=404, detail="No transactions found")
         
     is_staff = has_min_role(current_user.role, "operator")
+    totals_by_cur = {tot["currency"]: tot for tot in totals}
     data = []
-    for t, s in rows:
-        merged = fawry_bridge.merge_student_view(t.student_id, s, fawry_dir)
-        row = {
-            "Student ID": merged["id"], "Name": merged["name"], "Level": merged.get("level"), "College": merged["college"],
-            "Is Sponsored": merged["is_sponsored"], "Sponsor Name": merged["sponsor_name"], 
-            "Sibling ID": merged["sibling_id"], "General Notes": merged["general_notes"],
-            "Ref No": t.reference_no, "Date": t.entry_date, "Term": t.term, "Year": t.academic_year,
-            "Type": t.transaction_type, "Description": t.description,
-            "Currency": (t.currency or "EGP").upper(), "Debit": t.debit, "Credit": t.credit,
-        }
-        if is_staff:
-            row["Internal Note"] = t.internal_note
-        data.append(row)
-        
-    df = pd.DataFrame(data)
-    
-    for tot in totals:
-        total_row = {col: "" for col in df.columns}
-        total_row.update({
+    def totals_row(tot):
+        return {
             "Description": f"TOTALS ({tot['currency']}) | Balance {tot['net_balance']:,.2f}",
-            "Currency": tot["currency"],
-            "Debit": tot["total_debit"],
-            "Credit": tot["total_credit"],
-        })
-        df.loc[len(df)] = total_row
-    
+            "Currency": tot["currency"], "Debit": tot["total_debit"], "Credit": tot["total_credit"],
+        }
+
+    # One block per currency, each followed by its own totals row.
+    groups = _group_by_currency(rows, totals)
+    for cur, group in groups:
+        for t, s in group:
+            merged = fawry_bridge.merge_student_view(t.student_id, s, fawry_dir)
+            row = {
+                "Student ID": merged["id"], "Name": merged["name"], "Level": merged.get("level"), "College": merged["college"],
+                "Is Sponsored": merged["is_sponsored"], "Sponsor Name": merged["sponsor_name"],
+                "Sibling ID": merged["sibling_id"], "General Notes": merged["general_notes"],
+                "Ref No": t.reference_no, "Date": t.entry_date, "Term": t.term, "Year": t.academic_year,
+                "Type": t.transaction_type, "Description": t.description,
+                "Currency": cur, "Debit": t.debit, "Credit": t.credit,
+            }
+            if is_staff:
+                row["Internal Note"] = t.internal_note
+            data.append(row)
+        if cur in totals_by_cur:
+            data.append(totals_row(totals_by_cur[cur]))
+    # Totals for a currency whose rows were all past the row cap still belong on the sheet.
+    shown = {cur for cur, _ in groups}
+    data.extend(totals_row(tot) for tot in totals if tot["currency"] not in shown)
+
+    # Blank cells on totals rows stay "" (not NaN), so numeric columns like Year keep whole numbers.
+    columns = list(data[0].keys())
+    df = pd.DataFrame([{c: r.get(c, "") for c in columns} for r in data], columns=columns)
+
     df = sanitize_dataframe_for_excel(df)
     xlsx_bytes = dataframe_to_compressed_excel(df, sheet_name="Statement")
 

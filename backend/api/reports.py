@@ -1,3 +1,4 @@
+import os
 import io
 from types import SimpleNamespace
 import pandas as pd
@@ -30,6 +31,13 @@ FORMATS = [
     "Period Closing (Activity Summary)",
     "Student Academic Status Report",
 ]
+
+# Row-level reports can run to tens of thousands of rows. The screen shows the
+# first VIEW_ROW_LIMIT of them (with the full count and EGP totals); the Excel
+# download always has every row.
+VIEW_CAPPED_FORMATS = {"Full Detailed Log"}
+VIEW_ROW_LIMIT = max(100, int(os.getenv("REPORT_VIEW_ROW_LIMIT", "10000")))
+
 
 def fetch_df(db: Session, sql, params):
     result = db.execute(sql, params)
@@ -565,10 +573,26 @@ def get_report_data(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
         
+    total_rows = len(df)
+    extra = {}
+    if format in VIEW_CAPPED_FORMATS and total_rows > VIEW_ROW_LIMIT:
+        # The screen gets the first rows; the Excel download keeps them all.
+        extra = {
+            "truncated": True,
+            "row_limit": VIEW_ROW_LIMIT,
+            "totals": {
+                c: round(float(pd.to_numeric(df[c], errors="coerce").fillna(0).sum()), 2)
+                for c in ("Debit (EGP)", "Credit (EGP)") if c in df.columns
+            },
+        }
+        df = df.head(VIEW_ROW_LIMIT)
+
     return {
         "columns": df.columns.tolist() if not df.empty else [],
         "data": df.fillna("").to_dict(orient="records") if not df.empty else [],
         "usd_to_egp": get_usd_to_egp_rate(db),
+        "total_rows": total_rows,
+        **extra,
     }
 
 

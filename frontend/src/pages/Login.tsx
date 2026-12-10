@@ -11,8 +11,7 @@ import {
   Mail,
 } from 'lucide-react';
 import './Login.css';
-import { API_BASE_URL } from '../utils/api';
-import { normalizeAppRole, normalizeRole } from '../utils/auth';
+import { COOKIE_SESSION_HEADERS, storeSession, type SessionResponse } from '../utils/auth';
 import { useLookups } from '../context/useLookups';
 
 type AuthMode = 'login' | 'change' | 'forgot' | 'reset';
@@ -78,7 +77,7 @@ export default function Login() {
     if (mode === 'forgot') {
       setLoading(true);
       try {
-        const response = await fetch(`${API_BASE_URL}/api/auth/forgot-password`, {
+        const response = await fetch(`/api/auth/forgot-password`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email: username.trim() }),
@@ -110,7 +109,7 @@ export default function Login() {
       }
       setLoading(true);
       try {
-        const response = await fetch(`${API_BASE_URL}/api/auth/reset-password`, {
+        const response = await fetch(`/api/auth/reset-password`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -140,7 +139,7 @@ export default function Login() {
     setLoading(true);
     if (mode === 'change') {
       try {
-        const response = await fetch(`${API_BASE_URL}/api/auth/change-password`, {
+        const response = await fetch(`/api/auth/change-password`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -172,11 +171,12 @@ export default function Login() {
       formData.append('username', username);
       formData.append('password', password);
 
-      const response = await fetch(`${API_BASE_URL}/api/auth/token`, {
+      const response = await fetch('/api/auth/token', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
           'X-AR-Client': '1',
+          ...COOKIE_SESSION_HEADERS,
         },
         body: formData.toString(),
       });
@@ -186,13 +186,8 @@ export default function Login() {
         throw new Error(errData.detail || 'Invalid username or password');
       }
 
-      const data = await response.json();
-      localStorage.setItem('token', data.access_token);
-      localStorage.setItem('user_role', normalizeRole(data.user_role));
-      if (data.payments_role) {
-        localStorage.setItem('payments_role', normalizeAppRole(data.payments_role));
-      }
-      localStorage.setItem('username', data.username);
+      const data = (await response.json()) as SessionResponse;
+      storeSession(data);
       void refreshLookups();
 
       navigate('/dashboard');

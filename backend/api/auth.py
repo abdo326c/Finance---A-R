@@ -10,7 +10,7 @@ import smtplib
 from typing import Optional
 
 import bcrypt
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import JWTError, jwt
 from pydantic import BaseModel
@@ -121,7 +121,17 @@ def get_sso_secret() -> str:
     return os.environ.get("SSO_HANDOFF_SECRET", "").strip() or SECRET_KEY
 
 router = APIRouter()
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="api/auth/token")
+# Bearer tokens are optional: the browser normally sends the session cookie.
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="api/auth/token", auto_error=False)
+
+# The web app keeps its session in an httpOnly cookie, so page scripts never
+# see the token. The app reaches the API through Vercel's /api proxy, which
+# makes the cookie first-party. Calls that can run longer than the proxy allows
+# (bulk uploads) go straight to Cloud Run with a short-lived "direct" ticket.
+SESSION_COOKIE = "ar_session"
+SESSION_COOKIE_PATH = "/api"
+DIRECT_PURPOSE = "direct_api"
+DIRECT_TICKET_MINUTES = 10
 
 
 class Token(BaseModel):
@@ -130,6 +140,44 @@ class Token(BaseModel):
     user_role: str
     payments_role: Optional[str] = None
     username: str
+    # Unix seconds; set when the session is in a cookie (access_token is then empty)
+    expires_at: Optional[int] = None
+
+
+def _wants_cookie_session(request: Request) -> bool:
+    return request.headers.get("x-ar-session", "").strip().lower() == "cookie"
+
+
+def _cookie_secure(request: Request) -> bool:
+    mode = os.environ.get("SESSION_COOKIE_SECURE", "auto").strip().lower()
+    if mode in ("1", "true", "yes"):
+        return True
+    if mode in ("0", "false", "no"):
+        return False
+    proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    return request.url.scheme == "https" or proto == "https"
+
+
+def _session_body(request: Request, response: Response, token: str, body: dict) -> dict:
+    """Login-style response: put the session in the cookie when the app asks for it."""
+    if not _wants_cookie_session(request):
+        return {**body, "access_token": token, "token_type": "bearer"}
+    max_age = ACCESS_TOKEN_EXPIRE_MINUTES * 60
+    response.set_cookie(
+        SESSION_COOKIE,
+        token,
+        max_age=max_age,
+        path=SESSION_COOKIE_PATH,
+        httponly=True,
+        secure=_cookie_secure(request),
+        samesite="strict",
+    )
+    expires_at = int(datetime.now(timezone.utc).timestamp()) + max_age
+    return {**body, "access_token": "", "token_type": "cookie", "expires_at": expires_at}
+
+
+def clear_session_cookie(response: Response) -> None:
+    response.delete_cookie(SESSION_COOKIE, path=SESSION_COOKIE_PATH, httponly=True, samesite="strict")
 
 
 class TokenData(BaseModel):
@@ -207,16 +255,34 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
 
-def get_current_user(token: str = Depends(oauth2_scheme)) -> AuthUser:
+def get_current_user(request: Request, token: Optional[str] = Depends(oauth2_scheme)) -> AuthUser:
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
+    via_cookie = False
+    if not token:
+        token = request.cookies.get(SESSION_COOKIE) or None
+        via_cookie = token is not None
+    if not token:
+        raise credentials_exception
+    # A cookie rides along on any request to this site, so cookie sessions also
+    # need the app's own header. Another site's page can't add it: cross-site
+    # requests with custom headers need a CORS preflight, which is refused.
+    if via_cookie and not request.headers.get("x-ar-client"):
+        raise credentials_exception
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        if payload.get("purpose") == SSO_PURPOSE:
+        purpose = payload.get("purpose")
+        if purpose == SSO_PURPOSE:
             raise credentials_exception
+        # Direct tickets are only ever sent as a Bearer header, never as the cookie.
+        if purpose == DIRECT_PURPOSE and via_cookie:
+            raise credentials_exception
+        if purpose not in (None, DIRECT_PURPOSE):
+            raise credentials_exception
+        request.state.token_purpose = purpose
         username: Optional[str] = payload.get("sub")
         role: Optional[str] = payload.get("role")
         uid_raw = payload.get("uid")
@@ -281,6 +347,7 @@ def require_admin(current_user: AuthUser = Depends(get_current_user)) -> AuthUse
 @limiter.limit("15/minute")
 def login_for_access_token(
     request: Request,
+    response: Response,
     form_data: OAuth2PasswordRequestForm = Depends(),
 ):
     norm_email = form_data.username.lower().strip()
@@ -343,13 +410,11 @@ def login_for_access_token(
         data={"sub": user.email, "role": user.ar_role, "uid": str(user.id), "tv": user.token_version},
         expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
     )
-    return {
-        "access_token": access_token,
-        "token_type": "bearer",
+    return _session_body(request, response, access_token, {
         "user_role": user.ar_role,
         "payments_role": user.payments_role,
         "username": user.email,
-    }
+    })
 
 
 @router.get("/me")
@@ -363,7 +428,12 @@ def read_users_me(current_user: AuthUser = Depends(get_current_user)):
 
 
 @router.post("/logout")
-def logout_current_user(current_user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
+def logout_current_user(
+    response: Response,
+    current_user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    clear_session_cookie(response)
     get_auth_store().bump_token_version(current_user.email)
     write_audit(db, current_user.username, "LOGOUT", f"username={current_user.username}", "Revoked active sessions")
     db.commit()
@@ -378,7 +448,7 @@ class ChangePasswordRequest(BaseModel):
 
 @router.post("/change-password")
 @limiter.limit("5/minute")
-def change_password(request: Request, req: ChangePasswordRequest, db: Session = Depends(get_db)):
+def change_password(request: Request, response: Response, req: ChangePasswordRequest, db: Session = Depends(get_db)):
     norm_email = req.username.lower().strip()
     if len(req.new_password) < 8:
         raise HTTPException(status_code=400, detail="New password must be at least 8 characters")
@@ -419,18 +489,37 @@ def change_password(request: Request, req: ChangePasswordRequest, db: Session = 
         data={"sub": user.email, "role": user.ar_role, "uid": str(user.id), "tv": int(new_tv or 0)},
         expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
     )
-    return {
+    return _session_body(request, response, fresh_token, {
         "message": "Password changed successfully",
-        "access_token": fresh_token,
-        "token_type": "bearer",
         "user_role": user.ar_role,
         "payments_role": user.payments_role,
         "username": user.email,
-    }
+    })
 
 
 class SsoExchangeRequest(BaseModel):
     ticket: str
+
+
+@router.post("/direct-ticket")
+def issue_direct_ticket(request: Request, current_user: AuthUser = Depends(get_current_user)):
+    """A short-lived token for calls the app sends straight to Cloud Run.
+
+    Vercel's proxy stops waiting after 120 seconds, so bulk uploads and other
+    long calls skip it. The ticket lives only in page memory."""
+    if getattr(request.state, "token_purpose", None) == DIRECT_PURPOSE:
+        raise HTTPException(status_code=403, detail="Sign in again to continue.")
+    ticket = create_access_token(
+        data={
+            "sub": current_user.email,
+            "role": current_user.ar_role,
+            "uid": str(current_user.id),
+            "tv": int(current_user.token_version or 0),
+            "purpose": DIRECT_PURPOSE,
+        },
+        expires_delta=timedelta(minutes=DIRECT_TICKET_MINUTES),
+    )
+    return {"ticket": ticket, "expires_in": DIRECT_TICKET_MINUTES * 60}
 
 
 @router.post("/sso/issue")
@@ -455,7 +544,7 @@ def issue_sso_ticket(current_user: AuthUser = Depends(get_current_user)):
 
 @router.post("/sso/exchange", response_model=Token)
 @limiter.limit("20/minute")
-def exchange_sso_ticket(request: Request, req: SsoExchangeRequest):
+def exchange_sso_ticket(request: Request, response: Response, req: SsoExchangeRequest):
     invalid_exc = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Invalid or expired SSO handoff ticket.",
@@ -519,13 +608,11 @@ def exchange_sso_ticket(request: Request, req: SsoExchangeRequest):
         data={"sub": user.email, "role": user.ar_role, "uid": str(user.id), "tv": user.token_version},
         expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
     )
-    return {
-        "access_token": access_token,
-        "token_type": "bearer",
+    return _session_body(request, response, access_token, {
         "user_role": user.ar_role,
         "payments_role": user.payments_role,
         "username": user.email,
-    }
+    })
 
 
 RESET_EMAIL_MAX_PER_WINDOW = 3
