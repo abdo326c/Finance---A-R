@@ -726,139 +726,138 @@ export default function Dashboard() {
                 </section>
               </div>
 
-              {/* 4. Actionable Follow-Up Grid: Top Debtors + Scholarships & Sponsors */}
-              <div className="dash-followup-grid">
-                <section className="ledger-sheet">
-                  <div className="ledger-telemetry">
-                    <span className="card-title"><AlertTriangle size={15} /> Top Outstanding Student Balances</span>
-                    <Link to="/explorer" className="dash-inline-link">
-                      Student Explorer <ExternalLink size={12} />
-                    </Link>
-                  </div>
-                  {topDebtors.length === 0 ? (
-                    <div className="dash-inline-empty">
-                      <CheckCircle2 size={18} className="text-success" />
-                      <span>No open student balances due in this filter.</span>
+              {/* 4. Scholarships & Sponsor Receivables (balanced 2-col row) */}
+              <div className="dash-two-col">
+                <section className="card dash-section">
+                  <div className="card-header dash-section-hdr">
+                    <div>
+                      <h2 className="card-title"><Award size={16} /> Scholarship &amp; Discount Impact</h2>
+                      <p className="dash-section-sub">Top waivers &amp; grants reducing gross tuition.</p>
                     </div>
+                    <Link to="/scholarships" className="dash-inline-link">Manage</Link>
+                  </div>
+                  {scholarships.length === 0 ? (
+                    <p className="dash-muted" style={{ fontSize: '0.84rem' }}>No scholarships posted in this scope.</p>
                   ) : (
-                    <div className="table-wrapper">
-                      <table className="data-table">
-                        <thead>
-                          <tr>
-                            <th>Student</th>
-                            <th>College</th>
-                            <th className="num-col">Net Billed</th>
-                            <th className="num-col">Paid</th>
-                            <th className="num-col">Open Balance</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {topDebtors.map((d) => (
-                            <tr key={d.student_id}>
-                              <td>
-                                <div className="dash-debtor-cell">
-                                  <Link to={`/statement?sid=${d.student_id}`} className="dash-student-link">
-                                    <span className="mono">{d.student_id}</span> · {d.name}
-                                  </Link>
-                                  <div className="dash-badge-row">
-                                    {d.has_hold && <span className="badge badge-danger">Hold</span>}
-                                    {d.is_disputed && <span className="badge badge-warning">Disputed</span>}
-                                    {d.is_sponsored && (
-                                      <span className="badge badge-info" title={d.sponsor_name || 'Sponsored'}>
-                                        {d.sponsor_name || 'Sponsored'}
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                              </td>
-                              <td>
-                                {d.college || '—'}
-                                {d.level ? <span className="dash-muted"> · {d.level}</span> : null}
-                              </td>
-                              <td className="num-col">{fmtNum(d.net_billed)}</td>
-                              <td className="num-col text-success">{fmtNum(d.paid)}</td>
-                              <td className="num-col">
-                                <span className="text-danger" style={{ fontWeight: 700 }}>
-                                  {fmtCur(d.net_balance)}
-                                </span>
-                                {d.currency_balances?.USD ? (
-                                  <div className="dash-sub-cur">{fmtCur(d.currency_balances.USD, 'USD')}</div>
-                                ) : null}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                    <div className="dash-sch-list">
+                      {scholarships.map((s) => (
+                        <div key={s.name} className="dash-sch-item">
+                          <div className="dash-sch-top">
+                            <span className="dash-row-title">{s.name}</span>
+                            <span className="dash-sch-amt">{fmtCur(s.amount_egp)}</span>
+                          </div>
+                          <div className="dash-sch-meta">
+                            <span>{s.student_count.toLocaleString()} student{s.student_count === 1 ? '' : 's'}</span>
+                            <span>{s.share_of_gross_pct}% of gross ({s.share_of_discounts_pct}% of discounts)</span>
+                          </div>
+                          <div className="dash-bar-track">
+                            <div className="dash-bar-fill is-warning" style={{ width: `${Math.min(s.share_of_discounts_pct, 100)}%` }} />
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   )}
                 </section>
 
-                <div className="dash-side-stack">
-                  <section className="card dash-section">
-                    <div className="card-header dash-section-hdr">
-                      <div>
-                        <h2 className="card-title"><Award size={16} /> Scholarship &amp; Discount Impact</h2>
-                        <p className="dash-section-sub">Top waivers &amp; grants reducing gross tuition.</p>
-                      </div>
-                      <Link to="/scholarships" className="dash-inline-link">Manage</Link>
+                <section className="card dash-section">
+                  <div className="card-header dash-section-hdr">
+                    <div>
+                      <h2 className="card-title"><Handshake size={16} /> Open Sponsor Receivables</h2>
+                      <p className="dash-section-sub">
+                        {sponsorsSummary?.active_sponsors ?? 0} active sponsor accounts
+                      </p>
                     </div>
-                    {scholarships.length === 0 ? (
-                      <p className="dash-muted" style={{ fontSize: '0.84rem' }}>No scholarships posted in this scope.</p>
-                    ) : (
-                      <div className="dash-sch-list">
-                        {scholarships.map((s) => (
-                          <div key={s.name} className="dash-sch-item">
-                            <div className="dash-sch-top">
-                              <span className="dash-row-title">{s.name}</span>
-                              <span className="dash-sch-amt">{fmtCur(s.amount_egp)}</span>
-                            </div>
-                            <div className="dash-sch-meta">
-                              <span>{s.student_count.toLocaleString()} student{s.student_count === 1 ? '' : 's'}</span>
-                              <span>{s.share_of_gross_pct}% of gross ({s.share_of_discounts_pct}% of discounts)</span>
-                            </div>
-                            <div className="dash-bar-track">
-                              <div className="dash-bar-fill is-warning" style={{ width: `${Math.min(s.share_of_discounts_pct, 100)}%` }} />
-                            </div>
+                    <Link to="/sponsors" className="dash-inline-link">View all</Link>
+                  </div>
+                  {!sponsorsSummary || sponsorsSummary.top_sponsors.length === 0 ? (
+                    <p className="dash-muted" style={{ fontSize: '0.84rem' }}>All sponsor accounts are settled.</p>
+                  ) : (
+                    <div className="dash-sponsor-list">
+                      {sponsorsSummary.top_sponsors.map((sp) => (
+                        <Link key={sp.id} to={`/sponsors?id=${sp.id}`} className="dash-sponsor-row">
+                          <div>
+                            <span className="dash-row-title">{sp.name}</span>
+                            <span className="dash-row-hint">{sp.sponsor_type}</span>
                           </div>
-                        ))}
-                      </div>
-                    )}
-                  </section>
-
-                  <section className="card dash-section">
-                    <div className="card-header dash-section-hdr">
-                      <div>
-                        <h2 className="card-title"><Handshake size={16} /> Open Sponsor Receivables</h2>
-                        <p className="dash-section-sub">
-                          {sponsorsSummary?.active_sponsors ?? 0} active sponsor accounts
-                        </p>
-                      </div>
-                      <Link to="/sponsors" className="dash-inline-link">View all</Link>
+                          <div className="dash-sponsor-bals">
+                            {Object.entries(sp.balances)
+                              .filter(([, v]) => v > 0.005)
+                              .map(([cur, v]) => (
+                                <span key={cur} className="dash-sponsor-amt">{fmtCur(v, cur)}</span>
+                              ))}
+                          </div>
+                        </Link>
+                      ))}
                     </div>
-                    {!sponsorsSummary || sponsorsSummary.top_sponsors.length === 0 ? (
-                      <p className="dash-muted" style={{ fontSize: '0.84rem' }}>All sponsor accounts are settled.</p>
-                    ) : (
-                      <div className="dash-sponsor-list">
-                        {sponsorsSummary.top_sponsors.map((sp) => (
-                          <Link key={sp.id} to={`/sponsors?id=${sp.id}`} className="dash-sponsor-row">
-                            <div>
-                              <span className="dash-row-title">{sp.name}</span>
-                              <span className="dash-row-hint">{sp.sponsor_type}</span>
-                            </div>
-                            <div className="dash-sponsor-bals">
-                              {Object.entries(sp.balances)
-                                .filter(([, v]) => v > 0.005)
-                                .map(([cur, v]) => (
-                                  <span key={cur} className="dash-sponsor-amt">{fmtCur(v, cur)}</span>
-                                ))}
-                            </div>
-                          </Link>
-                        ))}
-                      </div>
-                    )}
-                  </section>
-                </div>
+                  )}
+                </section>
               </div>
+
+              {/* 5. Top Outstanding Student Balances (full-width ledger) */}
+              <section className="ledger-sheet">
+                <div className="ledger-telemetry">
+                  <span className="card-title"><AlertTriangle size={15} /> Top Outstanding Student Balances</span>
+                  <Link to="/explorer" className="dash-inline-link">
+                    Student Explorer <ExternalLink size={12} />
+                  </Link>
+                </div>
+                {topDebtors.length === 0 ? (
+                  <div className="dash-inline-empty">
+                    <CheckCircle2 size={18} className="text-success" />
+                    <span>No open student balances due in this filter.</span>
+                  </div>
+                ) : (
+                  <div className="table-wrapper">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Student</th>
+                          <th>College</th>
+                          <th className="num-col">Net Billed</th>
+                          <th className="num-col">Paid</th>
+                          <th className="num-col">Open Balance</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {topDebtors.map((d) => (
+                          <tr key={d.student_id}>
+                            <td>
+                              <div className="dash-debtor-cell">
+                                <Link to={`/statement?sid=${d.student_id}`} className="dash-student-link">
+                                  <span className="mono">{d.student_id}</span> · {d.name}
+                                </Link>
+                                <div className="dash-badge-row">
+                                  {d.has_hold && <span className="badge badge-danger">Hold</span>}
+                                  {d.is_disputed && <span className="badge badge-warning">Disputed</span>}
+                                  {d.is_sponsored && (
+                                    <span className="badge badge-info" title={d.sponsor_name || 'Sponsored'}>
+                                      {d.sponsor_name || 'Sponsored'}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </td>
+                            <td>
+                              {d.college || '—'}
+                              {d.level ? <span className="dash-muted"> · {d.level}</span> : null}
+                            </td>
+                            <td className="num-col">{fmtNum(d.net_billed)}</td>
+                            <td className="num-col text-success">{fmtNum(d.paid)}</td>
+                            <td className="num-col">
+                              <span className="text-danger" style={{ fontWeight: 700 }}>
+                                {fmtCur(d.net_balance)}
+                              </span>
+                              {d.currency_balances?.USD ? (
+                                <div className="dash-sub-cur">{fmtCur(d.currency_balances.USD, 'USD')}</div>
+                              ) : null}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
 
               {/* 5. Interactive College Collection Performance Table */}
               <div className="ledger-sheet">
