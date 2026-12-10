@@ -156,65 +156,65 @@
 }
 
 /* ==========================================================================
-   UNDERGRADUATE (UG) WORKSPACE THEME — Cool Slate & Deep Indigo / Violet
-   Visually distinct from PG (Warm Copper) and Fawry Payments (Emerald Green)
+   UNDERGRADUATE (UG) WORKSPACE THEME — Oxford Navy Blue & Neutral Off-White
+   Clean banking/ERP look, visually distinct from PG (Copper) & Payments (Green)
    ========================================================================== */
 
 :root[data-workspace="ug"],
 [data-workspace="ug"].dark {
-  --bg-canvas: #090a14;
-  --bg-sidebar: #0e1020;
-  --bg-topbar: rgba(14, 16, 32, 0.88);
-  --bg-card: #13162a;
-  --bg-card-hover: #191d36;
-  --bg-elevated: #1e2340;
-  --bg-subtle: #101324;
-  --bg-input: #0b0d1a;
+  --bg-canvas: #0b0e14;
+  --bg-sidebar: #10151e;
+  --bg-topbar: rgba(16, 21, 30, 0.88);
+  --bg-card: #151b26;
+  --bg-card-hover: #1b2331;
+  --bg-elevated: #1f2939;
+  --bg-subtle: #111722;
+  --bg-input: #0d1118;
 
-  --primary: #6366f1;
-  --primary-hover: #818cf8;
+  --primary: #2b5b9e;
+  --primary-hover: #366db8;
   --primary-ink: #ffffff;
-  --primary-glow: rgba(99, 102, 241, 0.26);
-  --primary-soft: rgba(99, 102, 241, 0.16);
-  --primary-border: rgba(129, 140, 248, 0.42);
+  --primary-glow: rgba(43, 91, 158, 0.28);
+  --primary-soft: rgba(59, 130, 246, 0.14);
+  --primary-border: rgba(96, 165, 250, 0.36);
 
-  --accent-color: #818cf8;
-  --accent-bg: rgba(99, 102, 241, 0.16);
-  --workspace-accent: #6366f1;
+  --accent-color: #60a5fa;
+  --accent-bg: rgba(59, 130, 246, 0.14);
+  --workspace-accent: #3b82f6;
 
-  --border-color: rgba(165, 180, 252, 0.12);
-  --border-strong: rgba(165, 180, 252, 0.24);
+  --border-color: rgba(148, 163, 184, 0.13);
+  --border-strong: rgba(148, 163, 184, 0.24);
 }
 
 :root.light[data-workspace="ug"],
 .light[data-workspace="ug"] {
-  --bg-canvas: #eef0f8;
-  --bg-sidebar: #e3e6f3;
-  --bg-topbar: rgba(238, 240, 248, 0.94);
+  --bg-canvas: #f3f5f8;
+  --bg-sidebar: #e7ecf2;
+  --bg-topbar: rgba(243, 245, 248, 0.94);
   --bg-card: #ffffff;
-  --bg-card-hover: #f3f4fc;
-  --bg-elevated: #f9faff;
-  --bg-subtle: #e9ecf7;
-  --bg-input: #f8f9fd;
+  --bg-card-hover: #f6f8fb;
+  --bg-elevated: #fbfcfd;
+  --bg-subtle: #edf1f6;
+  --bg-input: #f8fafc;
 
-  --primary: #4338ca;
-  --primary-hover: #3730a3;
+  --primary: #1e3a5f;
+  --primary-hover: #152b47;
   --primary-ink: #ffffff;
-  --primary-glow: rgba(67, 56, 202, 0.18);
-  --primary-soft: rgba(67, 56, 202, 0.10);
-  --primary-border: rgba(67, 56, 202, 0.34);
+  --primary-glow: rgba(30, 58, 95, 0.16);
+  --primary-soft: rgba(30, 58, 95, 0.09);
+  --primary-border: rgba(30, 58, 95, 0.28);
 
-  --accent-color: #4338ca;
-  --accent-bg: rgba(67, 56, 202, 0.10);
-  --workspace-accent: #4338ca;
+  --accent-color: #1e3a5f;
+  --accent-bg: rgba(30, 58, 95, 0.09);
+  --workspace-accent: #1e3a5f;
 
   --text-main: #0f172a;
   --text-primary: #0f172a;
   --text-secondary: #1e293b;
   --text-muted: #475569;
 
-  --border-color: #ccd2e6;
-  --border-strong: #a7b1d1;
+  --border-color: #d2dae4;
+  --border-strong: #adb9c9;
 
   --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 16px -8px rgba(15, 23, 42, 0.09);
   --shadow-modal: 0 24px 48px -12px rgba(15, 23, 42, 0.2);
