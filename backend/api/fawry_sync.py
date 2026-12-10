@@ -19,7 +19,19 @@ from linked_payments import (
     linked_fawry_refs,
 )
 from concurrency import in_background
-from models import PaymentLink, SystemConfig, Transaction, get_db, next_ref_block, note_transaction_years, write_audit
+from models import (
+    PaymentLink,
+    SystemConfig,
+    Transaction,
+    get_configured_workspaces,
+    get_current_workspace,
+    get_db,
+    get_engine,
+    next_ref_block,
+    note_transaction_years,
+    open_workspace_session,
+    write_audit,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -36,8 +48,48 @@ def _parse_fawry_date(raw: Optional[str]) -> date:
     return date.today()
 
 
+def _other_workspace_posted_refs(db: Session, refs: list[str], source: Literal["fawry", "bm"]) -> set[str]:
+    """Check if Fawry or BM refs are already linked in the other A/R workspace (PG vs UG)
+    so a single payment in Student Payments DB can never be double-posted across DBs."""
+    if not refs:
+        return set()
+    current_bind = None
+    try:
+        current_bind = db.get_bind()
+    except Exception:
+        pass
+    current_ws = get_current_workspace()
+    found: set[str] = set()
+    for other_ws in get_configured_workspaces():
+        if other_ws == current_ws:
+            continue
+        other_eng = get_engine(other_ws)
+        if other_eng is None or other_eng is current_bind:
+            continue
+        try:
+            with open_workspace_session(other_ws) as other_db:
+                if source == "bm":
+                    prefix = fawry_bridge.BM_REF_PREFIX
+                    linked = linked_fawry_refs(other_db, [fawry_bridge.bm_link_ref(r) for r in refs if r])
+                    found.update(r[len(prefix):] for r in linked)
+                else:
+                    found.update(linked_fawry_refs(other_db, refs))
+                    for i in range(0, len(refs), 500):
+                        chunk = [f"FAWRY:{r}" for r in refs[i:i + 500]]
+                        found.update(
+                            r[0][len("FAWRY:"):]
+                            for r in other_db.query(Transaction.pc_receipt_number)
+                            .filter(Transaction.pc_receipt_number.in_(chunk))
+                            .all()
+                            if r[0]
+                        )
+        except Exception as exc:
+            logger.debug("Skipped cross-workspace %s check in %s: %s", source, other_ws, exc)
+    return found
+
+
 def _already_posted_refs(db: Session, refs: list[str]) -> set[str]:
-    """Fawry refs already in A/R: as a payment link, or as a legacy copied row."""
+    """Fawry refs already in A/R (active or sibling workspace): as a payment link, or as a legacy copied row."""
     refs = [r for r in refs if r]
     posted = linked_fawry_refs(db, refs)
     for i in range(0, len(refs), 500):
@@ -47,6 +99,7 @@ def _already_posted_refs(db: Session, refs: list[str]) -> set[str]:
             for r in db.query(Transaction.pc_receipt_number).filter(Transaction.pc_receipt_number.in_(chunk)).all()
             if r[0]
         )
+    posted.update(_other_workspace_posted_refs(db, refs, "fawry"))
     return posted
 
 
@@ -285,10 +338,15 @@ def _preview(db: Session, f: FawryPreviewFilters) -> dict:
 
 
 def _bm_posted_refs(db: Session, raw_refs: list[str]) -> set[str]:
-    """BM references (without the prefix) already linked in A/R."""
+    """BM references (without the prefix) already linked in A/R (active or sibling workspace)."""
+    refs = [r for r in raw_refs if r]
+    if not refs:
+        return set()
     prefix = fawry_bridge.BM_REF_PREFIX
-    linked = linked_fawry_refs(db, [fawry_bridge.bm_link_ref(r) for r in raw_refs if r])
-    return {r[len(prefix):] for r in linked}
+    linked = linked_fawry_refs(db, [fawry_bridge.bm_link_ref(r) for r in refs])
+    posted = {r[len(prefix):] for r in linked}
+    posted.update(_other_workspace_posted_refs(db, refs, "bm"))
+    return posted
 
 
 def _bm_block_reason(row: dict) -> Optional[str]:

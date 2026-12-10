@@ -14,28 +14,34 @@ CONFIG_CACHE_TTL_S = 60          # other Cloud Run instances pick up admin edits
 
 
 def _ttl_cache(ttl_seconds: float):
-    """Single-value cache that expires, so every instance eventually sees admin edits.
+    """Per-workspace TTL cache that expires so instances pick up admin edits.
 
-    Exposes .cache_clear() like functools.lru_cache so existing callers keep working.
+    Exposes .cache_clear(workspace=None) like functools.lru_cache.
     """
     def decorator(fn):
         lock = threading.Lock()
-        state = {"value": None, "at": 0.0, "set": False}
+        states: dict[str, dict] = {}
 
         @wraps(fn)
         def wrapper():
+            from models import get_current_workspace
+            ws = get_current_workspace()
             now = time.monotonic()
             with lock:
-                if state["set"] and now - state["at"] < ttl_seconds:
+                state = states.get(ws)
+                if state and state["set"] and now - state["at"] < ttl_seconds:
                     return state["value"]
             value = fn()
             with lock:
-                state.update(value=value, at=time.monotonic(), set=True)
+                states[ws] = {"value": value, "at": time.monotonic(), "set": True}
             return value
 
-        def cache_clear():
+        def cache_clear(workspace=None):
             with lock:
-                state.update(value=None, at=0.0, set=False)
+                if workspace is None:
+                    states.clear()
+                else:
+                    states.pop(str(workspace).strip().lower(), None)
 
         wrapper.cache_clear = cache_clear
         return wrapper

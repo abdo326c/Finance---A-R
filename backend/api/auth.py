@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import dataclasses
 from email.message import EmailMessage
 import hashlib
 import hmac
@@ -27,7 +28,7 @@ from auth_store import (
     role_level,
 )
 from limiter_instance import limiter
-from models import get_db, write_audit
+from models import get_current_workspace, get_db, is_workspace_configured, write_audit
 from security import get_client_ip
 
 logger = logging.getLogger(__name__)
@@ -138,10 +139,38 @@ class Token(BaseModel):
     access_token: str
     token_type: str
     user_role: str
+    ar_role: Optional[str] = None
+    pg_role: Optional[str] = None
+    ug_role: Optional[str] = None
     payments_role: Optional[str] = None
+    available_workspaces: Optional[list[str]] = None
+    ug_configured: Optional[bool] = None
     username: str
     # Unix seconds; set when the session is in a cookie (access_token is then empty)
     expires_at: Optional[int] = None
+
+
+_WORKSPACE_AGNOSTIC_PATHS = {
+    "/api/auth/me",
+    "/api/auth/logout",
+    "/api/auth/sso/issue",
+    "/api/auth/direct-ticket",
+}
+
+
+def _workspace_session_fields(user: AuthUser) -> dict:
+    pg_r = user.pg_role or user.ar_role
+    ug_r = user.ug_role or user.ar_role
+    available = [ws for ws, r in (("pg", pg_r), ("ug", ug_r)) if role_level(r) > 0]
+    return {
+        "user_role": user.ar_role,
+        "ar_role": user.ar_role,
+        "pg_role": pg_r,
+        "ug_role": ug_r,
+        "payments_role": user.payments_role,
+        "available_workspaces": available,
+        "ug_configured": is_workspace_configured("ug"),
+    }
 
 
 def _wants_cookie_session(request: Request) -> bool:
@@ -310,10 +339,21 @@ def get_current_user(request: Request, token: Optional[str] = Depends(oauth2_sch
         raise credentials_exception
 
     user = auth_store.resolve_auth_user(login)
-    if not user.is_active or role_level(user.role) == 0:
+    if not user.is_active or role_level(user.ar_role) == 0:
         raise credentials_exception
 
-    return user
+    ws = get_current_workspace()
+    ws_role = user.pg_role if ws == "pg" else user.ug_role
+    if request.url.path not in _WORKSPACE_AGNOSTIC_PATHS:
+        if role_level(ws_role) == 0:
+            mod_label = "Undergraduate (UG)" if ws == "ug" else "Postgraduate (PG)"
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Your account does not have access to the {mod_label} module. Contact an administrator.",
+            )
+        return dataclasses.replace(user, role=ws_role)
+
+    return dataclasses.replace(user, role=ws_role if role_level(ws_role) > 0 else user.ar_role)
 
 
 def require_min_role(min_role: str):
@@ -411,8 +451,7 @@ def login_for_access_token(
         expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
     )
     return _session_body(request, response, access_token, {
-        "user_role": user.ar_role,
-        "payments_role": user.payments_role,
+        **_workspace_session_fields(user),
         "username": user.email,
     })
 
@@ -422,8 +461,7 @@ def read_users_me(current_user: AuthUser = Depends(get_current_user)):
     return {
         "username": current_user.email,
         "role": current_user.ar_role,
-        "ar_role": current_user.ar_role,
-        "payments_role": current_user.payments_role,
+        **_workspace_session_fields(current_user),
     }
 
 
@@ -491,8 +529,7 @@ def change_password(request: Request, response: Response, req: ChangePasswordReq
     )
     return _session_body(request, response, fresh_token, {
         "message": "Password changed successfully",
-        "user_role": user.ar_role,
-        "payments_role": user.payments_role,
+        **_workspace_session_fields(user),
         "username": user.email,
     })
 
@@ -609,8 +646,7 @@ def exchange_sso_ticket(request: Request, response: Response, req: SsoExchangeRe
         expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
     )
     return _session_body(request, response, access_token, {
-        "user_role": user.ar_role,
-        "payments_role": user.payments_role,
+        **_workspace_session_fields(user),
         "username": user.email,
     })
 

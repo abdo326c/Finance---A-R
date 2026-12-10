@@ -4,9 +4,13 @@
 # All DB indexes are declared here.
 # ─────────────────────────────────────────────
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 from request_timing import instrument_engine
 import threading
 import time
+from typing import Optional
+from fastapi import HTTPException
 from sqlalchemy import (
     create_engine, Column, Integer, String, Float,
     ForeignKey, DateTime, Date, Boolean, LargeBinary, Index, text, event
@@ -62,11 +66,30 @@ class Money(TypeDecorator):
     def process_result_value(self, value, dialect):
         return round_money(value)
 
-def _resolve_db_config():
-    turso_url = os.environ.get("TURSO_DATABASE_URL", "").strip()
-    turso_token = os.environ.get("TURSO_AUTH_TOKEN", "").strip()
-    raw_db_url = os.environ.get("DB_URL", "sqlite:///finance.db").strip()
+VALID_WORKSPACES = ("pg", "ug")
+DEFAULT_WORKSPACE = "pg"
+_CURRENT_WORKSPACE: ContextVar[str] = ContextVar("ar_workspace", default=DEFAULT_WORKSPACE)
 
+
+def normalize_workspace(raw: Optional[str]) -> str:
+    val = str(raw or "").strip().lower()
+    return "ug" if val == "ug" else "pg"
+
+
+def get_current_workspace() -> str:
+    return normalize_workspace(_CURRENT_WORKSPACE.get())
+
+
+@contextmanager
+def workspace_context(workspace: str):
+    token = _CURRENT_WORKSPACE.set(normalize_workspace(workspace))
+    try:
+        yield get_current_workspace()
+    finally:
+        _CURRENT_WORKSPACE.reset(token)
+
+
+def _format_db_config(turso_url: str, turso_token: str, raw_db_url: str):
     if turso_url:
         host = turso_url
         for prefix in ("libsql://", "https://", "http://", "sqlite+libsql://"):
@@ -86,7 +109,48 @@ def _resolve_db_config():
     is_local_sqlite = raw_db_url.startswith("sqlite")
     return raw_db_url, False, is_local_sqlite, ""
 
-DB_URL, IS_TURSO, IS_LOCAL_SQLITE, TURSO_AUTH_TOKEN = _resolve_db_config()
+
+def _default_ug_local_sqlite_url(pg_raw_db_url: str) -> str:
+    """Derive an isolated local SQLite path for UG dev/tests when UG_DB_URL is unset."""
+    if pg_raw_db_url.startswith("sqlite:///") and not pg_raw_db_url.endswith(":memory:"):
+        base_path = pg_raw_db_url[len("sqlite:///"):]
+        if base_path and base_path != "finance.db":
+            root, ext = os.path.splitext(base_path)
+            return f"sqlite:///{root}_ug{ext or '.db'}"
+    return "sqlite:///finance_ug.db"
+
+
+def _resolve_workspace_db_config(workspace: str = "pg"):
+    ws = normalize_workspace(workspace)
+    pg_turso = (
+        os.environ.get("PG_TURSO_DATABASE_URL", "").strip()
+        or os.environ.get("TURSO_DATABASE_URL", "").strip()
+    )
+    if ws == "ug":
+        ug_turso = os.environ.get("UG_TURSO_DATABASE_URL", "").strip()
+        ug_token = os.environ.get("UG_TURSO_AUTH_TOKEN", "").strip()
+        raw_ug_url = os.environ.get("UG_DB_URL", "").strip()
+        if not ug_turso and not raw_ug_url:
+            if pg_turso:
+                # Production PG is on Turso, and UG Turso env vars have not been added yet.
+                return None, False, False, ""
+            pg_raw = os.environ.get("PG_DB_URL", "").strip() or os.environ.get("DB_URL", "sqlite:///finance.db").strip()
+            raw_ug_url = _default_ug_local_sqlite_url(pg_raw)
+        return _format_db_config(ug_turso, ug_token, raw_ug_url or "sqlite:///finance_ug.db")
+
+    pg_token = (
+        os.environ.get("PG_TURSO_AUTH_TOKEN", "").strip()
+        or os.environ.get("TURSO_AUTH_TOKEN", "").strip()
+    )
+    raw_pg_url = os.environ.get("PG_DB_URL", "").strip() or os.environ.get("DB_URL", "sqlite:///finance.db").strip()
+    return _format_db_config(pg_turso, pg_token, raw_pg_url)
+
+
+def _resolve_db_config():
+    return _resolve_workspace_db_config("pg")
+
+DB_URL, IS_TURSO, IS_LOCAL_SQLITE, TURSO_AUTH_TOKEN = _resolve_workspace_db_config("pg")
+UG_DB_URL, UG_IS_TURSO, UG_IS_LOCAL_SQLITE, UG_TURSO_AUTH_TOKEN = _resolve_workspace_db_config("ug")
 
 # ── Engine ────────────────────────────────────
 # Turso drops an idle HTTP stream after ~10 s, so a pooled connection that sat
@@ -108,11 +172,11 @@ def _install_idle_guard(eng, max_idle_s: float) -> None:
             raise sa_exc.DisconnectionError("idle Turso connection recycled")
 
 
-@lru_cache(maxsize=1)
-def get_db_engine():
+def _create_engine_for_config(db_url: Optional[str], is_turso: bool, is_local_sqlite: bool, turso_token: str):
+    if db_url is None:
+        return None
     if os.environ.get("TURSO_HTTP_SCHEMA_ONLY") == "1":
         return create_engine("sqlite:///:memory:")
-    db_url, is_turso, is_local_sqlite, turso_token = _resolve_db_config()
     if is_turso:
         try:
             connect_args = {"auth_token": turso_token} if turso_token else {}
@@ -150,23 +214,35 @@ def get_db_engine():
 
     if is_local_sqlite:
         eng = create_engine(db_url, connect_args={"check_same_thread": False})
-        
+
         # Optimize local SQLite performance, speed and concurrency (never for remote libSQL)
         @event.listens_for(eng, "connect")
         def set_sqlite_pragma(dbapi_connection, connection_record):
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA journal_mode=WAL")
             cursor.execute("PRAGMA synchronous=NORMAL")
-            cursor.execute("PRAGMA cache_size=-64000") # 64MB cache
+            cursor.execute("PRAGMA cache_size=-64000")  # 64MB cache
             cursor.execute("PRAGMA temp_store=MEMORY")
-            cursor.execute("PRAGMA busy_timeout=30000") # 30s busy timeout
+            cursor.execute("PRAGMA busy_timeout=30000")  # 30s busy timeout
             cursor.close()
-            
+
         return eng
 
     return create_engine(db_url, pool_size=10, max_overflow=20, pool_pre_ping=True)
 
-_DB_WRITE_LOCK = threading.RLock()
+
+@lru_cache(maxsize=1)
+def get_db_engine():
+    db_url, is_turso, is_local_sqlite, turso_token = _resolve_workspace_db_config("pg")
+    return _create_engine_for_config(db_url, is_turso, is_local_sqlite, turso_token)
+
+
+_WORKSPACE_WRITE_LOCKS: dict[str, threading.RLock] = {
+    "pg": threading.RLock(),
+    "ug": threading.RLock(),
+}
+_DB_WRITE_LOCK = _WORKSPACE_WRITE_LOCKS["pg"]
+_LOCK_BY_ENGINE_ID: dict[int, threading.RLock] = {}
 _WRITE_SQL_PREFIXES = (
     "INSERT",
     "UPDATE",
@@ -189,21 +265,26 @@ def _is_write_statement(statement) -> bool:
 
 
 class RetryingSession(Session):
-    """Session subclass that serializes in-process write transactions cleanly."""
+    """Session subclass that serializes in-process write transactions per database."""
 
     def __init__(self, *args, **kwargs):
         self._holds_write_lock = False
         super().__init__(*args, **kwargs)
+        try:
+            bind = self.get_bind()
+        except Exception:
+            bind = kwargs.get("bind")
+        self._write_lock = _LOCK_BY_ENGINE_ID.get(id(bind), _DB_WRITE_LOCK) if bind is not None else _DB_WRITE_LOCK
 
     def _acquire_write_lock(self) -> None:
         if not self._holds_write_lock:
-            _DB_WRITE_LOCK.acquire()
+            self._write_lock.acquire()
             self._holds_write_lock = True
 
     def _release_write_lock(self) -> None:
         if self._holds_write_lock:
             self._holds_write_lock = False
-            _DB_WRITE_LOCK.release()
+            self._write_lock.release()
 
     def execute(self, statement, *args, **kwargs):
         if _is_write_statement(statement):
@@ -235,10 +316,70 @@ class RetryingSession(Session):
             self._release_write_lock()
 
 
-engine       = get_db_engine()
-instrument_engine(engine, "db")  # per-request query counts (Server-Timing)
-Base         = declarative_base()
-SessionLocal = sessionmaker(bind=engine, class_=RetryingSession)
+_WORKSPACE_ENGINES: dict[str, Optional[object]] = {}
+_WORKSPACE_SESSIONS: dict[str, Optional[sessionmaker]] = {}
+Base = declarative_base()
+
+
+def register_workspace_engine(workspace: str, eng) -> Optional[sessionmaker]:
+    """Bind an engine and Session factory to a workspace ('pg' or 'ug')."""
+    ws = normalize_workspace(workspace)
+    _WORKSPACE_ENGINES[ws] = eng
+    if eng is None:
+        _WORKSPACE_SESSIONS[ws] = None
+        return None
+    instrument_engine(eng, "db")
+    _LOCK_BY_ENGINE_ID[id(eng)] = _WORKSPACE_WRITE_LOCKS[ws]
+    factory = sessionmaker(bind=eng, class_=RetryingSession)
+    _WORKSPACE_SESSIONS[ws] = factory
+    if ws == "pg":
+        globals()["engine"] = eng
+        globals()["SessionLocal"] = factory
+    return factory
+
+
+def is_workspace_configured(workspace: str) -> bool:
+    ws = normalize_workspace(workspace)
+    return _WORKSPACE_ENGINES.get(ws) is not None and _WORKSPACE_SESSIONS.get(ws) is not None
+
+
+def get_configured_workspaces() -> list[str]:
+    return [ws for ws in VALID_WORKSPACES if is_workspace_configured(ws)]
+
+
+def get_engine(workspace: Optional[str] = None):
+    ws = normalize_workspace(workspace) if workspace is not None else get_current_workspace()
+    return _WORKSPACE_ENGINES.get(ws)
+
+
+def get_session_factory(workspace: Optional[str] = None) -> Optional[sessionmaker]:
+    ws = normalize_workspace(workspace) if workspace is not None else get_current_workspace()
+    return _WORKSPACE_SESSIONS.get(ws)
+
+
+def get_db_write_lock(workspace: Optional[str] = None) -> threading.RLock:
+    ws = normalize_workspace(workspace) if workspace is not None else get_current_workspace()
+    return _WORKSPACE_WRITE_LOCKS[ws]
+
+
+@contextmanager
+def open_workspace_session(workspace: str):
+    """Open a short-lived Session against a specific workspace ('pg' or 'ug')."""
+    ws = normalize_workspace(workspace)
+    factory = _WORKSPACE_SESSIONS.get(ws)
+    if factory is None:
+        raise RuntimeError(f"Workspace '{ws}' database is not configured.")
+    db = factory()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+engine = get_db_engine()
+SessionLocal = register_workspace_engine("pg", engine)
+_ug_eng = _create_engine_for_config(UG_DB_URL, UG_IS_TURSO, UG_IS_LOCAL_SQLITE, UG_TURSO_AUTH_TOKEN)
+register_workspace_engine("ug", _ug_eng)
 
 
 @event.listens_for(RetryingSession, "before_flush")
@@ -253,7 +394,16 @@ def _fill_transaction_currency(session, _flush_context, _instances):
 
 
 def get_db():
-    db = SessionLocal()
+    ws = get_current_workspace()
+    factory = _WORKSPACE_SESSIONS.get(ws)
+    if factory is None:
+        if ws == "ug":
+            raise HTTPException(
+                status_code=503,
+                detail="Undergraduate (UG) database is not configured yet. Add UG_TURSO_DATABASE_URL and UG_TURSO_AUTH_TOKEN in Cloud Run environment variables.",
+            )
+        raise HTTPException(status_code=503, detail=f"Database for workspace '{ws}' is not configured.")
+    db = factory()
     try:
         yield db
     finally:
@@ -561,20 +711,23 @@ Index("ix_tuition_policy_yr", TuitionPricePolicy.academic_year)
 
 
 # ── Schema migrations & init ──────────────────
-def run_migrations():
+def run_migrations(target_engine=None):
     """Apply the numbered steps in schema_migrations.py that this database lacks."""
     from schema_migrations import apply_migrations
-    apply_migrations(engine)
+    eng = target_engine if target_engine is not None else get_engine("pg")
+    if eng is not None:
+        apply_migrations(eng)
 
 
-def _ensure_declared_indexes():
+def _ensure_declared_indexes(target_engine=None):
     """create_all only builds indexes together with a new table, so an index declared
     after its table already existed was never created. Add any that are missing
     (one catalog read; SQLite/libSQL only)."""
-    if engine.dialect.name != "sqlite":
+    eng = target_engine if target_engine is not None else get_engine("pg")
+    if eng is None or eng.dialect.name != "sqlite":
         return
     try:
-        with engine.connect() as conn:
+        with eng.connect() as conn:
             existing = {r[0] for r in conn.execute(text("SELECT name FROM sqlite_master WHERE type = 'index'"))}
         missing = [
             idx for table in Base.metadata.sorted_tables for idx in table.indexes
@@ -585,18 +738,27 @@ def _ensure_declared_indexes():
         return
     for idx in missing:
         try:
-            with engine.begin() as conn:
+            with eng.begin() as conn:
                 idx.create(conn, checkfirst=False)
             print(f"Created missing index {idx.name}")
         except Exception as e:
             print(f"Note: could not create index {idx.name}: {e}")
 
 
-def init_db():
+def init_db(workspace: Optional[str] = None):
     """Explicitly create schema tables/indexes and apply additive column migrations."""
-    Base.metadata.create_all(engine)
-    run_migrations()
-    _ensure_declared_indexes()
+    targets = [normalize_workspace(workspace)] if workspace is not None else get_configured_workspaces()
+    for ws in targets:
+        eng = get_engine(ws)
+        if eng is None:
+            continue
+        Base.metadata.create_all(eng)
+        run_migrations(eng)
+        _ensure_declared_indexes(eng)
+        factory = get_session_factory(ws)
+        if factory is not None:
+            with factory() as db:
+                sync_ref_counter(db)
     from auth_store import get_auth_store
     get_auth_store().init_schema()
 
@@ -606,10 +768,7 @@ def seed_default_users():
     from api.auth import hash_pw
 
     auth_store = get_auth_store()
-    if auth_store.is_remote_turso:
-        return
-
-    if not auth_store.has_any_users():
+    if not auth_store.is_remote_turso and not auth_store.has_any_users():
         admin_pw = os.getenv("SEED_ADMIN_PW")
         if not admin_pw:
             print('WARNING: SEED_ADMIN_PW not set — skipping user seed.')
@@ -620,13 +779,14 @@ def seed_default_users():
             if editor_pw:
                 auth_store.create_user("abdo_finance@nu.edu.eg", hash_pw(editor_pw), "operator", "system")
 
-    db = SessionLocal()
-    try:
-        if db.get(RefCounter, 1) is None:
-            db.add(RefCounter(id=1, seq=0))
-            db.commit()
-    finally:
-        db.close()
+    for ws in get_configured_workspaces():
+        factory = get_session_factory(ws)
+        if factory is None:
+            continue
+        with factory() as db:
+            if db.get(RefCounter, 1) is None:
+                db.add(RefCounter(id=1, seq=0))
+                db.commit()
 
 def sync_ref_counter(db):
     """Called once at startup to align counter with actual max ID."""
@@ -699,29 +859,37 @@ def write_audit(db, username: str, action: str, target: str = "", detail: str = 
 
 
 # ── Cached lookups ────────────────────────────
-@lru_cache(maxsize=1)
-def get_static_lookups():
-    from contextlib import contextmanager
-    with contextmanager(get_db)() as s:
-        sch_map  = {sch.name: sch.id for sch in s.query(ScholarshipType).all()}
-        colleges = [c[0] for c in s.query(Student.college).distinct().all() if c[0]]
-        years    = [y[0] for y in s.query(Transaction.academic_year).distinct().all() if y[0]]
-        
-        # حماية بسيطة لو years رجعت فاضية
-        if not years:
-            from config import get_config_value
-            years = [int(get_config_value("DEFAULT_YEAR"))]
-            
-        return sch_map, colleges, years
+@lru_cache(maxsize=4)
+def _get_static_lookups_for_workspace(ws: str):
+    with workspace_context(ws):
+        with open_workspace_session(ws) as s:
+            sch_map = {sch.name: sch.id for sch in s.query(ScholarshipType).all()}
+            colleges = [c[0] for c in s.query(Student.college).distinct().all() if c[0]]
+            years = [y[0] for y in s.query(Transaction.academic_year).distinct().all() if y[0]]
+
+            if not years:
+                from config import get_config_value
+                years = [int(get_config_value("DEFAULT_YEAR"))]
+
+            return sch_map, colleges, years
 
 
-def note_transaction_years(txns_or_years) -> None:
+def get_static_lookups(workspace: Optional[str] = None):
+    ws = normalize_workspace(workspace) if workspace is not None else get_current_workspace()
+    return _get_static_lookups_for_workspace(ws)
+
+
+get_static_lookups.cache_clear = _get_static_lookups_for_workspace.cache_clear
+get_static_lookups.cache_info = _get_static_lookups_for_workspace.cache_info
+
+
+def note_transaction_years(txns_or_years, workspace: Optional[str] = None) -> None:
     """Call after posting transactions instead of get_static_lookups.cache_clear().
 
     Postings only add transactions, and the only part of the cached lookups they
     can change is the list of years. So the cache (whose rebuild scans the whole
     transactions table) is cleared only when a year shows up that isn't listed."""
-    if get_static_lookups.cache_info().currsize == 0:
+    if _get_static_lookups_for_workspace.cache_info().currsize == 0:
         return
     years: set[int] = set()
     for t in txns_or_years or []:
@@ -731,6 +899,7 @@ def note_transaction_years(txns_or_years) -> None:
                 years.add(int(y))
         except (TypeError, ValueError):
             continue
-    _, _, cached_years = get_static_lookups()
+    ws = normalize_workspace(workspace) if workspace is not None else get_current_workspace()
+    _, _, cached_years = _get_static_lookups_for_workspace(ws)
     if years - set(cached_years):
-        get_static_lookups.cache_clear()
+        _get_static_lookups_for_workspace.cache_clear()

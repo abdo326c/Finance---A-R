@@ -10,6 +10,8 @@ interface SystemUserItem {
   email?: string;
   role: string;
   ar_role?: string;
+  pg_role?: string;
+  ug_role?: string;
   payments_role?: string;
   is_active: boolean;
   has_role?: boolean;
@@ -17,13 +19,14 @@ interface SystemUserItem {
   is_primary_admin?: boolean;
 }
 
-/** Admin → Manage Users: create users and set their A/R and Payments roles. */
+/** Admin → Manage Users: create users and set PG A/R, UG A/R, and Payments roles. */
 export default function UsersTab() {
   const { toast } = useToast();
   const [users, setUsers] = useState<SystemUserItem[]>([]);
   const [newUsername, setNewUsername] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  const [newArRole, setNewArRole] = useState('viewer');
+  const [newPgRole, setNewPgRole] = useState('viewer');
+  const [newUgRole, setNewUgRole] = useState('viewer');
   const [newPaymentsRole, setNewPaymentsRole] = useState('viewer');
 
   const fetchUsers = useCallback(async () => {
@@ -47,18 +50,20 @@ export default function UsersTab() {
 
   const handleUpdateUser = async (
     userId: string,
-    arRole: string,
+    pgRole: string,
+    ugRole: string,
     paymentsRole: string,
     isActive: boolean,
     password?: string
   ) => {
-    if (isActive && arRole === 'none' && paymentsRole === 'none') {
-      toast.warning('Assign at least one app role (Finance A/R or Payments) or deactivate the account.');
+    if (isActive && pgRole === 'none' && ugRole === 'none' && paymentsRole === 'none') {
+      toast.warning('Assign at least one app role (PG A/R, UG A/R, or Payments) or deactivate the account.');
       return;
     }
     try {
       await api.put(`/api/admin/users/${userId}`, {
-        ar_role: arRole,
+        pg_role: pgRole,
+        ug_role: ugRole,
         payments_role: paymentsRole,
         is_active: isActive,
         password: password || undefined
@@ -75,20 +80,22 @@ export default function UsersTab() {
       toast.warning("Email and Password required");
       return;
     }
-    if (newArRole === 'none' && newPaymentsRole === 'none') {
-      toast.warning('Assign at least one app role (Finance A/R or Payments).');
+    if (newPgRole === 'none' && newUgRole === 'none' && newPaymentsRole === 'none') {
+      toast.warning('Assign at least one app role (PG A/R, UG A/R, or Payments).');
       return;
     }
     try {
       await api.post('/api/admin/users', {
         username: newUsername,
         password: newPassword,
-        ar_role: newArRole,
+        pg_role: newPgRole,
+        ug_role: newUgRole,
         payments_role: newPaymentsRole
       });
       setNewUsername('');
       setNewPassword('');
-      setNewArRole('viewer');
+      setNewPgRole('viewer');
+      setNewUgRole('viewer');
       setNewPaymentsRole('viewer');
       toast.success('User created successfully');
       void fetchUsers();
@@ -103,7 +110,7 @@ export default function UsersTab() {
         <div className="alert-body">
           <Users size={15} />
           <span>
-            Users and per-app roles (<strong>Finance A/R Role</strong> &amp; <strong>Payments Role</strong>) are shared with Student Payments Database. Set either side to <strong>No Access</strong> to restrict a user to a single app; changes apply across both systems immediately.
+            Assign <strong>PG Role</strong> (Postgraduate), <strong>UG Role</strong> (Undergraduate), and <strong>Payments Role</strong> independently. Set any module to <strong>No Access</strong> to isolate a team member to a specific database.
           </span>
         </div>
       </div>
@@ -131,9 +138,9 @@ export default function UsersTab() {
               onChange={e => setNewPassword(e.target.value)}
             />
           </div>
-          <div className="form-group" style={{ maxWidth: '175px' }}>
-            <label>Finance A/R Role</label>
-            <select value={newArRole} onChange={e => setNewArRole(e.target.value)}>
+          <div className="form-group" style={{ maxWidth: '155px' }}>
+            <label>PG Role</label>
+            <select value={newPgRole} onChange={e => setNewPgRole(e.target.value)}>
               <option value="none">No Access</option>
               <option value="viewer">Viewer</option>
               <option value="operator">Operator</option>
@@ -141,7 +148,17 @@ export default function UsersTab() {
               <option value="admin">Admin</option>
             </select>
           </div>
-          <div className="form-group" style={{ maxWidth: '175px' }}>
+          <div className="form-group" style={{ maxWidth: '155px' }}>
+            <label>UG Role</label>
+            <select value={newUgRole} onChange={e => setNewUgRole(e.target.value)}>
+              <option value="none">No Access</option>
+              <option value="viewer">Viewer</option>
+              <option value="operator">Operator</option>
+              <option value="accountant">Accountant</option>
+              <option value="admin">Admin</option>
+            </select>
+          </div>
+          <div className="form-group" style={{ maxWidth: '155px' }}>
             <label>Payments Role</label>
             <select value={newPaymentsRole} onChange={e => setNewPaymentsRole(e.target.value)}>
               <option value="none">No Access</option>
@@ -159,12 +176,25 @@ export default function UsersTab() {
         <h3 className="card-title">Existing Users</h3>
         <div className="adm-users-grid">
           {users.map(u => {
-            const effAr = u.ar_role || (u.role === 'none' ? 'viewer' : u.role);
+            const baseAr = u.ar_role || (u.role === 'none' ? 'viewer' : u.role);
+            const effPg = u.pg_role || baseAr;
+            const effUg = u.ug_role || baseAr;
             const effPay = u.payments_role || (u.role === 'none' ? 'viewer' : u.role);
+            const hasPg = effPg !== 'none';
+            const hasUg = effUg !== 'none';
+            const hasPay = effPay !== 'none';
             const scopeBadge =
-              effAr === 'none' && effPay !== 'none'
+              !hasPg && !hasUg && hasPay
                 ? 'Payments Only'
-                : effPay === 'none' && effAr !== 'none'
+                : hasPg && !hasUg && !hasPay
+                ? 'PG Only'
+                : !hasPg && hasUg && !hasPay
+                ? 'UG Only'
+                : hasPg && !hasUg
+                ? 'PG + Payments'
+                : !hasPg && hasUg
+                ? 'UG + Payments'
+                : !hasPay
                 ? 'A/R Only'
                 : null;
             return (
@@ -189,11 +219,26 @@ export default function UsersTab() {
               <div className="stack-sm">
                 <div className="adm-role-split">
                   <div className="form-group">
-                    <label>Finance A/R Role</label>
+                    <label>PG Role</label>
                     <select
-                      value={effAr}
+                      value={effPg}
                       disabled={Boolean(u.is_primary_admin)}
-                      onChange={(e) => handleUpdateUser(u.id, e.target.value, effPay, u.is_active)}
+                      onChange={(e) => handleUpdateUser(u.id, e.target.value, effUg, effPay, u.is_active)}
+                    >
+                      <option value="none">No Access</option>
+                      <option value="viewer">Viewer</option>
+                      <option value="operator">Operator</option>
+                      <option value="accountant">Accountant</option>
+                      <option value="admin">Admin</option>
+                    </select>
+                  </div>
+
+                  <div className="form-group">
+                    <label>UG Role</label>
+                    <select
+                      value={effUg}
+                      disabled={Boolean(u.is_primary_admin)}
+                      onChange={(e) => handleUpdateUser(u.id, effPg, e.target.value, effPay, u.is_active)}
                     >
                       <option value="none">No Access</option>
                       <option value="viewer">Viewer</option>
@@ -208,7 +253,7 @@ export default function UsersTab() {
                     <select
                       value={effPay}
                       disabled={Boolean(u.is_primary_admin)}
-                      onChange={(e) => handleUpdateUser(u.id, effAr, e.target.value, u.is_active)}
+                      onChange={(e) => handleUpdateUser(u.id, effPg, effUg, e.target.value, u.is_active)}
                     >
                       <option value="none">No Access</option>
                       <option value="viewer">Viewer</option>
@@ -224,7 +269,7 @@ export default function UsersTab() {
                     type="checkbox"
                     checked={u.is_active}
                     disabled={Boolean(u.is_primary_admin)}
-                    onChange={(e) => handleUpdateUser(u.id, effAr, effPay, e.target.checked)}
+                    onChange={(e) => handleUpdateUser(u.id, effPg, effUg, effPay, e.target.checked)}
                   />
                   Account Active
                 </label>
@@ -239,7 +284,7 @@ export default function UsersTab() {
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') {
                           const val = (e.target as HTMLInputElement).value;
-                          if (val) handleUpdateUser(u.id, effAr, effPay, u.is_active, val);
+                          if (val) handleUpdateUser(u.id, effPg, effUg, effPay, u.is_active, val);
                         }
                       }}
                     />
@@ -248,7 +293,7 @@ export default function UsersTab() {
                       className="btn-secondary"
                       onClick={() => {
                         const val = (document.getElementById(`pwd-${u.id}`) as HTMLInputElement).value;
-                        if (val) handleUpdateUser(u.id, effAr, effPay, u.is_active, val);
+                        if (val) handleUpdateUser(u.id, effPg, effUg, effPay, u.is_active, val);
                       }}
                     >
                       Save

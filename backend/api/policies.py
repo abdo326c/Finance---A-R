@@ -34,6 +34,7 @@ from models import (
     StudentScholarship,
     Transaction,
     TuitionPricePolicy,
+    get_current_workspace,
     get_db,
     note_transaction_years,
     next_ref_block,
@@ -201,16 +202,21 @@ def upsert_pricing_policies(
             r = round(float(v), 2)
             return r if r > 0 else None
 
+        is_ug_policy = (get_current_workspace() == "ug") or (lvl_norm == "UG")
         existing = existing_map.get((col_key, lvl_norm, cohort_key))
         if existing:
             if "price_per_hr" in fields_set:
                 existing.price_per_hr = round(float(item.price_per_hr), 2) if item.price_per_hr and item.price_per_hr > 0 else 0.0
             if "price_per_hr_usd" in fields_set:
                 existing.price_per_hr_usd = _norm_opt(item.price_per_hr_usd)
-            if "remedial_price_per_hr" in fields_set:
-                existing.remedial_price_per_hr = _norm_opt(item.remedial_price_per_hr)
-            if "remedial_price_per_hr_usd" in fields_set:
-                existing.remedial_price_per_hr_usd = _norm_opt(item.remedial_price_per_hr_usd)
+            if is_ug_policy:
+                existing.remedial_price_per_hr = None
+                existing.remedial_price_per_hr_usd = None
+            else:
+                if "remedial_price_per_hr" in fields_set:
+                    existing.remedial_price_per_hr = _norm_opt(item.remedial_price_per_hr)
+                if "remedial_price_per_hr_usd" in fields_set:
+                    existing.remedial_price_per_hr_usd = _norm_opt(item.remedial_price_per_hr_usd)
             if "notes" in fields_set:
                 existing.notes = notes_val
             existing.updated_by = current_user.username
@@ -223,8 +229,8 @@ def upsert_pricing_policies(
                 cohort=cohort_key,
                 price_per_hr=round(float(item.price_per_hr), 2) if item.price_per_hr and item.price_per_hr > 0 else 0.0,
                 price_per_hr_usd=_norm_opt(item.price_per_hr_usd),
-                remedial_price_per_hr=_norm_opt(item.remedial_price_per_hr),
-                remedial_price_per_hr_usd=_norm_opt(item.remedial_price_per_hr_usd),
+                remedial_price_per_hr=None if is_ug_policy else _norm_opt(item.remedial_price_per_hr),
+                remedial_price_per_hr_usd=None if is_ug_policy else _norm_opt(item.remedial_price_per_hr_usd),
                 notes=notes_val,
                 updated_by=current_user.username,
                 updated_at=now_utc,

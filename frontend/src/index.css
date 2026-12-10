@@ -28,6 +28,7 @@
 
   --accent-color: #d95216;
   --accent-bg: rgba(194, 65, 12, 0.14);
+  --workspace-accent: #d95216;
 
   /* Typography */
   --text-main: #f4f5f7;
@@ -119,6 +120,7 @@
 
   --accent-color: #7c2d12;
   --accent-bg: rgba(154, 52, 18, 0.11);
+  --workspace-accent: #9a3412;
 
   --text-main: #09090b;
   --text-primary: #09090b;
@@ -151,6 +153,83 @@
 .light textarea::placeholder {
   color: #52525b;
   opacity: 1;
+}
+
+/* ==========================================================================
+   UNDERGRADUATE (UG) WORKSPACE THEME — Cool Slate & Deep Ocean Teal
+   Visually distinct from PG (Warm Ivory / Charcoal & Burnt Copper)
+   ========================================================================== */
+
+:root[data-workspace="ug"],
+[data-workspace="ug"].dark {
+  --bg-canvas: #070d17;
+  --bg-sidebar: #0b1424;
+  --bg-topbar: rgba(11, 20, 36, 0.88);
+  --bg-card: #101b2e;
+  --bg-card-hover: #16243d;
+  --bg-elevated: #192a46;
+  --bg-subtle: #0d1626;
+  --bg-input: #08101c;
+
+  --primary: #0d9488;
+  --primary-hover: #14b8a6;
+  --primary-ink: #ffffff;
+  --primary-glow: rgba(20, 184, 166, 0.24);
+  --primary-soft: rgba(20, 184, 166, 0.15);
+  --primary-border: rgba(45, 212, 191, 0.38);
+
+  --accent-color: #14b8a6;
+  --accent-bg: rgba(20, 184, 166, 0.14);
+  --workspace-accent: #14b8a6;
+
+  --border-color: rgba(148, 163, 184, 0.13);
+  --border-strong: rgba(148, 163, 184, 0.24);
+}
+
+:root.light[data-workspace="ug"],
+.light[data-workspace="ug"] {
+  --bg-canvas: #eef3f9;
+  --bg-sidebar: #e1eaf4;
+  --bg-topbar: rgba(238, 243, 249, 0.94);
+  --bg-card: #ffffff;
+  --bg-card-hover: #f0f5fb;
+  --bg-elevated: #f8fbff;
+  --bg-subtle: #e7eff8;
+  --bg-input: #f8fafc;
+
+  --primary: #0f766e;
+  --primary-hover: #115e59;
+  --primary-ink: #ffffff;
+  --primary-glow: rgba(15, 118, 110, 0.18);
+  --primary-soft: rgba(15, 118, 110, 0.11);
+  --primary-border: rgba(15, 118, 110, 0.34);
+
+  --accent-color: #0f766e;
+  --accent-bg: rgba(15, 118, 110, 0.11);
+  --workspace-accent: #0f766e;
+
+  --text-main: #0f172a;
+  --text-primary: #0f172a;
+  --text-secondary: #1e293b;
+  --text-muted: #475569;
+
+  --border-color: #c7d5e5;
+  --border-strong: #9eb4cc;
+
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 16px -8px rgba(15, 23, 42, 0.09);
+  --shadow-modal: 0 24px 48px -12px rgba(15, 23, 42, 0.2);
+}
+
+.workspace-accent-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--workspace-accent);
+  z-index: 10001;
+  pointer-events: none;
+  transition: background-color 0.2s ease;
 }
 
 /* Reset & Base Typography (14px Studio Scale) */
