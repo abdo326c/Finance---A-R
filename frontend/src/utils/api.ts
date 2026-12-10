@@ -1,7 +1,22 @@
 import axios, { type AxiosRequestConfig } from 'axios';
 
-export const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000';
+/**
+ * The app calls the API on its own origin: Vercel proxies /api to Cloud Run
+ * (and Vite does the same in development), so the httpOnly session cookie is
+ * first-party and page scripts never hold the token.
+ *
+ * Vercel's proxy gives up after 120 seconds, so calls allowed to run longer
+ * (bulk uploads and the like, see BULK_TIMEOUT_MS) go straight to Cloud Run
+ * at DIRECT_API_BASE_URL with a 10-minute ticket kept only in memory.
+ */
+export const DIRECT_API_BASE_URL: string =
+  import.meta.env.VITE_API_BASE_URL || (import.meta.env.DEV ? 'http://127.0.0.1:8000' : '');
+
+/** Longer than this and a request skips the proxy (Vercel's limit is 120 s). */
+export const PROXY_TIMEOUT_MS = 110_000;
+
+/** Local markers of the signed-in user (no secrets: the token is in the cookie). */
+export const SESSION_KEYS = ['session_expires_at', 'user_role', 'payments_role', 'username', 'token'] as const;
 
 const RETRY_DELAYS_MS = [200, 600, 1400];
 const WRITE_RETRY_DELAYS_MS = [350, 800, 1600];
@@ -28,16 +43,41 @@ function buildCacheKey(url: string, config?: AxiosRequestConfig): string {
 export const BULK_TIMEOUT_MS = 300_000;
 
 export const api = axios.create({
-  baseURL: API_BASE_URL,
+  baseURL: '',
   timeout: 30_000,
 });
 
-api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('token');
+let directTicket: { value: string; expiresAt: number } | null = null;
+let directTicketRequest: Promise<string> | null = null;
+
+export function forgetDirectTicket(): void {
+  directTicket = null;
+  directTicketRequest = null;
+}
+
+async function getDirectTicket(): Promise<string> {
+  if (directTicket && directTicket.expiresAt - 60_000 > Date.now()) return directTicket.value;
+  if (!directTicketRequest) {
+    directTicketRequest = api
+      .post<{ ticket: string; expires_in: number }>('/api/auth/direct-ticket', undefined, { timeout: 15_000 })
+      .then((res) => {
+        directTicket = { value: res.data.ticket, expiresAt: Date.now() + res.data.expires_in * 1000 };
+        return res.data.ticket;
+      })
+      .finally(() => {
+        directTicketRequest = null;
+      });
+  }
+  return directTicketRequest;
+}
+
+api.interceptors.request.use(async (config) => {
   config.headers = config.headers ?? {};
   config.headers['X-AR-Client'] = '1';
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`;
+  const isLong = (config.timeout ?? 0) > PROXY_TIMEOUT_MS;
+  if (isLong && DIRECT_API_BASE_URL && !config.url?.startsWith('http')) {
+    config.baseURL = DIRECT_API_BASE_URL;
+    config.headers.Authorization = `Bearer ${await getDirectTicket()}`;
   }
   return config;
 });
@@ -61,9 +101,8 @@ api.interceptors.response.use(
 
     if (error.response?.status === 401) {
       clearApiCache();
-      localStorage.removeItem('token');
-      localStorage.removeItem('user_role');
-      localStorage.removeItem('username');
+      forgetDirectTicket();
+      SESSION_KEYS.forEach((k) => localStorage.removeItem(k));
       if (window.location.pathname !== '/login') {
         window.location.href = '/login';
       }

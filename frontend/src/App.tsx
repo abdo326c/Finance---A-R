@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import ErrorBoundary from './components/ErrorBoundary';
 import Login from './pages/Login';
 import Sidebar from './components/Sidebar';
 import Topbar from './components/Topbar';
@@ -35,6 +36,7 @@ const PageLoader = () => (
 const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
 const AppLayout = ({ children }: { children: React.ReactNode }) => {
+  const { pathname } = useLocation();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(
     () => localStorage.getItem('nu-ar-sidebar-collapsed') === 'true'
   );
@@ -119,7 +121,9 @@ const AppLayout = ({ children }: { children: React.ReactNode }) => {
       <div className="workspace-column">
         <Topbar onToggleSidebar={handleToggleSidebar} />
         <main className="main-content">
-          <Suspense fallback={<PageLoader />}>{children}</Suspense>
+          <ErrorBoundary resetKey={pathname}>
+            <Suspense fallback={<PageLoader />}>{children}</Suspense>
+          </ErrorBoundary>
         </main>
       </div>
     </div>

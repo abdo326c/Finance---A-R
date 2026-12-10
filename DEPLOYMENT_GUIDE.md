@@ -59,6 +59,7 @@ This guide covers the zero-cost deployment stack for the Finance A/R system usin
    - `FAWRY_APP_URL` = `https://your-fawry-query-app.vercel.app` *(Fawry Query URL for the topbar switcher & student deep links)*
    - `JWT_SECRET` = *(a long random secret string)*
    - `CORS_ORIGINS` = `https://your-vercel-app.vercel.app,http://localhost:5173`
+   - `ORIGIN_SECRET` = *(a long random value, e.g. `openssl rand -hex 32`; the same value goes on Vercel in Step 3)*
    - `SEED_ADMIN_PW` / `SEED_EDITOR_PW` = *(only used in local SQLite mode when `AUTH_TURSO_DATABASE_URL` is unset)*
 6. Click **Create**. Wait a couple of minutes for Cloud Build to build and start the container, then copy your new Cloud Run URL (e.g. `https://finance-ar-api-xxxx-ew.a.run.app`).
 
@@ -68,7 +69,16 @@ This guide covers the zero-cost deployment stack for the Finance A/R system usin
 
 1. Go to [Vercel.com](https://vercel.com) -> **Add New...** -> **Project** and import the repository.
 2. Set **Root Directory** to `frontend`.
-3. Add **Environment Variable**:
-   - `VITE_API_BASE_URL` = `https://finance-ar-api-xxxx-ew.a.run.app` *(your Cloud Run URL from Step 2, without a trailing slash)*
-4. Click **Deploy**.
-5. Once Vercel gives you your live website URL (e.g. `https://your-app.vercel.app`), make sure `CORS_ORIGINS` on Cloud Run includes that exact URL (**Edit & deploy new revision** in Cloud Run if you change it).
+3. Add **Environment Variables**:
+   - `VITE_API_BASE_URL` = `https://finance-ar-api-xxxx-ew.a.run.app` *(your Cloud Run URL from Step 2, without a trailing slash; used only for long calls such as bulk uploads, which go straight to Cloud Run)*
+   - `ORIGIN_SECRET` = *(the same value as `ORIGIN_SECRET` on Cloud Run)*
+4. In `frontend/vercel.json`, set the `/api/(.*)` route's `dest` to your Cloud Run host (already set to this project's Cloud Run host; change it if the service moves). The app calls `/api/...` on its own domain and Vercel proxies it to Cloud Run, so the sign-in cookie is first-party. Vercel stops waiting after 120 seconds, which is why longer calls skip the proxy.
+5. Click **Deploy**.
+6. Once Vercel gives you your live website URL (e.g. `https://your-app.vercel.app`), make sure `CORS_ORIGINS` on Cloud Run includes that exact URL (**Edit & deploy new revision** in Cloud Run if you change it). Direct calls for bulk uploads still need it.
+
+### How sign-in works
+
+- Signing in sets an httpOnly `ar_session` cookie (path `/api`, SameSite=Strict, Secure on https). Page scripts never see the token; the browser keeps only the expiry time and role names.
+- Requests that use the cookie must also send `X-AR-Client: 1` (the app always does). Another site can't add that header without a CORS preflight, which the API refuses.
+- Bulk uploads, PowerCampus, Fawry Live Sync, recalculation and the registration upload fetch a 10-minute ticket from `/api/auth/direct-ticket` and send it as a Bearer token straight to Cloud Run.
+- Before the first deploy, try it on a Vercel **preview** deployment: sign in, open a few pages, run one bulk upload, and sign out.

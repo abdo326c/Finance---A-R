@@ -560,94 +560,11 @@ Index("ux_tuition_policy_yr_col_lvl_coh", TuitionPricePolicy.academic_year, Tuit
 Index("ix_tuition_policy_yr", TuitionPricePolicy.academic_year)
 
 
-# ── Dynamic Schema Migrations & Init ──────────
+# ── Schema migrations & init ──────────────────
 def run_migrations():
-    from sqlalchemy import inspect
-    try:
-        inspector = inspect(engine)
-        table_names = inspector.get_table_names()
-
-        if "system_users" in table_names:
-            user_cols = [c["name"] for c in inspector.get_columns("system_users")]
-            with engine.begin() as conn:
-                col_type = "TIMESTAMP WITH TIME ZONE" if "postgres" in DB_URL else "DATETIME"
-                bool_type = "BOOLEAN"
-                if "password_changed_at" not in user_cols:
-                    conn.execute(text(f"ALTER TABLE system_users ADD COLUMN password_changed_at {col_type} DEFAULT CURRENT_TIMESTAMP"))
-                if "is_active" not in user_cols:
-                    conn.execute(text(f"ALTER TABLE system_users ADD COLUMN is_active {bool_type} DEFAULT TRUE"))
-                if "token_version" not in user_cols:
-                    conn.execute(text("ALTER TABLE system_users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0"))
-                    
-        if "students" in table_names:
-            student_cols = [c["name"] for c in inspector.get_columns("students")]
-            with engine.begin() as conn:
-                for col_name in ("level", "arabic_name", "personal_email", "guardian_name", "guardian_mobile"):
-                    if col_name not in student_cols:
-                        conn.execute(text(f"ALTER TABLE students ADD COLUMN {col_name} VARCHAR NULL"))
-                if "use_custom_rate" not in student_cols:
-                    conn.execute(text("ALTER TABLE students ADD COLUMN use_custom_rate BOOLEAN DEFAULT FALSE"))
-                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_student_level ON students (level)"))
-
-        if "student_scholarships" in table_names:
-            columns = [c["name"] for c in inspector.get_columns("student_scholarships")]
-            if "internal_note" not in columns:
-                with engine.begin() as conn:
-                    conn.execute(text("ALTER TABLE student_scholarships ADD COLUMN internal_note VARCHAR(1000) NULL"))
-                    
-        if "transactions" in table_names:
-            tx_cols = [c["name"] for c in inspector.get_columns("transactions")]
-            with engine.begin() as conn:
-                if "pc_charge_credit_number" not in tx_cols:
-                    conn.execute(text("ALTER TABLE transactions ADD COLUMN pc_charge_credit_number VARCHAR NULL"))
-                if "pc_receipt_number" not in tx_cols:
-                    conn.execute(text("ALTER TABLE transactions ADD COLUMN pc_receipt_number VARCHAR NULL"))
-                if "remedial_hours_change" not in tx_cols:
-                    conn.execute(text("ALTER TABLE transactions ADD COLUMN remedial_hours_change FLOAT DEFAULT 0"))
-                if "currency" not in tx_cols:
-                    conn.execute(text("ALTER TABLE transactions ADD COLUMN currency VARCHAR(3) NOT NULL DEFAULT 'EGP'"))
-
-        if "tuition_price_policies" in table_names:
-            pol_cols = [c["name"] for c in inspector.get_columns("tuition_price_policies")]
-            with engine.begin() as conn:
-                for col_name in ("price_per_hr_usd", "remedial_price_per_hr", "remedial_price_per_hr_usd"):
-                    if col_name not in pol_cols:
-                        conn.execute(text(f"ALTER TABLE tuition_price_policies ADD COLUMN {col_name} FLOAT NULL"))
-                if "cohort" not in pol_cols:
-                    conn.execute(text("ALTER TABLE tuition_price_policies ADD COLUMN cohort VARCHAR NOT NULL DEFAULT 'ALL'"))
-                conn.execute(text("DROP INDEX IF EXISTS ux_tuition_policy_yr_col_lvl"))
-                conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ux_tuition_policy_yr_col_lvl_coh ON tuition_price_policies (academic_year, college, level, cohort)"))
-
-        if "system_configs" in table_names:
-            with engine.begin() as conn:
-                row = conn.execute(text("SELECT value FROM system_configs WHERE key = 'VALID_COLLEGES'")).fetchone()
-                if row and row[0]:
-                    import json as _json
-                    try:
-                        cols_list = _json.loads(row[0])
-                        if isinstance(cols_list, list) and "ENG" in cols_list and "EEE" not in cols_list:
-                            if "MOT" in cols_list:
-                                cols_list.insert(cols_list.index("MOT") + 1, "EEE")
-                            elif "UNASSIGNED" in cols_list:
-                                cols_list.insert(cols_list.index("UNASSIGNED"), "EEE")
-                            else:
-                                cols_list.append("EEE")
-                            conn.execute(
-                                text("UPDATE system_configs SET value = :val WHERE key = 'VALID_COLLEGES'"),
-                                {"val": _json.dumps(cols_list)},
-                            )
-                    except Exception:
-                        pass
-            
-            # Enable pg_trgm for fast ILIKE searches (if PostgreSQL)
-            if "postgres" in DB_URL:
-                with engine.begin() as conn:
-                    conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm;"))
-                    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_student_name_trgm ON students USING gin (name gin_trgm_ops);"))
-                    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_student_email_trgm ON students USING gin (email gin_trgm_ops);"))
-            
-    except Exception as e:
-        print(f"Note: Database auto-migration alert: {e}")
+    """Apply the numbered steps in schema_migrations.py that this database lacks."""
+    from schema_migrations import apply_migrations
+    apply_migrations(engine)
 
 
 def _ensure_declared_indexes():

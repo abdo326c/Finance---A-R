@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useDeferredValue } from 'react';
-import { FileBarChart, Download, Settings, ChevronDown, ChevronUp } from 'lucide-react';
+import { FileBarChart, Download, Settings, ChevronDown, ChevronUp, AlertTriangle } from 'lucide-react';
 import './Reports.css';
 import { api } from '../utils/api';
 import { useLookups } from '../context/useLookups';
@@ -17,11 +17,22 @@ const FORMATS = [
 type ReportCell = string | number | boolean | null | undefined;
 type ReportRow = Record<string, ReportCell>;
 
+interface ReportResponse {
+  columns: string[];
+  data: ReportRow[];
+  /** Rows in the whole report; more than data.length when the view is capped. */
+  total_rows?: number;
+  truncated?: boolean;
+  row_limit?: number;
+  /** EGP totals over every row, sent when the view is capped. */
+  totals?: Record<string, number>;
+}
+
 export default function Reports() {
   const { lookups } = useLookups();
   const { toast } = useToast();
   const [loading, setLoading] = useState(false);
-  const [reportData, setReportData] = useState<{ columns: string[], data: ReportRow[] }>({ columns: [], data: [] });
+  const [reportData, setReportData] = useState<ReportResponse>({ columns: [], data: [] });
   const [hasGenerated, setHasGenerated] = useState(false);
   const [configOpen, setConfigOpen] = useState(true);
 
@@ -84,7 +95,7 @@ export default function Reports() {
     setHasGenerated(true);
     
     try {
-      const response = await api.get('/api/reports/generate', {
+      const response = await api.get<ReportResponse>('/api/reports/generate', {
         params: buildParams(),
         paramsSerializer: serializeParams,
       });
@@ -359,13 +370,32 @@ export default function Reports() {
                 </div>
                 <div className="telemetry-metric">
                   <span className="telemetry-label">Rows Matched</span>
-                  <span className="telemetry-value numeric">{totalRows.toLocaleString()}</span>
+                  <span className="telemetry-value numeric">
+                    {totalRows.toLocaleString()}
+                    {reportData.truncated && ` of ${(reportData.total_rows ?? 0).toLocaleString()}`}
+                  </span>
                 </div>
               </div>
               <button type="button" onClick={downloadExcel} className="btn-teal-soft btn-sm">
                 <Download size={14} /> Export Excel
               </button>
             </div>
+
+            {reportData.truncated && (
+              <div className="alert alert-warning" role="status" style={{ margin: '12px 20px' }}>
+                <div className="alert-body">
+                  <AlertTriangle size={16} />
+                  <span>
+                    Showing the first {(reportData.row_limit ?? reportData.data.length).toLocaleString()} of{' '}
+                    {(reportData.total_rows ?? 0).toLocaleString()} rows. Column filters and sorting apply to these rows only.
+                    {reportData.totals && Object.keys(reportData.totals).length > 0 && (
+                      <> All rows: {Object.entries(reportData.totals).map(([k, v]) => `${k} ${formatValue(k, v)}`).join(' · ')}.</>
+                    )}{' '}
+                    Narrow the filters, or use Export Excel for every row.
+                  </span>
+                </div>
+              </div>
+            )}
 
             <div className="table-wrapper rep-table-scroll">
               <table className="data-table">

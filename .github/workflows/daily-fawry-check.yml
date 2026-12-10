@@ -1,0 +1,51 @@
+name: Daily Fawry check
+
+# Every morning, check that the last 30 days of settled Fawry Tuition payments
+# (except the newest 3 days) are all posted in A/R, and that no linked payment
+# has vanished from Fawry. A failed run makes GitHub email the repository's
+# watchers. Details are on the Reconciliation page; this log shows counts only.
+#
+# Setup:
+#   1. Cloud Run: set the env var DAILY_CHECK_TOKEN to a long random value.
+#   2. GitHub: Settings -> Secrets and variables -> Actions
+#        - secret   DAILY_CHECK_TOKEN = the same value
+#        - variable API_BASE_URL      = the Cloud Run URL, e.g. https://xxx.run.app
+# Until both are set, the run is skipped with a note.
+
+on:
+  schedule:
+    - cron: "0 5 * * *"   # 07:00 Cairo
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      API_BASE_URL: ${{ vars.API_BASE_URL }}
+      CHECK_TOKEN: ${{ secrets.DAILY_CHECK_TOKEN }}
+    steps:
+      - name: Compare Fawry with A/R
+        run: |
+          if [ -z "$API_BASE_URL" ] || [ -z "$CHECK_TOKEN" ]; then
+            echo "::notice::API_BASE_URL or DAILY_CHECK_TOKEN is not set; skipping."
+            exit 0
+          fi
+          curl -fsS --retry 2 --retry-delay 20 --max-time 120 \
+            -H "X-Check-Token: $CHECK_TOKEN" \
+            "${API_BASE_URL%/}/api/reconciliation/daily-check/scheduled" -o result.json
+          python3 - <<'PY'
+          import json, sys
+          r = json.load(open("result.json"))
+          print(f"Window {r['start_date']} to {r['end_date']} ({r['mapping']}, settled)")
+          print(f"Fawry payments: {r['fawry_count']}")
+          print(f"Not posted in A/R: {r['unposted_count']} on {len(r['unposted_days'])} day(s)")
+          print(f"Linked payments gone from Fawry: {r['vanished_count']} of {r['links_checked']}")
+          print(f"Without a numeric student ID: {r['no_student_id_count']}")
+          if not r["ok"]:
+              print("::error::Fawry and A/R disagree. Open Reconciliation in the A/R app for the days and payments.")
+              sys.exit(1)
+          PY

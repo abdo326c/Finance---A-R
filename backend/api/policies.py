@@ -590,7 +590,8 @@ def recalculate_term_from_policy(
     }
 
 
-@router.get("/")
+@router.get("")  # also without the slash: a redirect would lose the session cookie behind the proxy
+@router.get("/", include_in_schema=False)
 def get_documents(academic_year: str = None, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
     query = db.query(PolicyDocument).options(defer(PolicyDocument.file_data))
     if academic_year:

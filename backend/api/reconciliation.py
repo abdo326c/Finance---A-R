@@ -1,11 +1,13 @@
+import hmac
 import io
 import datetime
 import logging
+import os
 import pandas as pd
 import polars as pl
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Header, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import func, case, and_
 
@@ -14,6 +16,7 @@ from api.auth import get_current_user, require_editor
 import fawry_bridge
 from linked_payments import get_linked_payments
 from concurrency import in_background
+import fawry_daily_check
 from security import read_upload_bounded
 
 logger = logging.getLogger(__name__)
@@ -366,6 +369,47 @@ def missing_fawry_payments(current_user = Depends(get_current_user), db: Session
             "fawry_status": statuses.get(l.fawry_ref, "Not in Fawry any more"),
         })
     return {"count": len(items), "items": items, "links_checked": len(links)}
+
+
+def _daily_check(db: Session, as_of: Optional[datetime.date], days: int, grace_days: int) -> dict:
+    try:
+        return fawry_daily_check.run_check(db, today=as_of, days=days, grace_days=grace_days)
+    except Exception as exc:
+        logger.exception("Fawry daily check failed")
+        raise HTTPException(
+            status_code=503,
+            detail="Student Payments Database is unavailable, so the Fawry check can't run. Please retry.",
+        ) from exc
+
+
+@router.get("/daily-check")
+def fawry_daily_check_report(
+    as_of: Optional[datetime.date] = None,
+    days: int = Query(fawry_daily_check.DEFAULT_DAYS, ge=1, le=fawry_daily_check.MAX_DAYS),
+    grace_days: int = Query(fawry_daily_check.DEFAULT_GRACE_DAYS, ge=0, le=30),
+    current_user = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Per payment day: settled Fawry Tuition payments vs the ones posted to A/R."""
+    return _daily_check(db, as_of, days, grace_days)
+
+
+@router.get("/daily-check/scheduled", include_in_schema=False)
+def fawry_daily_check_scheduled(
+    x_check_token: str = Header("", alias="X-Check-Token"),
+    db: Session = Depends(get_db),
+):
+    """The same check for the scheduled GitHub workflow, which has no user login.
+
+    Needs DAILY_CHECK_TOKEN set on the server and sent as X-Check-Token. Returns
+    totals and counts only (no student data), since CI logs print it."""
+    expected = os.getenv("DAILY_CHECK_TOKEN", "").strip()
+    if not expected:
+        raise HTTPException(status_code=404, detail="Not Found")
+    if not hmac.compare_digest(x_check_token.strip().encode(), expected.encode()):
+        raise HTTPException(status_code=401, detail="Invalid check token")
+    result = _daily_check(db, None, fawry_daily_check.DEFAULT_DAYS, fawry_daily_check.DEFAULT_GRACE_DAYS)
+    return {k: v for k, v in result.items() if k != "days"}
 
 
 class DisputeRequest(BaseModel):

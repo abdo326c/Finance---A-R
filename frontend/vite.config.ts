@@ -4,6 +4,13 @@ import react from '@vitejs/plugin-react';
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react()],
+  // Same origin as production (where Vercel proxies /api to Cloud Run), so the
+  // session cookie behaves the same in development.
+  server: {
+    proxy: {
+      '/api': { target: process.env.VITE_DEV_API_TARGET || 'http://127.0.0.1:8000', changeOrigin: true },
+    },
+  },
   build: {
     target: 'es2022',
     rollupOptions: {

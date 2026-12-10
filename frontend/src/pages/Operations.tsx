@@ -124,7 +124,25 @@ export default function Operations() {
       setFlashMsg({ type: 'error', text: "Please enter a valid Student ID." });
       return;
     }
-    
+    const amountError = (() => {
+      const positive = (v: number | '') => v !== '' && Number.isFinite(Number(v)) && Number(v) > 0;
+      if (action === "Payment Receipt" && !positive(amountPaid)) return "Payment amount must be greater than zero.";
+      if (action === "Other Fees" && !positive(feeAmount)) return "Fee amount must be greater than zero.";
+      if (action === "Invoice" && !positive(regHours)) return "Registered hours must be greater than zero.";
+      if (action === "Credit Hours Adjustment" && (hoursDelta === '' || Number(hoursDelta) === 0)) return "Hours change cannot be zero.";
+      if (action === "General Adjustment") {
+        const dr = Number(debit) || 0;
+        const cr = Number(credit) || 0;
+        if (dr < 0 || cr < 0) return "Debit and credit cannot be negative.";
+        if (dr === 0 && cr === 0) return "Enter a debit or a credit amount.";
+      }
+      return null;
+    })();
+    if (amountError) {
+      setFlashMsg({ type: 'error', text: amountError });
+      return;
+    }
+
     setSubmitting(true);
     setFlashMsg(null);
     

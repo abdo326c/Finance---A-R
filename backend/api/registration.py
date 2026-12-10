@@ -109,7 +109,8 @@ def lookup_student_for_registration(
     }
 
 
-@router.post("/")
+@router.post("")  # also without the slash: a redirect would lose the session cookie behind the proxy
+@router.post("/", include_in_schema=False)
 def register_student(req: RegisterStudentRequest, current_user = Depends(require_editor), db: Session = Depends(get_db)):
     if req.id <= 0:
         raise HTTPException(status_code=400, detail="Student ID must be a positive number")

@@ -68,7 +68,8 @@ def get_db_config_list(db: Session, key: str, default_list: List[str]) -> List[s
     return default_list
 
 
-@router.get("/")
+@router.get("")  # also without the slash: a redirect would lose the session cookie behind the proxy
+@router.get("/", include_in_schema=False)
 def get_lookups(current_user=Depends(get_current_user), db: Session = Depends(get_db)):
     sch_map, db_colleges, db_years = with_db_retry(get_static_lookups)
 

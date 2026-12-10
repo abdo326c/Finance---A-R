@@ -417,13 +417,19 @@ def bill_sponsor_shares(sponsor_id: int, body: BillSharesBody, current_user=Depe
     return {"posted_count": len(refs), "references": refs, "totals": totals}
 
 
+def _require_student(db: Session, student_id: int) -> Student:
+    """The student, from A/R or (as a stub) from the Fawry directory; 404 if neither has it."""
+    stu = db.get(Student, student_id) or fawry_bridge.ensure_ar_student_stub(db, student_id)
+    if stu is None:
+        raise HTTPException(status_code=404, detail=f"Student {student_id} not found.")
+    return stu
+
+
 @router.post("/{sponsor_id}/charges")
 def post_sponsor_charge(sponsor_id: int, body: ChargeBody, current_user=Depends(require_accountant),
                         db: Session = Depends(get_db)):
     sp = _get_sponsor(db, sponsor_id)
-    stu = db.get(Student, body.student_id) or fawry_bridge.ensure_ar_student_stub(db, body.student_id)
-    if stu is None:
-        raise HTTPException(status_code=404, detail=f"Student {body.student_id} not found.")
+    stu = _require_student(db, body.student_id)
     refs = _post(db, sp, current_user.username, [{
         "student_id": body.student_id,
         "description": body.description or f"Tuition - {stu.name or body.student_id} - {body.term} {body.academic_year}",
@@ -437,6 +443,8 @@ def post_sponsor_charge(sponsor_id: int, body: ChargeBody, current_user=Depends(
 def post_sponsor_payment(sponsor_id: int, body: PaymentBody, current_user=Depends(require_accountant),
                          db: Session = Depends(get_db)):
     sp = _get_sponsor(db, sponsor_id)
+    if body.student_id is not None:
+        _require_student(db, body.student_id)
     refs = _post(db, sp, current_user.username, [{
         "student_id": body.student_id,
         "description": body.description or f"Payment from {sp.name}",
@@ -453,6 +461,8 @@ def post_sponsor_adjustment(sponsor_id: int, body: AdjustmentBody, current_user=
     sp = _get_sponsor(db, sponsor_id)
     if round_money(body.amount) == 0:
         raise HTTPException(status_code=400, detail="Amount cannot be zero.")
+    if body.student_id is not None:
+        _require_student(db, body.student_id)
     amt = round_money(abs(body.amount))
     refs = _post(db, sp, current_user.username, [{
         "student_id": body.student_id, "description": body.description,

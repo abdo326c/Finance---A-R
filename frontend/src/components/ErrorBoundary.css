@@ -1,0 +1,48 @@
+.error-boundary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 50vh;
+  padding: 2rem 1rem;
+}
+
+.error-boundary-full {
+  min-height: 100vh;
+  background: var(--bg-color, #0b0d12);
+}
+
+.error-boundary-card {
+  max-width: 440px;
+  width: 100%;
+  padding: 1.6rem 1.5rem;
+  border-radius: 12px;
+  border: 1px solid var(--border-color, #2a2f3a);
+  background: var(--bg-card, #151922);
+  color: var(--text-main, #e8eaee);
+  text-align: center;
+}
+
+.error-boundary-card h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1.05rem;
+}
+
+.error-boundary-card p {
+  margin: 0 0 1.1rem;
+  font-size: 0.86rem;
+  color: var(--text-muted, #9aa1ad);
+}
+
+.error-boundary-actions {
+  display: flex;
+  gap: 0.6rem;
+  justify-content: center;
+}
+
+.error-boundary-detail {
+  display: block;
+  margin-top: 1rem;
+  font-size: 0.72rem;
+  color: var(--text-muted, #9aa1ad);
+  word-break: break-word;
+}

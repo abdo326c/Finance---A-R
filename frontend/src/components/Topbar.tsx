@@ -19,7 +19,7 @@ import {
 import { useTheme } from '../context/useTheme';
 import { useToast } from '../context/useToast';
 import { useLookups } from '../context/useLookups';
-import { formatRoleLabel, getUserRole, hasPaymentsAccess, isAdmin as checkIsAdmin, isEditorOrAdmin, logoutSession } from '../utils/auth';
+import { COOKIE_SESSION_HEADERS, formatRoleLabel, getUserRole, hasPaymentsAccess, isAdmin as checkIsAdmin, isEditorOrAdmin, logoutSession, storeSession, type SessionResponse } from '../utils/auth';
 import { switchToFawryApp } from '../utils/sso';
 import { api } from '../utils/api';
 import { getApiErrorMessage } from '../utils/apiError';
@@ -211,13 +211,14 @@ export default function Topbar({
     }
     setSavingPw(true);
     try {
-      const res = await api.post<{ access_token?: string }>('/api/auth/change-password', {
+      const res = await api.post<SessionResponse>('/api/auth/change-password', {
         username,
         current_password: curPw,
         new_password: newPw,
-      });
-      if (res.data?.access_token) {
-        localStorage.setItem('token', res.data.access_token);
+      }, { headers: COOKIE_SESSION_HEADERS });
+      // The password change signs out every session, so keep this one on the new cookie
+      if (res.data?.expires_at) {
+        storeSession(res.data);
       }
       toast.success('Password updated. All other sessions have been signed out.');
       setCurPw('');

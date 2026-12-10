@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import axios from 'axios';
 import { useSearchParams } from 'react-router-dom';
 import { ArrowUpRight, Search, Download, FileText } from 'lucide-react';
@@ -11,6 +11,7 @@ import { hasPaymentsAccess } from '../utils/auth';
 import { getApiErrorMessage } from '../utils/apiError';
 import StudentAutocomplete from '../components/StudentAutocomplete';
 import PageHeader from '../components/PageHeader';
+import { splitByCurrency } from '../utils/statementSections';
 
 interface Transaction {
   "Student ID": number;
@@ -151,6 +152,21 @@ export default function StudentStatement() {
     } catch {
       return `${currency} ${value.toFixed(2)}`;
     }
+  };
+
+  const sections = useMemo(
+    () => splitByCurrency(transactions, currencyTotals.map(ct => ct.currency)),
+    [transactions, currencyTotals],
+  );
+  const mixedCurrencies = sections.length > 1;
+  // A running balance only means something on one student's statement.
+  const showBalance = Boolean(sid);
+  const columnCount = showBalance ? 8 : 7;
+
+  const formatBalance = (value: number, currency: string) => {
+    const tone = balanceToneOf(value);
+    if (tone === 'settled') return formatCurrency(0, currency);
+    return tone === 'credit' ? `${formatCurrency(Math.abs(value), currency)} CR` : formatCurrency(value, currency);
   };
 
   const getTypeDot = (type: string) => {
@@ -300,38 +316,64 @@ export default function StudentStatement() {
                     <th>Description</th>
                     <th className="num-col">Debit</th>
                     <th className="num-col">Credit</th>
+                    {showBalance && <th className="num-col">Balance</th>}
                   </tr>
                 </thead>
-                <tbody>
-                  {transactions.map((t, idx) => (
-                    <tr key={idx}>
-                      <td className="numeric">{t.Date}</td>
-                      <td className="numeric"><strong>{t['Ref No']}</strong></td>
-                      <td>{t.Term} {t.Year}</td>
-                      <td><span className="badge badge-neutral"><span className={`kpi-dot ${getTypeDot(t.Type)}`} />{t.Type}</span></td>
-                      <td>{t.Description}</td>
-                      <td className={`num-col numeric ${t.Debit > 0 ? 'soa-amount' : 'text-muted'}`}>
-                        {t.Debit > 0 ? formatCurrency(t.Debit, t.Currency) : '—'}
-                      </td>
-                      <td className={`num-col numeric ${t.Credit > 0 ? 'soa-amount' : 'text-muted'}`}>
-                        {t.Credit > 0 ? formatCurrency(t.Credit, t.Currency) : '—'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-                {sid && (
-                  <tfoot>
-                    {currencyTotals.map(ct => (
-                      <tr className="soa-table-totals" key={ct.currency}>
-                        <td colSpan={5} style={{ textAlign: 'right' }}>
-                          {currencyTotals.length > 1 ? `TOTALS (${ct.currency})` : 'TOTALS'}
-                        </td>
-                        <td className="num-col numeric">{formatCurrency(ct.total_debit, ct.currency)}</td>
-                        <td className="num-col numeric">{formatCurrency(ct.total_credit, ct.currency)}</td>
-                      </tr>
-                    ))}
-                  </tfoot>
-                )}
+                {sections.map(section => {
+                  const net = section.debit - section.credit;
+                  const tone = balanceToneOf(net);
+                  return (
+                    <tbody key={section.currency} className={mixedCurrencies ? 'soa-currency-section' : undefined}>
+                      {mixedCurrencies && (
+                        <tr className="soa-currency-head">
+                          <td colSpan={columnCount}>
+                            <span className="soa-currency-code">{section.currency}</span>
+                            <span className="soa-currency-meta">
+                              {section.rows.length} transaction{section.rows.length === 1 ? '' : 's'}
+                              {showBalance && (
+                                <>
+                                  {' · '}
+                                  {tone === 'due' ? 'Balance due ' : tone === 'credit' ? 'In credit ' : 'Settled '}
+                                  {formatCurrency(Math.abs(net), section.currency)}
+                                </>
+                              )}
+                            </span>
+                          </td>
+                        </tr>
+                      )}
+                      {section.rows.map(({ t, balance }, idx) => (
+                        <tr key={`${section.currency}-${idx}`}>
+                          <td className="numeric">{t.Date}</td>
+                          <td className="numeric"><strong>{t['Ref No']}</strong></td>
+                          <td>{t.Term} {t.Year}</td>
+                          <td><span className="badge badge-neutral"><span className={`kpi-dot ${getTypeDot(t.Type)}`} />{t.Type}</span></td>
+                          <td>{t.Description}</td>
+                          <td className={`num-col numeric ${t.Debit > 0 ? 'soa-amount' : 'text-muted'}`}>
+                            {t.Debit > 0 ? formatCurrency(t.Debit, section.currency) : '—'}
+                          </td>
+                          <td className={`num-col numeric ${t.Credit > 0 ? 'soa-amount' : 'text-muted'}`}>
+                            {t.Credit > 0 ? formatCurrency(t.Credit, section.currency) : '—'}
+                          </td>
+                          {showBalance && (
+                            <td className="num-col numeric soa-running">{formatBalance(balance, section.currency)}</td>
+                          )}
+                        </tr>
+                      ))}
+                      {showBalance && (
+                        <tr className="soa-table-totals">
+                          <td colSpan={5} style={{ textAlign: 'right' }}>
+                            {mixedCurrencies ? `TOTALS (${section.currency})` : 'TOTALS'}
+                          </td>
+                          <td className="num-col numeric">{formatCurrency(section.debit, section.currency)}</td>
+                          <td className="num-col numeric">{formatCurrency(section.credit, section.currency)}</td>
+                          <td className={`num-col numeric ${tone === 'due' ? 'soa-balance-due' : ''}`}>
+                            {formatBalance(net, section.currency)}
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  );
+                })}
               </table>
             </div>
           </div>

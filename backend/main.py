@@ -32,8 +32,9 @@ from api import (  # noqa: E402
     scholarships,
     statement,
 )
+from alerts import notify_error  # noqa: E402
 from limiter_instance import limiter  # noqa: E402
-from request_timing import RequestTimingMiddleware  # noqa: E402
+from request_timing import RequestTimingMiddleware, route_template  # noqa: E402
 from models import SessionLocal, init_db, seed_default_users, sync_ref_counter  # noqa: E402
 from security import is_retryable_db_error, is_write_retryable_db_error  # noqa: E402
 
@@ -102,6 +103,14 @@ async def add_security_headers(request: Request, call_next):
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+    scope = getattr(request, "scope", None) or {"path": request.url.path}
+    route = f"{request.method} {route_template(scope)}"
+    if is_write_retryable_db_error(exc) or is_retryable_db_error(exc):
+        notify_error("database busy or unreachable", route, type(exc).__name__, status=503)
+    elif "/fawry" in route:
+        notify_error("Fawry sync failed", route, type(exc).__name__, status=500)
+    else:
+        notify_error("server error", route, type(exc).__name__, status=500)
     if is_write_retryable_db_error(exc):
         return JSONResponse(
             status_code=503,
@@ -143,6 +152,20 @@ def root():
 
 @app.get("/health")
 def health():
+    return {"status": "ok"}
+
+
+@app.get("/health/db")
+def health_db():
+    """For the uptime check: proves the A/R database answers. No data returned."""
+    from sqlalchemy import text
+
+    try:
+        with SessionLocal() as db:
+            db.execute(text("SELECT 1"))
+    except Exception as exc:
+        logger.warning("Health check: database unreachable (%s)", type(exc).__name__)
+        return JSONResponse(status_code=503, content={"status": "db_unreachable"})
     return {"status": "ok"}
 
 

@@ -1723,11 +1723,20 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
         self.assertEqual(totals["USD"]["net_balance"], 50.0)
         self.assertTrue(all(row["Currency"] in ("EGP", "USD") for row in body["transactions"]))
 
-        # PDF / Excel statements render with mixed currencies
-        self.assertEqual(self.client.get(f"/api/statement/pdf?sid={sid}", headers=editor_hdr).status_code, 200)
+        # PDF / Excel statements show one block per currency (EGP first), each with its totals
+        r_pdf = self.client.get(f"/api/statement/pdf?sid={sid}", headers=editor_hdr)
+        self.assertEqual(r_pdf.status_code, 200)
         r_xl = self.client.get(f"/api/statement/excel?sid={sid}", headers=editor_hdr)
         self.assertEqual(r_xl.status_code, 200)
-        self.assertIn("Currency", pd.read_excel(io.BytesIO(r_xl.content)).columns)
+        sheet = pd.read_excel(io.BytesIO(r_xl.content))
+        currencies = list(sheet["Currency"])
+        blocks = [c for i, c in enumerate(currencies) if i == 0 or currencies[i - 1] != c]
+        self.assertEqual(blocks, ["EGP", "USD"], currencies)
+        descriptions = [str(d) for d in sheet["Description"]]
+        egp_end = currencies.index("USD") - 1
+        self.assertTrue(descriptions[egp_end].startswith("TOTALS (EGP)"), descriptions)
+        self.assertTrue(descriptions[-1].startswith("TOTALS (USD) | Balance 50.00"), descriptions)
+        self.assertTrue(all(float(y).is_integer() for y in sheet["Year"].dropna() if str(y).strip()))
 
         # EGP is settled but 50 USD is still owed -> no clearance
         r_clear = self.client.get(f"/api/explorer/clearance/{sid}", headers=editor_hdr)
@@ -2531,3 +2540,208 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
 
         # Non-API paths are left alone
         self.assertNotIn("server-timing", self.client.get("/health").headers)
+
+    def test_28_daily_fawry_check_finds_unposted_days_and_vanished_links(self):
+        from datetime import date
+        from unittest.mock import patch
+
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+        fb = get_auth_store()._backend
+        sid = 973001
+
+        def fawry_row(ref, day, price, student=str(sid), mapping="Tuition", settled=1, item="Tuition"):
+            fb.execute_write(
+                """
+                INSERT INTO transactions (reference_number, payment_date, student_id, total_amount, net_amount,
+                    payment_status, item_name, item_price, mapping, bank, id_status, is_settled)
+                VALUES (?, ?, ?, ?, ?, 'PAID', ?, ?, ?, 'CIB', 'Valid', ?)
+                """,
+                [ref, day, student, price, price, item, price, mapping, settled],
+            )
+
+        fawry_row("DC-POSTED", "2031-03-01 10:00:00", 1000)
+        fawry_row("DC-MISS", "2031-03-01 11:00:00", 300)
+        fawry_row("DC-MISS", "2031-03-01 11:00:00", 200, item="Lab")       # two items, one payment
+        fawry_row("DC-COPY", "2031-03-02", 700)                            # legacy copied row
+        fawry_row("DC-UNSETTLED", "2031-03-01", 999, settled=0)            # not settled yet: ignored
+        fawry_row("DC-FEES", "2031-03-01", 999, mapping="Other Fees")      # not tuition: ignored
+        fawry_row("DC-RECENT", "2031-03-19", 999)                          # inside the grace days
+        fawry_row("DC-NOID", "2031-03-03", 400, student="ABC")             # can't be posted
+
+        def check():
+            r = self.client.get("/api/reconciliation/daily-check?as_of=2031-03-20", headers=editor_hdr)
+            self.assertEqual(r.status_code, 200, r.content)
+            return r.json()
+
+        before = check()
+        with SessionLocal() as db:
+            db.add(PaymentLink(fawry_ref="DC-POSTED", reference_no="PAY-DC-POSTED", student_id=sid, term="Spring",
+                               academic_year=2030, currency="EGP", batch_id="DC-BATCH", created_by="tester"))
+            db.add(PaymentLink(fawry_ref="DC-VANISHED", reference_no="PAY-DC-VANISHED", student_id=sid, term="Spring",
+                               academic_year=2030, currency="EGP", batch_id="DC-BATCH", created_by="tester"))
+            db.add(Transaction(reference_no="PAY-DC-COPY", student_id=sid, transaction_type="Payment Receipt",
+                               description="copied", debit=0.0, credit=700.0, currency="EGP",
+                               entry_date=date(2031, 3, 2), term="Spring", academic_year=2030,
+                               pc_receipt_number="FAWRY:DC-COPY", batch_id="DC-BATCH"))
+            db.commit()
+        try:
+            j = check()
+            self.assertEqual((j["start_date"], j["end_date"]), ("2031-02-16", "2031-03-17"))
+            self.assertFalse(j["ok"])
+            self.assertEqual([d["date"] for d in j["days"]], ["2031-03-01", "2031-03-02"])
+            day1 = j["days"][0]
+            self.assertEqual((day1["fawry_count"], day1["fawry_amount"]), (2, 1500.0))
+            self.assertEqual((day1["posted_count"], day1["posted_amount"]), (1, 1000.0))
+            self.assertEqual((day1["unposted_count"], day1["unposted_amount"]), (1, 500.0))
+            self.assertEqual((j["days"][1]["posted_count"], j["days"][1]["unposted_count"]), (1, 0))
+            self.assertEqual([d["date"] for d in j["unposted_days"]], ["2031-03-01"])
+            self.assertEqual((j["unposted_count"], j["unposted_amount"]), (1, 500.0))
+            self.assertEqual(j["no_student_id_count"], 1)
+            self.assertEqual(j["vanished_count"], before["vanished_count"] + 1)
+            self.assertNotIn(str(sid), json.dumps(j))  # totals only, no student data
+
+            # The scheduled form: off without a server token, then token-checked
+            r = self.client.get("/api/reconciliation/daily-check/scheduled", headers={"X-Check-Token": "x"})
+            self.assertEqual(r.status_code, 404)
+            with patch.dict(os.environ, {"DAILY_CHECK_TOKEN": "right-token"}):
+                r = self.client.get("/api/reconciliation/daily-check/scheduled", headers={"X-Check-Token": "wrong"})
+                self.assertEqual(r.status_code, 401)
+                r = self.client.get("/api/reconciliation/daily-check/scheduled", headers={"X-Check-Token": "right-token"})
+                self.assertEqual(r.status_code, 200, r.content)
+                self.assertIn("ok", r.json())
+                self.assertNotIn("days", r.json())
+        finally:
+            with SessionLocal() as db:
+                db.query(PaymentLink).filter(PaymentLink.batch_id == "DC-BATCH").delete(synchronize_session=False)
+                db.query(Transaction).filter(Transaction.batch_id == "DC-BATCH").delete(synchronize_session=False)
+                db.commit()
+
+    def test_29_full_detailed_log_screen_view_is_capped_but_excel_is_not(self):
+        from unittest.mock import patch
+        import api.reports as reports
+
+        from datetime import date
+
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+        sid = 974001
+        with SessionLocal() as db:
+            if not db.get(Student, sid):
+                db.add(Student(id=sid, name="Report Cap Student", college="ENG", level="UG", price_per_hr=1000.0))
+            db.add_all([
+                Transaction(reference_no=f"INV-CAP{i}", student_id=sid, transaction_type="Invoice", description="Tuition",
+                            debit=100.0 * (i + 1), credit=0.0, currency="EGP", entry_date=date(2032, 2, 1 + i),
+                            term="Spring", academic_year=2032, batch_id="CAP-BATCH")
+                for i in range(5)
+            ])
+            db.commit()
+        self.addCleanup(self._delete_batch_rows, "CAP-BATCH")
+        url = "/api/reports/generate?format=Full Detailed Log&years=2032"
+        full = self.client.get(url, headers=editor_hdr).json()
+        n = full["total_rows"]
+        self.assertEqual(n, 5)
+        self.assertEqual(len(full["data"]), n)
+        self.assertNotIn("truncated", full)
+
+        with patch.object(reports, "VIEW_ROW_LIMIT", 3):
+            capped = self.client.get(url, headers=editor_hdr).json()
+            xlsx = self.client.get(url.replace("/generate", "/excel"), headers=editor_hdr)
+        self.assertTrue(capped["truncated"])
+        self.assertEqual((capped["row_limit"], capped["total_rows"], len(capped["data"])), (3, n, 3))
+        self.assertEqual(capped["data"], full["data"][:3])
+        expected_debit = round(sum(float(r["Debit (EGP)"] or 0) for r in full["data"]), 2)
+        self.assertAlmostEqual(capped["totals"]["Debit (EGP)"], expected_debit, places=2)
+        self.assertEqual(xlsx.status_code, 200)
+        self.assertEqual(len(pd.read_excel(io.BytesIO(xlsx.content))), n)
+
+        # Summary reports are never capped
+        with patch.object(reports, "VIEW_ROW_LIMIT", 1):
+            summary = self.client.get("/api/reports/generate?format=Accounting Summary&years=2032", headers=editor_hdr).json()
+        self.assertNotIn("truncated", summary)
+
+    @staticmethod
+    def _delete_batch_rows(batch_id):
+        with SessionLocal() as db:
+            db.query(Transaction).filter(Transaction.batch_id == batch_id).delete(synchronize_session=False)
+            db.commit()
+
+    def test_30_cookie_session_direct_ticket_and_proxy_ip(self):
+        from http.cookies import SimpleCookie
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from api.auth import SESSION_COOKIE
+        from security import get_client_ip
+
+        email = "cookie_user@nu.edu.eg"
+        auth_store = get_auth_store()
+        if auth_store.get_login_by_email(email) is None:
+            auth_store.create_user(email, hash_pw("CookiePass123!"), "operator", "test_seed")
+
+        # Login in cookie mode: the token goes into an httpOnly cookie, not the body
+        r = self.client.post("/api/auth/token", data={"username": email, "password": "CookiePass123!"},
+                             headers={"X-AR-Session": "cookie"})
+        self.assertEqual(r.status_code, 200, r.content)
+        body = r.json()
+        self.assertEqual((body["access_token"], body["token_type"]), ("", "cookie"))
+        self.assertGreater(body["expires_at"], 0)
+        jar = SimpleCookie()
+        jar.load(r.headers["set-cookie"])
+        morsel = jar[SESSION_COOKIE]
+        self.assertTrue(morsel["httponly"])
+        self.assertEqual((morsel["path"], morsel["samesite"].lower()), ("/api", "strict"))
+        self.assertFalse(morsel["secure"])  # plain http in tests
+        cookie = {"Cookie": f"{SESSION_COOKIE}={morsel.value}"}
+
+        # The cookie works with the app header, and not without it
+        me = self.client.get("/api/auth/me", headers={**cookie, "X-AR-Client": "1"})
+        self.assertEqual(me.status_code, 200, me.content)
+        self.assertEqual(me.json()["username"], email)
+        self.assertEqual(self.client.get("/api/auth/me", headers=cookie).status_code, 401)
+
+        # Behind Cloud Run's https front end the cookie is Secure
+        r2 = self.client.post("/api/auth/token", data={"username": email, "password": "CookiePass123!"},
+                              headers={"X-AR-Session": "cookie", "X-Forwarded-Proto": "https"})
+        self.assertIn("secure", r2.headers["set-cookie"].lower())
+
+        # Direct ticket: works as Bearer for long calls, never as the cookie, can't mint another
+        t = self.client.post("/api/auth/direct-ticket", headers={**cookie, "X-AR-Client": "1"})
+        self.assertEqual(t.status_code, 200, t.content)
+        ticket = t.json()["ticket"]
+        self.assertEqual(t.json()["expires_in"], 600)
+        bearer = {"Authorization": f"Bearer {ticket}"}
+        self.assertEqual(self.client.get("/api/auth/me", headers=bearer).status_code, 200)
+        self.assertEqual(self.client.get("/api/auth/me", headers={"Cookie": f"{SESSION_COOKIE}={ticket}",
+                                                                   "X-AR-Client": "1"}).status_code, 401)
+        self.assertEqual(self.client.post("/api/auth/direct-ticket", headers=bearer).status_code, 403)
+
+        # Logout clears the cookie and revokes the session (and its tickets)
+        out = self.client.post("/api/auth/logout", headers={**cookie, "X-AR-Client": "1"})
+        self.assertEqual(out.status_code, 200, out.content)
+        cleared = SimpleCookie()
+        cleared.load(out.headers["set-cookie"])
+        self.assertEqual(cleared[SESSION_COOKIE].value, "")
+        self.assertEqual(self.client.get("/api/auth/me", headers={**cookie, "X-AR-Client": "1"}).status_code, 401)
+        self.assertEqual(self.client.get("/api/auth/me", headers=bearer).status_code, 401)
+
+        # Without the cookie header the old Bearer login still works (tests, scripts)
+        legacy = self.client.post("/api/auth/token", data={"username": email, "password": "CookiePass123!"})
+        self.assertTrue(legacy.json()["access_token"])
+        self.assertNotIn("set-cookie", legacy.headers)
+
+        # Client IP: one more proxy hop is trusted only with Vercel's secret header
+        def req(headers):
+            return SimpleNamespace(headers={k.lower(): v for k, v in headers.items()}, client=None)
+
+        xff = {"X-Forwarded-For": "203.0.113.7, 76.76.21.1"}
+        with patch.dict(os.environ, {"ORIGIN_SECRET": "s3cret", "TRUSTED_PROXY_COUNT": "1"}):
+            self.assertEqual(get_client_ip(req(xff)), "76.76.21.1")
+            self.assertEqual(get_client_ip(req({**xff, "X-Origin-Secret": "wrong"})), "76.76.21.1")
+            self.assertEqual(get_client_ip(req({**xff, "X-Origin-Secret": "s3cret"})), "203.0.113.7")
+        with patch.dict(os.environ, {"ORIGIN_SECRET": "", "TRUSTED_PROXY_COUNT": "1"}):
+            self.assertEqual(get_client_ip(req({**xff, "X-Origin-Secret": ""})), "76.76.21.1")
+
+    def test_31_root_routes_answer_without_a_redirect(self):
+        # Behind the /api proxy a slash redirect would point at Cloud Run's own host
+        # and lose the session cookie, so these must answer directly.
+        hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+        for path in ("/api/lookups", "/api/lookups/", "/api/policies", "/api/policies/"):
+            self.assertEqual(self.client.get(path, headers=hdr).status_code, 200, path)
