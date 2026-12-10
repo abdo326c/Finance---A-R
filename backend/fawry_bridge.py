@@ -949,10 +949,16 @@ def fetch_fawry_payments_by_refs(refs: list[str]) -> list[dict[str, Any]]:
 
 
 def fetch_valid_fawry_refs(refs: list[str]) -> set[str]:
-    """Which of these references still have a valid, paid row in Fawry."""
-    unique_refs = list(dict.fromkeys(str(r).strip() for r in refs if str(r).strip()))
+    """Which of these link references still have a valid, paid row: in Fawry, or for
+    "BM:..." references, a BM deposit still matched to a student."""
+    fawry_refs, bm_refs = split_link_refs(refs)
+    valid_bm = {
+        bm_link_ref(r.get("reference_number"))
+        for r in fetch_bm_deposits_by_refs(bm_refs)
+    } if bm_refs else set()
+    unique_refs = list(dict.fromkeys(fawry_refs))
     if not unique_refs:
-        return set()
+        return valid_bm
     backend = get_auth_store()._backend
 
     def _fetch_chunk(chunk: list[str]) -> list[dict[str, Any]]:
@@ -971,16 +977,21 @@ def fetch_valid_fawry_refs(refs: list[str]) -> set[str]:
                 return []
             raise
 
-    return {str(r.get("reference_number") or "").strip() for r in _run_chunks(_fetch_chunk, unique_refs)}
+    return valid_bm | {str(r.get("reference_number") or "").strip() for r in _run_chunks(_fetch_chunk, unique_refs)}
 
 
 def fetch_fawry_ref_statuses(refs: list[str]) -> dict[str, str]:
     """Fawry's own status for each reference, whatever it is, e.g.
     "Invalid / PAID" or "Valid / REVERSED". References Fawry no longer has are
-    left out."""
-    unique_refs = list(dict.fromkeys(str(r).strip() for r in refs if str(r).strip()))
+    left out. "BM:..." references report the BM deposit's matching status."""
+    fawry_refs, bm_refs = split_link_refs(refs)
+    bm_statuses = {
+        bm_link_ref(r.get("reference_number")): f"BM deposit: {r.get('id_status') or 'Not matched'}"
+        for r in fetch_bm_deposits_by_refs(bm_refs, valid_only=False)
+    } if bm_refs else {}
+    unique_refs = list(dict.fromkeys(fawry_refs))
     if not unique_refs:
-        return {}
+        return bm_statuses
     backend = get_auth_store()._backend
 
     def _fetch_chunk(chunk: list[str]) -> list[dict[str, Any]]:
@@ -1005,7 +1016,7 @@ def fetch_fawry_ref_statuses(refs: list[str]) -> dict[str, str]:
         bucket = statuses.setdefault(ref, [])
         if label not in bucket:
             bucket.append(label)
-    return {ref: ", ".join(labels) for ref, labels in statuses.items()}
+    return {**{ref: ", ".join(labels) for ref, labels in statuses.items()}, **bm_statuses}
 
 
 def search_fawry_payment_refs(needle: str, limit: int = 500) -> list[str]:
@@ -1031,6 +1042,133 @@ def search_fawry_payment_refs(needle: str, limit: int = 500) -> list[str]:
             return []
         raise
     return [str(r.get("reference_number") or "").strip() for r in rows if r.get("reference_number")]
+
+
+
+# ---------------------------------------------------------------------------
+# Banque Misr (BM) USD deposits: `foreign_transactions` in the Student Payments
+# Database. A/R links them like Fawry payments, with the link reference stored
+# as "BM:<reference_number>" so the two sources never collide.
+# ---------------------------------------------------------------------------
+BM_REF_PREFIX = "BM:"
+BM_BANK = "Banque Misr"
+_BM_DATE = "COALESCE(NULLIF(TRIM(value_date), ''), transaction_date)"
+_BM_COLS = f"""
+    id, reference_number, transaction_ref, {_BM_DATE} AS payment_date, amount, currency,
+    student_id, student_level, extracted_name, matched_student_name, handler_name,
+    deposit_method, description, id_status, erp_batch_number
+"""
+
+
+def is_bm_ref(ref: Any) -> bool:
+    """True for an A/R link reference that points at a BM deposit ("BM:...")."""
+    return str(ref or "").startswith(BM_REF_PREFIX)
+
+
+def bm_link_ref(reference_number: Any) -> str:
+    return f"{BM_REF_PREFIX}{str(reference_number or '').strip()}"
+
+
+def split_link_refs(refs: Iterable[Any]) -> tuple[list[str], list[str]]:
+    """(fawry_refs, bm_refs) with the "BM:" prefix removed from the BM ones."""
+    fawry: list[str] = []
+    bm: list[str] = []
+    for r in refs:
+        ref = str(r or "").strip()
+        if not ref:
+            continue
+        if is_bm_ref(ref):
+            bm.append(ref[len(BM_REF_PREFIX):])
+        else:
+            fawry.append(ref)
+    return fawry, bm
+
+
+def _bm_query(sql: str, args: list[Any]) -> list[dict[str, Any]]:
+    try:
+        return get_auth_store()._backend.query(sql, args)
+    except Exception as exc:
+        if _is_missing_table_error(exc):
+            return []
+        raise
+
+
+def fetch_bm_deposits(
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    limit: int = 500,
+    refs: Optional[list[str]] = None,
+    student_ids: Optional[list[str]] = None,
+    search: Optional[str] = None,
+    min_amount: Optional[float] = None,
+    max_amount: Optional[float] = None,
+) -> list[dict[str, Any]]:
+    """BM deposits matching every filter, matched to a student or not (the caller
+    decides what may be posted). Dates use the value date, else the transaction date."""
+    clauses = ["COALESCE(amount, 0) > 0"]
+    args: list[Any] = []
+    if start_date:
+        clauses.append(f"substr({_BM_DATE}, 1, 10) >= ?")
+        args.append(start_date[:10])
+    if end_date:
+        clauses.append(f"substr({_BM_DATE}, 1, 10) <= ?")
+        args.append(end_date[:10])
+    ref_list = list(dict.fromkeys(str(r).strip() for r in (refs or []) if str(r).strip()))[:2000]
+    if ref_list:
+        clauses.append(f"TRIM(reference_number) IN ({', '.join('?' for _ in ref_list)})")
+        args.extend(ref_list)
+    sid_list = list(dict.fromkeys(str(x).strip() for x in (student_ids or []) if str(x).strip()))[:2000]
+    if sid_list:
+        clauses.append(f"TRIM(student_id) IN ({', '.join('?' for _ in sid_list)})")
+        args.extend(sid_list)
+    if search and search.strip():
+        like = f"%{search.strip().lower()}%"
+        cols = ("reference_number", "transaction_ref", "student_id", "extracted_name",
+                "matched_student_name", "handler_name", "description")
+        clauses.append("(" + " OR ".join(f"LOWER(COALESCE({c}, '')) LIKE ?" for c in cols) + ")")
+        args.extend([like] * len(cols))
+    if min_amount is not None:
+        clauses.append("COALESCE(amount, 0) >= ?")
+        args.append(float(min_amount))
+    if max_amount is not None:
+        clauses.append("COALESCE(amount, 0) <= ?")
+        args.append(float(max_amount))
+    args.append(max(1, min(int(limit), 2000)))
+    sql = f"""
+        SELECT {_BM_COLS}
+        FROM foreign_transactions
+        WHERE {' AND '.join(clauses)}
+        ORDER BY {_BM_DATE} DESC, id DESC
+        LIMIT ?
+    """
+    return _bm_query(sql, args)
+
+
+def fetch_bm_deposits_by_refs(refs: list[str], valid_only: bool = True) -> list[dict[str, Any]]:
+    """BM deposits by reference number (without the "BM:" prefix). valid_only keeps
+    the ones matched to a student (id_status 'Valid')."""
+    unique_refs = list(dict.fromkeys(str(r).strip() for r in refs if str(r).strip()))
+    if not unique_refs:
+        return []
+    status_clause = "AND COALESCE(id_status, '') = 'Valid'" if valid_only else ""
+
+    def _fetch_chunk(chunk: list[str]) -> list[dict[str, Any]]:
+        sql = f"""
+            SELECT {_BM_COLS}
+            FROM foreign_transactions
+            WHERE reference_number IN ({', '.join('?' for _ in chunk)})
+              AND COALESCE(amount, 0) > 0
+              {status_clause}
+            ORDER BY id
+        """
+        return _bm_query(sql, chunk)
+
+    return _run_chunks(_fetch_chunk, unique_refs)
+
+
+def bm_deposit_currency(row: dict[str, Any]) -> str:
+    cur = str(row.get("currency") or "USD").strip().upper()
+    return cur if len(cur) == 3 else "USD"
 
 
 def init_local_fawry_tables_for_tests() -> None:
@@ -1089,6 +1227,26 @@ def init_local_fawry_tables_for_tests() -> None:
           erp_batch_number    TEXT,
           is_settled          INTEGER DEFAULT 0,
           student_level       TEXT
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS foreign_transactions (
+          id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+          reference_number     TEXT UNIQUE NOT NULL,
+          transaction_ref      TEXT,
+          value_date           TEXT,
+          transaction_date     TEXT,
+          amount               REAL NOT NULL DEFAULT 0,
+          currency             TEXT NOT NULL DEFAULT 'USD',
+          student_id           TEXT,
+          student_level        TEXT,
+          extracted_name       TEXT,
+          matched_student_name TEXT,
+          handler_name         TEXT,
+          deposit_method       TEXT DEFAULT 'Cash Deposit',
+          description          TEXT,
+          id_status            TEXT,
+          erp_batch_number     TEXT
         )
         """,
     ]

@@ -2745,3 +2745,91 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
         hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
         for path in ("/api/lookups", "/api/lookups/", "/api/policies", "/api/policies/"):
             self.assertEqual(self.client.get(path, headers=hdr).status_code, 200, path)
+
+    def test_32_bm_usd_deposits_post_as_tuition_links(self):
+        admin_hdr = self._auth_header("policy_admin@nu.edu.eg", "AdminPass123!")
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+        sid = 963201
+        fb = get_auth_store()._backend
+        fb.execute_write(
+            "INSERT OR IGNORE INTO student_master (student_id, full_name, college) VALUES (?, ?, ?)",
+            [str(sid), "BM Deposit Student", "EEE"],
+        )
+        deposits = [
+            # ref, value_date, transaction_date, amount, student_id, id_status
+            ("BMT-OK-1", "2033-02-10", "2033-02-09", 1500.0, str(sid), "Valid"),
+            ("BMT-OK-2", None, "2033-02-12", 250.5, str(sid), "Valid"),
+            ("BMT-NOID", "2033-02-11", None, 900.0, "", "Not Found"),
+            ("BMT-UNMATCHED", "2033-02-11", None, 700.0, "999999", "Invalid"),
+        ]
+        for ref, vd, td, amt, s, st in deposits:
+            fb.execute_write(
+                """INSERT OR REPLACE INTO foreign_transactions
+                   (reference_number, value_date, transaction_date, amount, currency, student_id,
+                    extracted_name, deposit_method, description, id_status)
+                   VALUES (?, ?, ?, ?, 'USD', ?, 'BM NAME', 'Cash Deposit', 'Cash deposit desc', ?)""",
+                [ref, vd, td, amt, s, st],
+            )
+
+        prev = self.client.post("/api/fawry-sync/preview", headers=editor_hdr, json={
+            "source": "bm", "start_date": "2033-02-01", "end_date": "2033-02-28"})
+        self.assertEqual(prev.status_code, 200, prev.content)
+        body = prev.json()
+        rows = {r["reference_number"]: r for r in body["pending"]}
+        self.assertEqual(set(rows), {"BMT-OK-1", "BMT-OK-2", "BMT-NOID", "BMT-UNMATCHED"})
+        self.assertTrue(rows["BMT-OK-1"]["postable"])
+        self.assertEqual(rows["BMT-OK-2"]["payment_date"], "2033-02-12")  # no value date -> transaction date
+        self.assertFalse(rows["BMT-NOID"]["postable"])
+        self.assertIn("No student ID", rows["BMT-NOID"]["block_reason"])
+        self.assertFalse(rows["BMT-UNMATCHED"]["postable"])
+        self.assertEqual(body["total_pending_by_currency"], {"USD": 1750.5})
+        self.assertEqual(body["unmatched_student_count"], 2)
+        self.assertTrue(all(r["currency"] == "USD" and r["mapping"] == "Tuition" for r in body["pending"]))
+
+        post = self.client.post("/api/fawry-sync/post", headers=admin_hdr, json={
+            "source": "bm", "term": "Spring", "year": 2033,
+            "reference_numbers": ["BMT-OK-1", "BMT-OK-2", "BMT-NOID", "BMT-UNMATCHED"]})
+        self.assertEqual(post.status_code, 200, post.content)
+        res = post.json()
+        self.assertEqual(res["posted_count"], 2)
+        self.assertEqual(res["skipped_count"], 2)
+        self.assertEqual(res["totals_by_currency"], {"USD": 1750.5})
+        self.assertTrue(res["batch_id"].startswith("BM-SYNC"))
+
+        # Posting again changes nothing; the preview now counts them as synced.
+        again = self.client.post("/api/fawry-sync/post", headers=admin_hdr, json={
+            "source": "bm", "term": "Spring", "year": 2033, "reference_numbers": ["BMT-OK-1"]})
+        self.assertEqual(again.json()["posted_count"], 0)
+        prev2 = self.client.post("/api/fawry-sync/preview", headers=editor_hdr, json={
+            "source": "bm", "start_date": "2033-02-01", "end_date": "2033-02-28"}).json()
+        self.assertEqual(prev2["already_synced_count"], 2)
+        # A Fawry preview never shows BM deposits.
+        fawry_prev = self.client.post("/api/fawry-sync/preview", headers=editor_hdr, json={
+            "start_date": "2033-02-01", "end_date": "2033-02-28", "mapping": "All", "settled_only": False}).json()
+        self.assertFalse(any(r["reference_number"].startswith("BMT-") for r in fawry_prev["pending"]))
+
+        # The statement shows them as USD tuition credits, read live.
+        stmt = self.client.get(f"/api/statement/search?sid={sid}", headers=editor_hdr).json()
+        usd = {t["currency"]: t for t in stmt["currency_totals"]}["USD"]
+        self.assertEqual(usd["total_credit"], 1750.5)
+        descs = [t["Description"] for t in stmt["transactions"]]
+        self.assertTrue(any(d.startswith("Tuition | Bank: Banque Misr | Ref: BMT-OK-1") for d in descs), descs)
+        self.assertEqual(self.client.get(f"/api/statement/pdf?sid={sid}", headers=editor_hdr).status_code, 200)
+
+        # Linked BM deposits count as present for the missing-payments check...
+        missing = self.client.get("/api/reconciliation/missing-fawry-payments", headers=editor_hdr).json()
+        self.assertFalse(any(i["fawry_ref"].startswith("BM:BMT-") for i in missing["items"]))
+        # ...until the deposit loses its student match in the payments database.
+        fb.execute_write("UPDATE foreign_transactions SET id_status = 'Invalid' WHERE reference_number = 'BMT-OK-2'")
+        missing = self.client.get("/api/reconciliation/missing-fawry-payments", headers=editor_hdr).json()
+        gone = [i for i in missing["items"] if i["fawry_ref"] == "BM:BMT-OK-2"]
+        self.assertEqual(len(gone), 1)
+        self.assertIn("BM deposit", gone[0]["fawry_status"])
+        stmt = self.client.get(f"/api/statement/search?sid={sid}", headers=editor_hdr).json()
+        self.assertEqual({t["currency"]: t for t in stmt["currency_totals"]}["USD"]["total_credit"], 1500.0)
+
+        # Deleting the batch unlinks them.
+        self.assertEqual(self.client.delete(f"/api/batches/{res['batch_id']}", headers=admin_hdr).status_code, 200)
+        prev3 = self.client.post("/api/fawry-sync/preview", headers=editor_hdr, json={
+            "source": "bm", "start_date": "2033-02-01", "end_date": "2033-02-28"}).json()
+        self.assertEqual(prev3["already_synced_count"], 0)
