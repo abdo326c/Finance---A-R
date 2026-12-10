@@ -152,6 +152,11 @@ describe('Dashboard', () => {
     renderWithProviders(<Dashboard />, { route: '/dashboard' });
 
     expect(await screen.findByText('Native Currency Ledgers')).toBeInTheDocument();
+    expect(cachedGetMock).toHaveBeenCalledWith(
+      '/api/dashboard/metrics',
+      expect.objectContaining({ params: { term: 'Spring', year: '2026', college: 'All Colleges', level: 'All Levels' } }),
+      30_000,
+    );
     expect(screen.getAllByText('Net Receivable').length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByRole('link', { name: /post transaction/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /registration/i })).not.toBeInTheDocument();
@@ -176,7 +181,7 @@ describe('Dashboard', () => {
     await waitFor(() => {
       expect(cachedGetMock).toHaveBeenLastCalledWith(
         '/api/dashboard/metrics',
-        expect.objectContaining({ params: { term: 'All Terms', year: 'All Years', college: 'ENG', level: 'All Levels' } }),
+        expect.objectContaining({ params: { term: 'Spring', year: '2026', college: 'ENG', level: 'All Levels' } }),
         30_000,
       );
     });

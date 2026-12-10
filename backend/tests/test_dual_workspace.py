@@ -228,7 +228,7 @@ class DualWorkspaceTests(unittest.TestCase):
         self.assertIn("UG Honor Grant", ug_lookups["scholarships"])
         self.assertNotIn("PG Research Fellowship", ug_lookups["scholarships"])
 
-        # Change active period in UG only and make sure PG doesn't change
+        # Changing active period in one workspace syncs the shared calendar across BOTH PG & UG
         r_set = self.client.put(
             "/api/lookups/active-period",
             json_body={"academic_year": "2026/2027", "term": "Fall"},
@@ -236,9 +236,23 @@ class DualWorkspaceTests(unittest.TestCase):
         )
         self.assertEqual(r_set.status_code, 200)
         with workspace_context("ug"):
-            self.assertEqual(get_dynamic_configs()["ACTIVE_ACADEMIC_YEAR"], "2026/2027")
+            ug_cfg = get_dynamic_configs()
+            self.assertEqual(ug_cfg["ACTIVE_ACADEMIC_YEAR"], "2026/2027")
+            self.assertEqual(ug_cfg["ACTIVE_TERM"], "Fall")
         with workspace_context("pg"):
-            self.assertNotEqual(get_dynamic_configs()["ACTIVE_ACADEMIC_YEAR"], "2026/2027")
+            pg_cfg = get_dynamic_configs()
+            self.assertEqual(pg_cfg["ACTIVE_ACADEMIC_YEAR"], "2026/2027")
+            self.assertEqual(pg_cfg["ACTIVE_TERM"], "Fall")
+
+        # USD rate remains workspace-independent while calendar period is shared
+        r_fx = self.client.put(
+            "/api/lookups/usd-rate",
+            json_body={"usd_to_egp": 52.5},
+            headers=self._hdr("ug"),
+        )
+        self.assertEqual(r_fx.status_code, 200)
+        self.assertEqual(self.client.get("/api/lookups", headers=self._hdr("ug")).json()["usd_to_egp"], 52.5)
+        self.assertNotEqual(self.client.get("/api/lookups", headers=self._hdr("pg")).json()["usd_to_egp"], 52.5)
 
         # Same student ID holds completely separate student records in PG vs UG
         pg_prof = self.client.get("/api/explorer/profile/8801001", headers=self._hdr("pg")).json()

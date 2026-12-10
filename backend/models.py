@@ -745,6 +745,37 @@ def _ensure_declared_indexes(target_engine=None):
             print(f"Note: could not create index {idx.name}: {e}")
 
 
+def _sync_shared_active_period() -> None:
+    """Keep ACTIVE_ACADEMIC_YEAR, ACTIVE_TERM, DEFAULT_YEAR aligned across PG & UG on startup."""
+    if not (is_workspace_configured("pg") and is_workspace_configured("ug")):
+        return
+    if get_engine("pg") is get_engine("ug"):
+        return
+    keys = ("ACTIVE_ACADEMIC_YEAR", "ACTIVE_TERM", "DEFAULT_YEAR")
+    try:
+        with open_workspace_session("pg") as pg_db:
+            pg_vals = {
+                row.key: row.value
+                for row in pg_db.query(SystemConfig).filter(SystemConfig.key.in_(keys)).all()
+            }
+        if not pg_vals:
+            return
+        with open_workspace_session("ug") as ug_db:
+            changed = False
+            for k, v in pg_vals.items():
+                existing = ug_db.query(SystemConfig).filter(SystemConfig.key == k).first()
+                if existing is None:
+                    ug_db.add(SystemConfig(key=k, value=v))
+                    changed = True
+                elif existing.value != v:
+                    existing.value = v
+                    changed = True
+            if changed:
+                ug_db.commit()
+    except Exception as exc:
+        print(f"Note: active period sync skipped: {exc}")
+
+
 def init_db(workspace: Optional[str] = None):
     """Explicitly create schema tables/indexes and apply additive column migrations."""
     targets = [normalize_workspace(workspace)] if workspace is not None else get_configured_workspaces()
@@ -759,6 +790,8 @@ def init_db(workspace: Optional[str] = None):
         if factory is not None:
             with factory() as db:
                 sync_ref_counter(db)
+    if workspace is None:
+        _sync_shared_active_period()
     from auth_store import get_auth_store
     get_auth_store().init_schema()
 
