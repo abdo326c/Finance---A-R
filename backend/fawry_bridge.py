@@ -933,7 +933,7 @@ def fetch_fawry_payments_by_refs(refs: list[str]) -> list[dict[str, Any]]:
                    item_name, item_price, mapping, second_mapping, bank, is_settled,
                    erp_batch_number, student_level
             FROM transactions
-            WHERE reference_number IN ({placeholders})
+            WHERE TRIM(reference_number) IN ({placeholders})
               AND COALESCE(id_status, '') = 'Valid'
               AND UPPER(COALESCE(payment_status, 'PAID')) = 'PAID'
             ORDER BY id
@@ -966,7 +966,7 @@ def fetch_valid_fawry_refs(refs: list[str]) -> set[str]:
         sql = f"""
             SELECT DISTINCT reference_number
             FROM transactions
-            WHERE reference_number IN ({placeholders})
+            WHERE TRIM(reference_number) IN ({placeholders})
               AND COALESCE(id_status, '') = 'Valid'
               AND UPPER(COALESCE(payment_status, 'PAID')) = 'PAID'
         """
@@ -999,7 +999,7 @@ def fetch_fawry_ref_statuses(refs: list[str]) -> dict[str, str]:
         sql = f"""
             SELECT reference_number, id_status, payment_status
             FROM transactions
-            WHERE reference_number IN ({placeholders})
+            WHERE TRIM(reference_number) IN ({placeholders})
             ORDER BY id
         """
         try:
@@ -1019,29 +1019,77 @@ def fetch_fawry_ref_statuses(refs: list[str]) -> dict[str, str]:
     return {**{ref: ", ".join(labels) for ref, labels in statuses.items()}, **bm_statuses}
 
 
+def search_bm_payment_refs(needle: str, limit: int = 500) -> list[str]:
+    """BM link refs ("BM:...") of valid deposits matching bank name, reference, or description."""
+    q = str(needle or "").strip().lower()
+    if not q:
+        return []
+    safe_limit = max(1, min(int(limit), 2000))
+    if q in BM_BANK.lower() or q == "bm":
+        sql = """
+            SELECT reference_number
+            FROM foreign_transactions
+            WHERE COALESCE(id_status, '') = 'Valid'
+              AND COALESCE(amount, 0) > 0
+            ORDER BY id DESC
+            LIMIT ?
+        """
+        rows = _bm_query(sql, [safe_limit])
+        return [bm_link_ref(r.get("reference_number")) for r in rows if r.get("reference_number")]
+
+    q_no_prefix = q[len(BM_REF_PREFIX.lower()):] if q.startswith(BM_REF_PREFIX.lower()) else q
+    like = f"%{q}%"
+    like_ref = f"%{q_no_prefix}%"
+    sql = """
+        SELECT reference_number
+        FROM foreign_transactions
+        WHERE COALESCE(id_status, '') = 'Valid'
+          AND COALESCE(amount, 0) > 0
+          AND (
+              LOWER(COALESCE(reference_number, '')) LIKE ?
+              OR LOWER(COALESCE(transaction_ref, '')) LIKE ?
+              OR LOWER(COALESCE(deposit_method, '')) LIKE ?
+              OR LOWER(COALESCE(description, '')) LIKE ?
+              OR LOWER(COALESCE(matched_student_name, '')) LIKE ?
+              OR LOWER(COALESCE(extracted_name, '')) LIKE ?
+          )
+        ORDER BY id DESC
+        LIMIT ?
+    """
+    rows = _bm_query(sql, [like_ref, like, like, like, like, like, safe_limit])
+    return [bm_link_ref(r.get("reference_number")) for r in rows if r.get("reference_number")]
+
+
 def search_fawry_payment_refs(needle: str, limit: int = 500) -> list[str]:
-    """Reference numbers of valid paid Fawry payments whose bank, reference or item
+    """Reference numbers of valid paid Fawry/BM payments whose bank, reference or item
     name contains `needle` (used for statement bank/description searches)."""
     q = str(needle or "").strip()
     if not q:
         return []
-    like = f"%{q}%"
+    like = f"%{q.lower()}%"
+    safe_limit = max(1, min(int(limit), 2000))
     backend = get_auth_store()._backend
     sql = """
         SELECT reference_number
         FROM transactions
         WHERE COALESCE(id_status, '') = 'Valid'
           AND UPPER(COALESCE(payment_status, 'PAID')) = 'PAID'
-          AND (bank LIKE ? OR reference_number LIKE ? OR item_name LIKE ?)
+          AND (
+              LOWER(COALESCE(bank, '')) LIKE ?
+              OR LOWER(COALESCE(reference_number, '')) LIKE ?
+              OR LOWER(COALESCE(item_name, '')) LIKE ?
+          )
         LIMIT ?
     """
     try:
-        rows = backend.query(sql, [like, like, like, max(1, min(int(limit), 2000))])
+        rows = backend.query(sql, [like, like, like, safe_limit])
     except Exception as exc:
-        if _is_missing_table_error(exc):
-            return []
-        raise
-    return [str(r.get("reference_number") or "").strip() for r in rows if r.get("reference_number")]
+        if not _is_missing_table_error(exc):
+            raise
+        rows = []
+    fawry_hits = [str(r.get("reference_number") or "").strip() for r in rows if r.get("reference_number")]
+    bm_hits = search_bm_payment_refs(q, limit=safe_limit)
+    return list(dict.fromkeys(fawry_hits + bm_hits))
 
 
 
@@ -1156,7 +1204,7 @@ def fetch_bm_deposits_by_refs(refs: list[str], valid_only: bool = True) -> list[
         sql = f"""
             SELECT {_BM_COLS}
             FROM foreign_transactions
-            WHERE reference_number IN ({', '.join('?' for _ in chunk)})
+            WHERE TRIM(reference_number) IN ({', '.join('?' for _ in chunk)})
               AND COALESCE(amount, 0) > 0
               {status_clause}
             ORDER BY id

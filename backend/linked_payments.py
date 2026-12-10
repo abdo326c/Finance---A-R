@@ -14,6 +14,7 @@ from datetime import date, datetime
 from typing import Iterable, Optional
 
 from fastapi import HTTPException
+from sqlalchemy import or_
 
 import fawry_bridge
 from models import PaymentLink, round_money
@@ -163,7 +164,10 @@ def query_links(
         ids = [int(s) for s in student_ids if s is not None]
         if not ids:
             return []
-        q = q.filter(PaymentLink.student_id.in_(ids))
+        if len(ids) <= 500:
+            q = q.filter(PaymentLink.student_id.in_(ids))
+        else:
+            q = q.filter(or_(*[PaymentLink.student_id.in_(ids[i:i + 500]) for i in range(0, len(ids), 500)]))
     terms = [t for t in (terms or []) if t]
     if terms:
         q = q.filter(PaymentLink.term.in_(terms))
@@ -179,7 +183,10 @@ def query_links(
         refs = [r for r in fawry_refs if r]
         if not refs:
             return []
-        q = q.filter(PaymentLink.fawry_ref.in_(refs))
+        if len(refs) <= 500:
+            q = q.filter(PaymentLink.fawry_ref.in_(refs))
+        else:
+            q = q.filter(or_(*[PaymentLink.fawry_ref.in_(refs[i:i + 500]) for i in range(0, len(refs), 500)]))
     return q.order_by(PaymentLink.id).all()
 
 

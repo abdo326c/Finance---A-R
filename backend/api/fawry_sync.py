@@ -299,6 +299,11 @@ def _bm_block_reason(row: dict) -> Optional[str]:
     status = str(row.get("id_status") or "").strip()
     if status != "Valid":
         return f"Student not matched ({status or 'no ID status'})"
+    cur = fawry_bridge.bm_deposit_currency(row)
+    try:
+        normalize_currency(cur)
+    except ValueError:
+        return f"Unsupported currency ({cur})"
     return None
 
 

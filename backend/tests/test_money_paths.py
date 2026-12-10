@@ -655,6 +655,43 @@ class SponsorLedgerTests(_MoneyTestBase):
                              json=dict(amount=50, entry_date="2034-10-01", student_id=UNKNOWN_SID))
         self.assertEqual(r.status_code, 404, r.content)
 
+    def test_sponsor_resolves_fawry_master_names_and_sanitizes_export(self):
+        sp_name = "Money Path Master Sync Sponsor"
+        sp_id = self._sponsor(sp_name)
+        sid = 985310
+        fb = get_auth_store()._backend
+        fb.execute_write(
+            "INSERT OR REPLACE INTO student_master (student_id, full_name, college) VALUES (?, ?, ?)",
+            [str(sid), "Fawry Master Name", "ENG"],
+        )
+        with SessionLocal() as db:
+            db.add(Student(id=sid, name=None, college=None, level="UG", is_sponsored=True, sponsor_name=sp_name))
+            db.add(Transaction(
+                reference_no="DSC-SPN-M1", student_id=sid, transaction_type="Discount",
+                description="Sponsor Share 50%", debit=0.0, credit=1200.0, currency="EGP",
+                entry_date=_dt.date(2034, 10, 2), term="Fall", academic_year=2034,
+            ))
+            db.commit()
+
+        unbilled = self.client.get(f"/api/sponsors/{sp_id}/unbilled-shares", headers=self.auth()).json()
+        self.assertEqual(unbilled["rows"][0]["student_name"], "Fawry Master Name")
+
+        r = self.client.post(
+            f"/api/sponsors/{sp_id}/charges", headers=self.auth(ADMIN),
+            json=dict(student_id=sid, amount=100, term="Fall", academic_year=2034,
+                      entry_date="2034-10-03", description="=CMD('calc')"),
+        )
+        self.assertEqual(r.status_code, 200, r.content)
+
+        det = self.client.get(f"/api/sponsors/{sp_id}", headers=self.auth()).json()
+        self.assertEqual(det["students"][0]["student_name"], "Fawry Master Name")
+        self.assertEqual(det["students"][0]["college"], "ENG")
+
+        exp = self.client.get(f"/api/sponsors/{sp_id}/statement.xlsx", headers=self.auth())
+        self.assertEqual(exp.status_code, 200, exp.content)
+        ledger_df = pd.read_excel(io.BytesIO(exp.content), sheet_name="Ledger")
+        self.assertEqual(str(ledger_df.iloc[0]["Description"]), "'=CMD('calc')")
+
 
 # ── reconciliation (api/reconciliation.py) ───────────────────────────────────
 
@@ -726,6 +763,55 @@ class ReconciliationTests(_MoneyTestBase):
         j = r.json()
         self.assertEqual(sorted(m["student_id"] for m in j["matched"]), sorted([str(mism), str(match)]))
         self.assertEqual(j["mismatched"], [])
+
+    def test_currency_isolation_in_analyze_and_resolve(self):
+        sid = 985410
+        self.add_student(sid)
+        d = _dt.date(2034, 2, 1)
+        with SessionLocal() as db:
+            db.add(Transaction(reference_no="MPRC-EGP-1", student_id=sid, transaction_type="Invoice",
+                               description="egp fee", debit=1000.0, credit=0.0, currency="EGP",
+                               entry_date=d, term="Fall", academic_year=2034))
+            db.add(Transaction(reference_no="MPRC-USD-1", student_id=sid, transaction_type="Invoice",
+                               description="usd tuition", debit=500.0, credit=0.0, currency="USD",
+                               entry_date=d, term="Fall", academic_year=2034))
+            db.commit()
+
+        def ext(amount):
+            return {"ID": sid, "FN": "F", "LN": "L", "TYPE": "C", "AMT": amount, "DT": "2034-02-01",
+                    "DESC": "x", "CODE": "x", "TERM": "FALL", "YR": 2034}
+
+        base_form = {
+            "target_term": "Fall", "target_year": "2034", "recon_mode": "PowerCampus",
+            "cohort_scope": "All Students", "id_col": "ID", "fname_col": "FN", "lname_col": "LN", "type_col": "TYPE",
+            "amount_col": "AMT", "date_col": "DT", "desc_col": "DESC", "code_col": "CODE", "term_col": "TERM",
+            "year_col": "YR",
+        }
+        # EGP analysis ignores the USD 500 invoice
+        egp_csv = pd.DataFrame([ext(1000)]).to_csv(index=False).encode()
+        r_egp = self.client.post("/api/reconciliation/analyze", headers=self.auth(),
+                                 data={**base_form, "currency": "EGP"},
+                                 files={"file": ("pc.csv", egp_csv, "text/csv")})
+        self.assertEqual(r_egp.status_code, 200, r_egp.content)
+        self.assertEqual([m["student_id"] for m in r_egp.json()["matched"]], [str(sid)])
+
+        # USD analysis isolates the USD 500 invoice against a USD 600 external export
+        usd_csv = pd.DataFrame([ext(600)]).to_csv(index=False).encode()
+        r_usd = self.client.post("/api/reconciliation/analyze", headers=self.auth(),
+                                 data={**base_form, "currency": "USD"},
+                                 files={"file": ("pc.csv", usd_csv, "text/csv")})
+        self.assertEqual(r_usd.status_code, 200, r_usd.content)
+        self.assertEqual(r_usd.json()["currency"], "USD")
+        self.assertEqual(r_usd.json()["mismatched"][0]["discrepancy"], 100.0)
+
+        # Resolving in USD posts a USD transaction and closes the USD gap without touching EGP
+        res = self.client.post("/api/reconciliation/resolve/charge", headers=self.auth(),
+                               json={"student_id": sid, "term": "Fall", "year": 2034, "amount": 100, "currency": "USD"})
+        self.assertEqual(res.status_code, 200, res.content)
+        r_usd2 = self.client.post("/api/reconciliation/analyze", headers=self.auth(),
+                                  data={**base_form, "currency": "USD"},
+                                  files={"file": ("pc.csv", usd_csv, "text/csv")}).json()
+        self.assertEqual([m["student_id"] for m in r_usd2["matched"]], [str(sid)])
 
 
 if __name__ == "__main__":

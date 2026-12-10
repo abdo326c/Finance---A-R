@@ -37,6 +37,7 @@ from models import (
     round_money,
     write_audit,
 )
+from security import safe_filename, sanitize_dataframe_for_excel
 
 router = APIRouter()
 
@@ -86,6 +87,14 @@ def _balances(db: Session, sponsor_ids: Optional[list[int]] = None) -> dict[int,
             "total_credit": round_money(cr),
             "balance": round_money(float(dr or 0) - float(cr or 0)),
         }
+    return out
+
+
+def _chunked_students(db: Session, sids: set[int] | list[int]) -> list[Student]:
+    ordered = sorted({int(s) for s in sids if s is not None})
+    out: list[Student] = []
+    for i in range(0, len(ordered), 500):
+        out.extend(db.query(Student).filter(Student.id.in_(ordered[i:i + 500])).all())
     return out
 
 
@@ -154,11 +163,16 @@ def _unbilled_shares(db: Session, sp: Sponsor, term: Optional[str], year: Option
     conds = [func.lower(Transaction.description).like("sponsor share%")]
     if share_type_ids:
         conds.append(Transaction.scholarship_type_id.in_(share_type_ids))
+    sid_filter = (
+        Transaction.student_id.in_(sids)
+        if len(sids) <= 500
+        else or_(*[Transaction.student_id.in_(sids[i:i + 500]) for i in range(0, len(sids), 500)])
+    )
     q = (
         db.query(Transaction, Student.name)
         .join(Student, Student.id == Transaction.student_id)
         .filter(
-            Transaction.student_id.in_(sids),
+            sid_filter,
             Transaction.transaction_type.in_(SHARE_TX_TYPES),
             Transaction.credit > 0,
             or_(*conds),
@@ -169,6 +183,7 @@ def _unbilled_shares(db: Session, sp: Sponsor, term: Optional[str], year: Option
     if year:
         q = q.filter(Transaction.academic_year == int(year))
     rows = q.order_by(Transaction.academic_year, Transaction.term, Transaction.student_id).all()
+    fawry_dir = fawry_bridge.get_students_by_ids({t.student_id for t, _ in rows}) if rows else {}
     refs = [t.reference_no for t, _ in rows]
     billed = set()
     for i in range(0, len(refs), 500):
@@ -180,7 +195,11 @@ def _unbilled_shares(db: Session, sp: Sponsor, term: Optional[str], year: Option
         {
             "source_ref": t.reference_no,
             "student_id": t.student_id,
-            "student_name": name,
+            "student_name": (
+                fawry_dir[t.student_id].full_name
+                if t.student_id in fawry_dir and fawry_dir[t.student_id].full_name
+                else name
+            ),
             "description": t.description,
             "amount": round_money(float(t.credit or 0) - float(t.debit or 0)),
             "currency": t.currency or "EGP",
@@ -319,8 +338,14 @@ def get_sponsor(sponsor_id: int, current_user=Depends(get_current_user), db: Ses
         .all()
     )
     sids = _linked_student_ids(db, sp)
-    students = db.query(Student).filter(Student.id.in_(sids)).all() if sids else []
-    names = {s.id: s.name for s in students}
+    students = _chunked_students(db, sids) if sids else []
+    local_by_id = {s.id: s for s in students}
+    fawry_dir = fawry_bridge.get_students_by_ids(sids) if sids else {}
+    merged_by_id = {
+        sid: fawry_bridge.merge_student_view(sid, local_by_id.get(sid), fawry_dir)
+        for sid in sids
+    }
+    names = {sid: m["name"] for sid, m in merged_by_id.items()}
 
     billed_by_student: dict[tuple[int, str], dict[str, float]] = {}
     for t in entries:
@@ -334,13 +359,14 @@ def get_sponsor(sponsor_id: int, current_user=Depends(get_current_user), db: Ses
 
     linked_now = {s.id for s in students if (s.sponsor_name or "").strip().lower() == sp.name.strip().lower()}
     student_rows = []
-    for s in sorted(students, key=lambda x: x.id):
-        curs = sorted({c for (sid, c) in billed_by_student if sid == s.id}) or ["EGP"]
+    for sid in sorted(sids):
+        m = merged_by_id[sid]
+        curs = sorted({c for (s_id, c) in billed_by_student if s_id == sid}) or ["EGP"]
         for cur in curs:
-            b = billed_by_student.get((s.id, cur), {"charged": 0.0, "paid": 0.0})
+            b = billed_by_student.get((sid, cur), {"charged": 0.0, "paid": 0.0})
             student_rows.append({
-                "student_id": s.id, "student_name": s.name, "college": s.college,
-                "currently_linked": s.id in linked_now, "currency": cur,
+                "student_id": sid, "student_name": m["name"], "college": m["college"],
+                "currently_linked": sid in linked_now, "currency": cur,
                 "charged": round_money(b["charged"]), "paid": round_money(b["paid"]),
             })
 
@@ -430,9 +456,10 @@ def post_sponsor_charge(sponsor_id: int, body: ChargeBody, current_user=Depends(
                         db: Session = Depends(get_db)):
     sp = _get_sponsor(db, sponsor_id)
     stu = _require_student(db, body.student_id)
+    stu_name = fawry_bridge.merge_student_view(body.student_id, stu)["name"]
     refs = _post(db, sp, current_user.username, [{
         "student_id": body.student_id,
-        "description": body.description or f"Tuition - {stu.name or body.student_id} - {body.term} {body.academic_year}",
+        "description": body.description or f"Tuition - {stu_name} - {body.term} {body.academic_year}",
         "debit": round_money(body.amount), "credit": 0.0, "currency": _currency(body.currency),
         "entry_date": body.entry_date, "term": body.term, "academic_year": body.academic_year,
     }], CHARGE, "SPONSOR_CHARGE")
@@ -501,14 +528,17 @@ def export_sponsor_statement(sponsor_id: int, current_user=Depends(get_current_u
         {"Currency": cur, "Total Charged": b["total_debit"], "Total Paid / Credited": b["total_credit"], "Balance": b["balance"]}
         for cur, b in sp["balances"].items()
     ])
+    summary = sanitize_dataframe_for_excel(summary)
+    df = sanitize_dataframe_for_excel(df)
+    students_df = sanitize_dataframe_for_excel(pd.DataFrame(detail["students"]))
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as xw:
         summary.to_excel(xw, sheet_name="Summary", index=False)
         df.to_excel(xw, sheet_name="Ledger", index=False)
-        pd.DataFrame(detail["students"]).to_excel(xw, sheet_name="Students", index=False)
-    safe = "".join(ch if ch.isalnum() or ch in " -_" else "_" for ch in sp["name"]).strip() or "sponsor"
+        students_df.to_excel(xw, sheet_name="Students", index=False)
+    fname = safe_filename(f"Sponsor_Statement_{sp['name']}.xlsx", "Sponsor_Statement.xlsx")
     return Response(
         content=buf.getvalue(),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="Sponsor_Statement_{safe}.xlsx"'},
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
     )

@@ -78,7 +78,8 @@ def export_batch(batch_id: str, current_user = Depends(require_accountant), db: 
             s.name AS "Student Name", t.transaction_type AS "Type",
             t.description AS "Description", t.entry_date AS "Date",
             t.term AS "Term", t.academic_year AS "Year",
-            t.hours_change AS "Hours", t.debit AS "Debit", t.credit AS "Credit"
+            t.hours_change AS "Hours", COALESCE(t.currency, 'EGP') AS "Currency",
+            t.debit AS "Debit", t.credit AS "Credit"
         FROM transactions t LEFT JOIN students s ON t.student_id=s.id
         WHERE t.batch_id=:bid ORDER BY t.id
     """)
@@ -92,7 +93,8 @@ def export_batch(batch_id: str, current_user = Depends(require_accountant), db: 
         extra = pd.DataFrame([{
             "Ref No": p.reference_no, "Student ID": p.student_id, "Student Name": names.get(p.student_id),
             "Type": p.transaction_type, "Description": p.description, "Date": p.entry_date,
-            "Term": p.term, "Year": p.academic_year, "Hours": 0.0, "Debit": 0.0, "Credit": p.credit,
+            "Term": p.term, "Year": p.academic_year, "Hours": 0.0, "Currency": p.currency,
+            "Debit": 0.0, "Credit": p.credit,
         } for p in linked])
         df = extra if df.empty else pd.concat([df, extra], ignore_index=True)
     if df.empty:
