@@ -2833,3 +2833,49 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
         prev3 = self.client.post("/api/fawry-sync/preview", headers=editor_hdr, json={
             "source": "bm", "start_date": "2033-02-01", "end_date": "2033-02-28"}).json()
         self.assertEqual(prev3["already_synced_count"], 0)
+
+    def test_33_daily_check_covers_bm_deposits(self):
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+        sid = 973301
+        fb = get_auth_store()._backend
+        for ref, vd, td, amt, s, st in [
+            ("DCBM-POSTED", "2034-05-02", None, 1000.0, str(sid), "Valid"),
+            ("DCBM-MISS", None, "2034-05-03", 400.0, str(sid), "Valid"),    # transaction date only
+            ("DCBM-NOID", "2034-05-03", None, 250.0, "", "Not Found"),      # reported, not a failure
+            ("DCBM-RECENT", "2034-05-19", None, 999.0, str(sid), "Valid"),  # inside the grace days
+        ]:
+            fb.execute_write(
+                """INSERT OR REPLACE INTO foreign_transactions
+                   (reference_number, value_date, transaction_date, amount, currency, student_id, id_status)
+                   VALUES (?, ?, ?, ?, 'USD', ?, ?)""",
+                [ref, vd, td, amt, s, st],
+            )
+        with SessionLocal() as db:
+            db.add(PaymentLink(fawry_ref="BM:DCBM-POSTED", reference_no="PAY-DCBM-1", student_id=sid, term="Spring",
+                               academic_year=2034, currency="USD", batch_id="DCBM-BATCH", created_by="tester"))
+            db.commit()
+        try:
+            j = self.client.get("/api/reconciliation/daily-check?as_of=2034-05-20", headers=editor_hdr).json()
+            bm = j["bm"]
+            self.assertFalse(j["ok"])
+            self.assertEqual(bm["currency"], "USD")
+            self.assertEqual((bm["deposit_count"], bm["deposit_amount"]), (2, 1400.0))
+            self.assertEqual((bm["unposted_count"], bm["unposted_amount"]), (1, 400.0))
+            self.assertEqual([d["date"] for d in bm["unposted_days"]], ["2034-05-03"])
+            self.assertEqual((bm["unmatched_count"], bm["unmatched_amount"]), (1, 250.0))
+            self.assertNotIn(str(sid), json.dumps(j))  # totals only, no student data
+
+            # Posting the missing one clears the BM gap; the unmatched one alone doesn't fail it.
+            with SessionLocal() as db:
+                db.add(PaymentLink(fawry_ref="BM:DCBM-MISS", reference_no="PAY-DCBM-2", student_id=sid, term="Spring",
+                                   academic_year=2034, currency="USD", batch_id="DCBM-BATCH", created_by="tester"))
+                db.commit()
+            j = self.client.get("/api/reconciliation/daily-check?as_of=2034-05-20", headers=editor_hdr).json()
+            self.assertEqual(j["bm"]["unposted_count"], 0)
+            self.assertEqual(j["bm"]["unmatched_count"], 1)
+            self.assertEqual(j["unposted_count"], 0)
+            self.assertEqual(j["ok"], j["vanished_count"] == 0)
+        finally:
+            with SessionLocal() as db:
+                db.query(PaymentLink).filter(PaymentLink.batch_id == "DCBM-BATCH").delete()
+                db.commit()
