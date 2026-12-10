@@ -1,4 +1,5 @@
 import asyncio
+import datetime as _dt
 import gzip
 import io
 import json
@@ -55,8 +56,11 @@ from helpers import (  # noqa: E402
 )
 from models import (  # noqa: E402
     DisputeLog,
+    FinancialStatusHistory,
     ScholarshipType,
     SessionLocal,
+    Sponsor,
+    SponsorTransaction,
     Student,
     StudentScholarship,
     PaymentLink,
@@ -2878,4 +2882,228 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
         finally:
             with SessionLocal() as db:
                 db.query(PaymentLink).filter(PaymentLink.batch_id == "DCBM-BATCH").delete()
+                db.commit()
+
+    def test_34_linked_payment_only_reports_bm_search_dashboard_and_batch_currency(self):
+        admin_hdr = self._auth_header("policy_admin@nu.edu.eg", "AdminPass123!")
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+        sid = 973401
+        fb = get_auth_store()._backend
+        fb.execute_write(
+            "INSERT OR REPLACE INTO student_master (student_id, full_name, college) VALUES (?, ?, ?)",
+            [str(sid), "Linked Only BM Student", "CS"],
+        )
+        fb.execute_write(
+            """INSERT OR REPLACE INTO foreign_transactions
+               (reference_number, value_date, transaction_date, amount, currency, student_id,
+                extracted_name, deposit_method, description, id_status)
+               VALUES (?, ?, ?, ?, 'USD', ?, 'Linked Only BM Student', 'Wire', 'Tuition wire', 'Valid')""",
+            ["BM-REP-1", "2036-03-10", "2036-03-10", 800.0, str(sid)],
+        )
+        with SessionLocal() as db:
+            db.add(PaymentLink(
+                fawry_ref="BM:BM-REP-1", reference_no="PAY-REP-1", student_id=sid,
+                term="Spring", academic_year=2036, currency="USD",
+                batch_id="BM-SYNC-REP34", created_by="tester",
+            ))
+            db.commit()
+        try:
+            # Period Closing includes student with only a linked payment in the date range
+            pc = self.client.get(
+                "/api/reports/generate?format=Period%20Closing%20(Activity%20Summary)"
+                "&terms=Spring&years=2036&start_date=2036-03-01&end_date=2036-03-31",
+                headers=editor_hdr,
+            )
+            self.assertEqual(pc.status_code, 200, pc.content)
+            pc_rows = [r for r in pc.json()["data"] if r.get("ID") == sid]
+            self.assertEqual(len(pc_rows), 1)
+            self.assertEqual((pc_rows[0]["Currency"], pc_rows[0]["Payments Received"]), ("USD", 800.0))
+
+            # Accounting Summary includes student with linked payment even with 0 local transactions
+            acc = self.client.get(
+                "/api/reports/generate?format=Accounting%20Summary&terms=Spring&years=2036",
+                headers=editor_hdr,
+            )
+            self.assertEqual(acc.status_code, 200, acc.content)
+            acc_rows = [r for r in acc.json()["data"] if r.get("ID") == sid]
+            self.assertEqual(len(acc_rows), 1)
+            self.assertEqual((acc_rows[0]["Currency"], acc_rows[0]["Payments"]), ("USD", 800.0))
+
+            # Statement bank filter finds BM deposits by bank name and by BM ref
+            for needle in ("Banque Misr", "BM-REP-1"):
+                stmt = self.client.get(
+                    f"/api/statement/search?sid={sid}&bank={urlencode({'x': needle})[2:]}",
+                    headers=editor_hdr,
+                )
+                self.assertEqual(stmt.status_code, 200, stmt.content)
+                self.assertEqual(len(stmt.json()["transactions"]), 1)
+                self.assertEqual(stmt.json()["transactions"][0]["Ref No"], "PAY-REP-1")
+
+            # Dashboard ar_ids includes students who only have payment_links
+            dash = self.client.get("/api/dashboard/metrics?term=Spring&year=2036", headers=editor_hdr)
+            self.assertEqual(dash.status_code, 200, dash.content)
+            self.assertGreater(dash.json()["metrics"]["total_payments"], 0.0)
+
+            # Batch export includes Currency column for linked BM payments
+            exp = self.client.get("/api/batches/export/BM-SYNC-REP34", headers=admin_hdr)
+            self.assertEqual(exp.status_code, 200, exp.content)
+            df_exp = pd.read_excel(io.BytesIO(exp.content))
+            self.assertIn("Currency", df_exp.columns)
+            self.assertEqual(df_exp.iloc[0]["Currency"], "USD")
+        finally:
+            with SessionLocal() as db:
+                db.query(PaymentLink).filter(PaymentLink.batch_id == "BM-SYNC-REP34").delete()
+                db.commit()
+
+    def test_35_unsupported_bm_currency_and_trimmed_refs(self):
+        admin_hdr = self._auth_header("policy_admin@nu.edu.eg", "AdminPass123!")
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+        sid = 973501
+        fb = get_auth_store()._backend
+        fb.execute_write(
+            "INSERT OR REPLACE INTO student_master (student_id, full_name, college) VALUES (?, ?, ?)",
+            [str(sid), "Trimmed Ref Student", "ENG"],
+        )
+        fb.execute_write(
+            """INSERT OR REPLACE INTO foreign_transactions
+               (reference_number, value_date, transaction_date, amount, currency, student_id, id_status)
+               VALUES (?, ?, ?, ?, 'EUR', ?, 'Valid')""",
+            ["BM-EUR-1", "2035-06-02", "2035-06-02", 500.0, str(sid)],
+        )
+        fb.execute_write(
+            """INSERT OR REPLACE INTO foreign_transactions
+               (reference_number, value_date, transaction_date, amount, currency, student_id, id_status)
+               VALUES (?, ?, ?, ?, 'USD', ?, 'Valid')""",
+            ["  TRIM-BM-1  ", "2035-06-02", "2035-06-02", 300.0, str(sid)],
+        )
+        prev = self.client.post("/api/fawry-sync/preview", headers=editor_hdr, json={
+            "source": "bm", "start_date": "2035-06-01", "end_date": "2035-06-30",
+        }).json()
+        by_ref = {r["reference_number"]: r for r in prev["pending"]}
+        self.assertFalse(by_ref["BM-EUR-1"]["postable"])
+        self.assertIn("Unsupported currency", by_ref["BM-EUR-1"]["block_reason"])
+        self.assertTrue(by_ref["TRIM-BM-1"]["postable"])
+
+        # Post trimmed ref and confirm it links and clears daily check (EUR is counted as unmatched/blocked, not unposted)
+        post = self.client.post("/api/fawry-sync/post", headers=admin_hdr, json={
+            "source": "bm", "term": "Summer", "year": 2035,
+            "reference_numbers": ["TRIM-BM-1", "BM-EUR-1"],
+        })
+        self.assertEqual(post.status_code, 200, post.content)
+        self.assertEqual(post.json()["posted_count"], 1)
+        batch_id = post.json()["batch_id"]
+        try:
+            dc = self.client.get("/api/reconciliation/daily-check?as_of=2035-06-20", headers=editor_hdr).json()
+            self.assertEqual(dc["bm"]["unposted_count"], 0)
+            self.assertGreaterEqual(dc["bm"]["unmatched_count"], 1)
+        finally:
+            if batch_id:
+                self.client.delete(f"/api/batches/{batch_id}", headers=admin_hdr)
+
+    def test_36_dashboard_ar_analytics_payload(self):
+        editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")
+        s_hold = 973601
+        s_credit = 973602
+        fb = get_auth_store()._backend
+        fb.execute_write(
+            "INSERT OR REPLACE INTO student_master (student_id, full_name, college) VALUES (?, ?, ?)",
+            [str(s_hold), "Dash Hold Student", "CS"],
+        )
+        fb.execute_write(
+            "INSERT OR REPLACE INTO student_master (student_id, full_name, college) VALUES (?, ?, ?)",
+            [str(s_credit), "Dash Credit Student", "BUS"],
+        )
+        fawry_bridge.invalidate_student_cache()
+        fb.execute_write(
+            """INSERT OR REPLACE INTO foreign_transactions
+               (reference_number, value_date, transaction_date, amount, currency, student_id, id_status)
+               VALUES (?, ?, ?, ?, 'USD', ?, 'Valid')""",
+            ["DASH-BM-1", "2037-04-05", "2037-04-05", 200.0, str(s_hold)],
+        )
+        with SessionLocal() as db:
+            sch_type = db.query(ScholarshipType).filter(ScholarshipType.name == "Dash Merit").first()
+            if sch_type is None:
+                sch_type = ScholarshipType(name="Dash Merit")
+                db.add(sch_type)
+                db.flush()
+            sp = Sponsor(name="Dash Test Sponsor", sponsor_type="Corporate", is_active=True)
+            db.add(sp)
+            db.flush()
+            db.add(SponsorTransaction(
+                reference_no="SPC-DASH-1", sponsor_id=sp.id, student_id=s_hold,
+                transaction_type="Sponsor Charge", description="Sponsor tuition",
+                debit=4500.0, credit=0.0, currency="EGP",
+                entry_date=_dt.date(2037, 4, 2), term="Spring", academic_year=2037,
+            ))
+            db.add(Student(id=s_hold, level="UG", is_sponsored=True, sponsor_name="Dash Test Sponsor"))
+            db.add(Student(id=s_credit, level="PG"))
+            db.add(FinancialStatusHistory(
+                student_id=s_hold, status="Financial Hold", comment="Overdue",
+                term="Spring", academic_year=2037, created_by="tester",
+            ))
+            db.add(DisputeLog(student_id=s_hold, is_disputed=True, notes="Check fee", updated_by="tester"))
+            db.add_all([
+                Transaction(
+                    reference_no="INV-DASH-1", student_id=s_hold, transaction_type="Invoice",
+                    description="Tuition", debit=20000.0, credit=0.0, currency="EGP",
+                    entry_date=_dt.date(2037, 4, 1), term="Spring", academic_year=2037,
+                ),
+                Transaction(
+                    reference_no="SCH-DASH-1", student_id=s_hold, scholarship_type_id=sch_type.id,
+                    transaction_type="Discount", description="Dash Merit 25%",
+                    debit=0.0, credit=5000.0, currency="EGP",
+                    entry_date=_dt.date(2037, 4, 1), term="Spring", academic_year=2037,
+                ),
+                Transaction(
+                    reference_no="PAY-DASH-L1", student_id=s_credit,
+                    transaction_type="Payment Receipt", description="Advance",
+                    debit=0.0, credit=3000.0, currency="EGP",
+                    entry_date=_dt.date(2037, 4, 3), term="Spring", academic_year=2037,
+                ),
+            ])
+            db.add(PaymentLink(
+                fawry_ref="BM:DASH-BM-1", reference_no="PAY-DASH-BM1", student_id=s_hold,
+                term="Spring", academic_year=2037, currency="USD",
+                batch_id="BM-SYNC-DASH36", created_by="tester",
+            ))
+            db.commit()
+        try:
+            res = self.client.get("/api/dashboard/metrics?term=Spring&year=2037", headers=editor_hdr)
+            self.assertEqual(res.status_code, 200, res.content)
+            d = res.json()
+
+            self.assertGreaterEqual(d["metrics"]["total_students"], 2)
+            self.assertEqual(d["account_standing"]["partial"]["count"], 1)
+            self.assertEqual(d["account_standing"]["credit"]["count"], 1)
+            self.assertGreaterEqual(d["controls"]["holds_count"], 1)
+            self.assertGreaterEqual(d["controls"]["disputes_count"], 1)
+            self.assertGreater(d["controls"]["holds_balance"], 0)
+            self.assertEqual(d["payment_channels"]["bm"]["count"], 1)
+            self.assertEqual(d["payment_channels"]["bm"]["amount_usd"], 200.0)
+            self.assertEqual(d["payment_channels"]["ledger"]["amount_egp"], 3000.0)
+
+            curs = {c["currency"]: c for c in d["currency_summary"]}
+            self.assertIn("EGP", curs)
+            self.assertIn("USD", curs)
+            self.assertEqual(curs["USD"]["payments"], 200.0)
+
+            debtors = {x["student_id"]: x for x in d["top_debtors"]}
+            self.assertIn(s_hold, debtors)
+            self.assertTrue(debtors[s_hold]["has_hold"])
+            self.assertTrue(debtors[s_hold]["is_disputed"])
+            self.assertEqual(debtors[s_hold]["name"], "Dash Hold Student")
+
+            sch_names = {s["name"] for s in d["scholarship_breakdown"]}
+            self.assertIn("Dash Merit", sch_names)
+            self.assertTrue(any(m["month"] == "2037-04" for m in d["monthly_cashflow"]))
+            self.assertTrue(any(sp["name"] == "Dash Test Sponsor" for sp in d["sponsors_summary"]["top_sponsors"]))
+            self.assertTrue(all("Collection_Rate" in b and "Students_Owing" in b for b in d["breakdown"]))
+        finally:
+            with SessionLocal() as db:
+                db.query(PaymentLink).filter(PaymentLink.batch_id == "BM-SYNC-DASH36").delete()
+                db.query(Transaction).filter(Transaction.reference_no.in_(["INV-DASH-1", "SCH-DASH-1", "PAY-DASH-L1"])).delete(synchronize_session=False)
+                db.query(DisputeLog).filter(DisputeLog.student_id == s_hold).delete()
+                db.query(FinancialStatusHistory).filter(FinancialStatusHistory.student_id == s_hold).delete()
+                db.query(SponsorTransaction).filter(SponsorTransaction.reference_no == "SPC-DASH-1").delete()
+                db.query(Sponsor).filter(Sponsor.name == "Dash Test Sponsor").delete()
                 db.commit()

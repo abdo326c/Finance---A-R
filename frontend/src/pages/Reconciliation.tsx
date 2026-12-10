@@ -39,6 +39,7 @@ interface ReconResult {
   mismatched: ReconMismatchRecord[];
   missing_local: ReconMissingLocalRecord[];
   missing_ext: Array<Record<string, unknown>>;
+  currency?: string;
 }
 
 export default function Reconciliation() {
@@ -55,6 +56,7 @@ export default function Reconciliation() {
   const targetYear = targetYearSel || (years[0] ? years[0].toString() : '');
 
   const [reconMode, setReconMode] = useState('PowerCampus ⇆ Local A/R Database');
+  const [currency, setCurrency] = useState<'EGP' | 'USD'>('EGP');
   const [cohortScope, setCohortScope] = useState('Active Local Student Cohort Only');
   const [enableChargeDate, setEnableChargeDate] = useState(false);
   const currentYear = new Date().getFullYear();
@@ -103,6 +105,7 @@ export default function Reconciliation() {
     formData.append('target_term', targetTerm);
     formData.append('target_year', targetYear.toString());
     formData.append('recon_mode', reconMode);
+    formData.append('currency', currency);
     formData.append('cohort_scope', cohortScope);
     if (payCutoff) formData.append('pay_cutoff', payCutoff);
     formData.append('enable_charge_date', enableChargeDate.toString());
@@ -154,18 +157,20 @@ export default function Reconciliation() {
     }
   };
 
+  const activeCurrency = result?.currency || currency;
+
   const handleResolve = async (studentId: number, action: string, amount: number) => {
     if (!canEdit) return;
     const ok = await confirm({
       title: 'Apply Reconciliation Adjustment?',
-      message: `Are you sure you want to safe-import a ${action} of ${amount.toLocaleString()} EGP for Student ${studentId}?`,
+      message: `Are you sure you want to safe-import a ${action} of ${amount.toLocaleString()} ${activeCurrency} for Student ${studentId}?`,
       confirmLabel: 'Import Adjustment',
       variant: 'primary',
     });
     if (!ok) return;
     try {
       await api.post(`/api/reconciliation/resolve/${action}`, {
-        student_id: studentId, term: targetTerm, year: parseInt(targetYear), amount
+        student_id: studentId, term: targetTerm, year: parseInt(targetYear), amount, currency: activeCurrency
       });
       toast.success("Resolution imported successfully!");
       await runAnalysis();
@@ -187,7 +192,7 @@ export default function Reconciliation() {
       <div className="recon-inspector stack-md animate-fade-in" style={{ marginTop: '20px' }}>
         <div className="card-header" style={{ marginBottom: 0 }}>
           <h3 className="card-title"><Wrench size={17} /> Diagnostics for {item.name} ({item.student_id})</h3>
-          <span className="badge badge-danger">Total Diff: {item.discrepancy > 0 ? '+' : ''}{item.discrepancy.toLocaleString('en-EG', { minimumFractionDigits: 2 })} EGP</span>
+          <span className="badge badge-danger">Total Diff: {item.discrepancy > 0 ? '+' : ''}{item.discrepancy.toLocaleString('en-EG', { minimumFractionDigits: 2 })} {activeCurrency}</span>
         </div>
 
         {item.is_disputed && (
@@ -225,37 +230,37 @@ export default function Reconciliation() {
         <div className="form-grid cols-3">
           <div className="recon-diag-step">
             <h4>Step 1: Tuition Charges</h4>
-            <p>PowerCampus: <b>{item.pc_charges.toLocaleString()} EGP</b></p>
-            <p>Local A/R: <b>{item.loc_charges.toLocaleString()} EGP</b></p>
+            <p>PowerCampus: <b>{item.pc_charges.toLocaleString()} {activeCurrency}</b></p>
+            <p>Local A/R: <b>{item.loc_charges.toLocaleString()} {activeCurrency}</b></p>
             <div>
               {Math.abs(chgDiff) < 0.01 ? (
                 <span className="badge badge-success"><CheckCircle size={13} /> Charges Match</span>
               ) : (
-                <span className="badge badge-danger"><XCircle size={13} /> Mismatch: {chgDiff > 0 ? '+' : ''}{chgDiff.toLocaleString()} EGP</span>
+                <span className="badge badge-danger"><XCircle size={13} /> Mismatch: {chgDiff > 0 ? '+' : ''}{chgDiff.toLocaleString()} {activeCurrency}</span>
               )}
             </div>
           </div>
           <div className="recon-diag-step">
             <h4>Step 2: Scholarships</h4>
-            <p>PowerCampus: <b>{item.pc_discounts.toLocaleString()} EGP</b></p>
-            <p>Local A/R: <b>{item.loc_discounts.toLocaleString()} EGP</b></p>
+            <p>PowerCampus: <b>{item.pc_discounts.toLocaleString()} {activeCurrency}</b></p>
+            <p>Local A/R: <b>{item.loc_discounts.toLocaleString()} {activeCurrency}</b></p>
             <div>
               {Math.abs(dscDiff) < 0.01 ? (
                 <span className="badge badge-success"><CheckCircle size={13} /> Discounts Match</span>
               ) : (
-                <span className="badge badge-danger"><XCircle size={13} /> Mismatch: {dscDiff > 0 ? '+' : ''}{dscDiff.toLocaleString()} EGP</span>
+                <span className="badge badge-danger"><XCircle size={13} /> Mismatch: {dscDiff > 0 ? '+' : ''}{dscDiff.toLocaleString()} {activeCurrency}</span>
               )}
             </div>
           </div>
           <div className="recon-diag-step">
             <h4>Step 3: Payments &amp; Receipts</h4>
-            <p>PowerCampus: <b>{item.pc_payments.toLocaleString()} EGP</b></p>
-            <p>Local A/R: <b>{item.loc_payments.toLocaleString()} EGP</b></p>
+            <p>PowerCampus: <b>{item.pc_payments.toLocaleString()} {activeCurrency}</b></p>
+            <p>Local A/R: <b>{item.loc_payments.toLocaleString()} {activeCurrency}</b></p>
             <div>
               {Math.abs(pmtDiff) < 0.01 ? (
                 <span className="badge badge-success"><CheckCircle size={13} /> Payments Match</span>
               ) : (
-                <span className="badge badge-danger"><XCircle size={13} /> Mismatch: {pmtDiff > 0 ? '+' : ''}{pmtDiff.toLocaleString()} EGP</span>
+                <span className="badge badge-danger"><XCircle size={13} /> Mismatch: {pmtDiff > 0 ? '+' : ''}{pmtDiff.toLocaleString()} {activeCurrency}</span>
               )}
             </div>
           </div>
@@ -265,7 +270,7 @@ export default function Reconciliation() {
           <div className="alert alert-info" style={{ marginBottom: 0 }}>
             <div className="alert-body">
               <Info size={16} />
-              <span><b>Live Transaction Detected</b>: A payment of {pmtDiff.toLocaleString()} EGP was processed externally but is missing locally.</span>
+              <span><b>Live Transaction Detected</b>: A payment of {pmtDiff.toLocaleString()} {activeCurrency} was processed externally but is missing locally.</span>
             </div>
           </div>
         )}
@@ -392,6 +397,13 @@ export default function Reconciliation() {
                   <option>Local A/R Database ⇆ Microsoft Dynamics 365</option>
                 </select>
               </div>
+              <div className="form-group">
+                <label>Currency</label>
+                <select value={currency} onChange={e => setCurrency(e.target.value as 'EGP' | 'USD')}>
+                  <option value="EGP">EGP</option>
+                  <option value="USD">USD</option>
+                </select>
+              </div>
             </div>
 
             <div className="stack-md">
@@ -503,7 +515,7 @@ export default function Reconciliation() {
                     <div className="telemetry-metric">
                       <span className="telemetry-label">Abs Discrepancy Sum</span>
                       <span className="telemetry-value numeric text-danger">
-                        {result.mismatched.reduce((s, m) => s + Math.abs(m.discrepancy), 0).toLocaleString()} EGP
+                        {result.mismatched.reduce((s, m) => s + Math.abs(m.discrepancy), 0).toLocaleString()} {activeCurrency}
                       </span>
                     </div>
                   </div>
@@ -516,7 +528,7 @@ export default function Reconciliation() {
                         <th>Name</th>
                         <th className="num-col">PowerCampus Bal</th>
                         <th className="num-col">Local Bal</th>
-                        <th className="num-col">Discrepancy (EGP)</th>
+                        <th className="num-col">Discrepancy ({activeCurrency})</th>
                         <th>Action</th>
                       </tr>
                     </thead>

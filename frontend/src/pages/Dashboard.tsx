@@ -1,38 +1,86 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
 import {
-  BarChart3,
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Award,
   Building2,
-  Calculator,
-  FileSpreadsheet,
+  CalendarClock,
+  CheckCircle2,
+  Coins,
+  ExternalLink,
+  Handshake,
   Landmark,
-  PieChart as PieChartIcon,
+  Layers,
   RotateCcw,
-  UserPlus,
+  ShieldAlert,
+  Users,
+  Wallet,
 } from 'lucide-react';
-import {
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip as RechartsTooltip,
-  Legend,
-  ResponsiveContainer,
-  PieChart,
-  Pie,
-  Cell,
-} from 'recharts';
 import './Dashboard.css';
 import { cachedGet } from '../utils/api';
 import { useLookups } from '../context/useLookups';
 import { useToast } from '../context/useToast';
 import { getApiErrorMessage } from '../utils/apiError';
-import { isEditorOrAdmin } from '../utils/auth';
 import PageHeader from '../components/PageHeader';
 
-interface DashboardData {
+interface StandingBucket {
+  count: number;
+  balance_egp: number;
+  billed_egp: number;
+  collected_egp: number;
+}
+
+interface CurrencySummaryItem {
+  currency: string;
+  students: number;
+  gross_billed: number;
+  discounts: number;
+  net_expected: number;
+  payments: number;
+  net_balance: number;
+  collection_rate: number;
+  students_owing: number;
+  total_owing: number;
+  students_credit: number;
+  total_credit: number;
+}
+
+interface TopDebtor {
+  student_id: number;
+  name: string;
+  college: string | null;
+  level: string | null;
+  net_billed: number;
+  paid: number;
+  net_balance: number;
+  currency_balances: Record<string, number>;
+  is_sponsored: boolean;
+  sponsor_name: string | null;
+  has_hold: boolean;
+  is_disputed: boolean;
+}
+
+interface CollegeRow {
+  College: string | null;
+  Students: number;
+  Students_Owing?: number;
+  UG_Count?: number;
+  PG_Count?: number;
+  Tuition_Billed: number;
+  Other_Fees?: number;
+  Discounts: number;
+  Net_Receivable?: number;
+  Payments: number;
+  Net_Balance: number;
+  Collection_Rate?: number;
+  Discount_Rate?: number;
+}
+
+export interface DashboardData {
   metrics: {
     gross_billed: number;
     total_discounts: number;
@@ -44,27 +92,91 @@ interface DashboardData {
     pg_count?: number;
     active_count: number;
   };
-  breakdown: Array<{
-    College: string;
-    Students: number;
-    Tuition_Billed: number;
-    Discounts: number;
-    Payments: number;
-    Net_Balance: number;
+  usd_to_egp?: number;
+  breakdown: CollegeRow[];
+  currency_summary?: CurrencySummaryItem[];
+  account_standing?: {
+    settled: StandingBucket;
+    partial: StandingBucket;
+    unpaid: StandingBucket;
+    credit: StandingBucket;
+    no_activity: StandingBucket;
+  };
+  balance_tiers?: Array<{ label: string; count: number; balance_egp: number }>;
+  top_debtors?: TopDebtor[];
+  payment_channels?: {
+    fawry: { count: number; amount_egp: number };
+    bm: { count: number; amount_egp: number; amount_usd: number };
+    ledger: { amount_egp: number };
+  };
+  scholarship_breakdown?: Array<{
+    name: string;
+    student_count: number;
+    amount_egp: number;
+    share_of_discounts_pct: number;
+    share_of_gross_pct: number;
   }>;
+  monthly_cashflow?: Array<{
+    month: string;
+    net_billed: number;
+    collected: number;
+    payment_count: number;
+  }>;
+  controls?: {
+    holds_count: number;
+    holds_balance: number;
+    disputes_count: number;
+    disputes_balance: number;
+  };
+  sponsors_summary?: {
+    active_sponsors: number;
+    balances_by_currency: Record<string, number>;
+    top_sponsors: Array<{
+      id: number;
+      name: string;
+      sponsor_type: string;
+      balances: Record<string, number>;
+    }>;
+  };
 }
+
+type SortKey =
+  | 'College'
+  | 'Students'
+  | 'Students_Owing'
+  | 'Gross_Billed'
+  | 'Discounts'
+  | 'Net_Receivable'
+  | 'Payments'
+  | 'Collection_Rate'
+  | 'Net_Balance';
+
+const fmtNum = (value: number) =>
+  new Intl.NumberFormat('en-EG', { maximumFractionDigits: 0 }).format(value || 0);
+
+const fmtCur = (value: number, cur = 'EGP') => `${cur} ${fmtNum(value)}`;
+
+const fmtMonth = (ym: string) => {
+  const [y, m] = ym.split('-');
+  const dt = new Date(Number(y), Number(m) - 1, 1);
+  if (Number.isNaN(dt.getTime())) return ym;
+  return dt.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+};
+
+const rateTone = (pct: number) => (pct >= 85 ? 'is-good' : pct >= 50 ? 'is-mid' : 'is-low');
 
 export default function Dashboard() {
   const { lookups } = useLookups();
   const { toast } = useToast();
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
-  const canWrite = isEditorOrAdmin();
 
   const [term, setTerm] = useState('All Terms');
   const [year, setYear] = useState('All Years');
   const [college, setCollege] = useState('All Colleges');
   const [level, setLevel] = useState('All Levels');
+  const [sortKey, setSortKey] = useState<SortKey>('Net_Balance');
+  const [sortDesc, setSortDesc] = useState(true);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -74,7 +186,7 @@ export default function Dashboard() {
         const result = await cachedGet<DashboardData>(
           '/api/dashboard/metrics',
           { params: { term, year, college, level }, signal: controller.signal },
-          30_000
+          30_000,
         );
         if (!controller.signal.aborted) setData(result);
       } catch (error: unknown) {
@@ -91,71 +203,154 @@ export default function Dashboard() {
     };
   }, [term, year, college, level, toast]);
 
-  const formatNumber = (value: number) =>
-    new Intl.NumberFormat('en-EG', { maximumFractionDigits: 0 }).format(value || 0);
+  const hasFilters =
+    term !== 'All Terms' || year !== 'All Years' || college !== 'All Colleges' || level !== 'All Levels';
 
-  const formatCurrency = (value: number) => `EGP ${formatNumber(value)}`;
+  const resetFilters = () => {
+    setTerm('All Terms');
+    setYear('All Years');
+    setCollege('All Colleges');
+    setLevel('All Levels');
+  };
 
-  const PIE_COLORS = ['#c2410c', '#ea580c', '#eab308', '#60a5fa', '#a78bfa'];
-  const hasFilters = term !== 'All Terms' || year !== 'All Years' || college !== 'All Colleges' || level !== 'All Levels';
+  const breakdown = useMemo(() => data?.breakdown ?? [], [data?.breakdown]);
 
-  const breakdown = data?.breakdown ?? [];
+  const sortedBreakdown = useMemo(() => {
+    const valOf = (r: CollegeRow, k: SortKey): number | string => {
+      if (k === 'College') return (r.College || 'ZZZ').toLowerCase();
+      if (k === 'Gross_Billed') return (r.Tuition_Billed || 0) + (r.Other_Fees || 0);
+      if (k === 'Net_Receivable') {
+        return r.Net_Receivable ?? (r.Tuition_Billed || 0) + (r.Other_Fees || 0) - (r.Discounts || 0);
+      }
+      if (k === 'Collection_Rate') {
+        if (r.Collection_Rate !== undefined) return r.Collection_Rate;
+        const nr = Math.max((r.Tuition_Billed || 0) - (r.Discounts || 0), 0);
+        return nr > 0 ? ((r.Payments || 0) / nr) * 100 : 0;
+      }
+      return Number(r[k] ?? 0);
+    };
+    return [...breakdown].sort((a, b) => {
+      const av = valOf(a, sortKey);
+      const bv = valOf(b, sortKey);
+      if (typeof av === 'string' && typeof bv === 'string') {
+        return sortDesc ? bv.localeCompare(av) : av.localeCompare(bv);
+      }
+      return sortDesc ? Number(bv) - Number(av) : Number(av) - Number(bv);
+    });
+  }, [breakdown, sortKey, sortDesc]);
+
+  const toggleSort = (key: SortKey) => {
+    if (sortKey === key) setSortDesc((d) => !d);
+    else {
+      setSortKey(key);
+      setSortDesc(key !== 'College');
+    }
+  };
+
+  const sortArrow = (key: SortKey) => {
+    if (sortKey !== key) return <ArrowUpDown size={11} className="dash-sort-idle" />;
+    return sortDesc ? <ArrowDown size={11} /> : <ArrowUp size={11} />;
+  };
+
   const totals = breakdown.reduce(
-    (acc, row) => ({
-      Students: acc.Students + (row.Students || 0),
-      Tuition_Billed: acc.Tuition_Billed + (row.Tuition_Billed || 0),
-      Discounts: acc.Discounts + (row.Discounts || 0),
-      Payments: acc.Payments + (row.Payments || 0),
-      Net_Balance: acc.Net_Balance + (row.Net_Balance || 0),
-    }),
-    { Students: 0, Tuition_Billed: 0, Discounts: 0, Payments: 0, Net_Balance: 0 }
+    (acc, row) => {
+      const grossRow = (row.Tuition_Billed || 0) + (row.Other_Fees || 0);
+      const netRec = row.Net_Receivable ?? grossRow - (row.Discounts || 0);
+      return {
+        Students: acc.Students + (row.Students || 0),
+        Students_Owing: acc.Students_Owing + (row.Students_Owing || 0),
+        Gross_Billed: acc.Gross_Billed + grossRow,
+        Discounts: acc.Discounts + (row.Discounts || 0),
+        Net_Receivable: acc.Net_Receivable + netRec,
+        Payments: acc.Payments + (row.Payments || 0),
+        Net_Balance: acc.Net_Balance + (row.Net_Balance || 0),
+      };
+    },
+    {
+      Students: 0,
+      Students_Owing: 0,
+      Gross_Billed: 0,
+      Discounts: 0,
+      Net_Receivable: 0,
+      Payments: 0,
+      Net_Balance: 0,
+    },
   );
+  const overallCollectionPct =
+    totals.Net_Receivable > 0 ? Math.round((totals.Payments / totals.Net_Receivable) * 1000) / 10 : 0;
 
   const gross = data?.metrics.gross_billed || 0;
   const collected = data?.metrics.total_payments || 0;
   const discounts = data?.metrics.total_discounts || 0;
-  const openDue = Math.max(data?.metrics.net_balance || 0, 0);
-  const splitDenom = Math.max(collected + discounts + openDue, gross, 1);
-  const collectedShare = Math.round((collected / splitDenom) * 100);
-  const discountShare = Math.round((discounts / splitDenom) * 100);
-  const dueShare = Math.max(0, 100 - collectedShare - discountShare);
+  const netExpected = Math.max(gross - discounts, 0);
+  const collectionPct = netExpected > 0 ? Math.round((collected / netExpected) * 1000) / 10 : 0;
+  const discountPct = gross > 0 ? ((discounts / gross) * 100).toFixed(1) : '0.0';
 
-  const netExpected = data
-    ? Math.max(data.metrics.gross_billed - data.metrics.total_discounts, 0)
+  const standing = data?.account_standing;
+  const activeAccountsCount = standing
+    ? standing.settled.count + standing.partial.count + standing.unpaid.count + standing.credit.count
     : 0;
-  const collectionPct = netExpected > 0 && data
-    ? Math.round((data.metrics.total_payments / netExpected) * 100)
-    : 0;
-  const discountPct = data && data.metrics.gross_billed > 0
-    ? ((data.metrics.total_discounts / data.metrics.gross_billed) * 100).toFixed(1)
-    : '0.0';
+  const owingCount = standing ? standing.partial.count + standing.unpaid.count : 0;
+  const creditCount = standing ? standing.credit.count : 0;
+
+  const standingRows = standing
+    ? [
+        { key: 'settled', label: 'Settled', cls: 'is-settled', hint: 'Balance ≤ 1 EGP', ...standing.settled },
+        { key: 'partial', label: 'Partially Paid', cls: 'is-partial', hint: 'Some payment posted', ...standing.partial },
+        { key: 'unpaid', label: 'Unpaid', cls: 'is-unpaid', hint: 'No payment posted', ...standing.unpaid },
+        { key: 'credit', label: 'Credit Balance', cls: 'is-credit', hint: 'Overpaid / advance', ...standing.credit },
+      ]
+    : [];
+
+  const channels = data?.payment_channels;
+  const channelTotal =
+    (channels?.fawry.amount_egp || 0) + (channels?.bm.amount_egp || 0) + (channels?.ledger.amount_egp || 0);
+  const channelRows = channels
+    ? [
+        {
+          key: 'fawry',
+          label: 'Fawry Live Sync',
+          meta: `${channels.fawry.count.toLocaleString()} tx`,
+          amount: channels.fawry.amount_egp,
+          cls: 'is-primary',
+        },
+        {
+          key: 'bm',
+          label: 'Banque Misr (USD)',
+          meta: `${channels.bm.count.toLocaleString()} dep · ${fmtCur(channels.bm.amount_usd, 'USD')}`,
+          amount: channels.bm.amount_egp,
+          cls: 'is-info',
+        },
+        {
+          key: 'ledger',
+          label: 'Direct / A/R Ledger',
+          meta: 'Manual, bulk & PC',
+          amount: channels.ledger.amount_egp,
+          cls: 'is-success',
+        },
+      ]
+    : [];
+
+  const currencySummary = data?.currency_summary ?? [];
+  const hasUsd = currencySummary.some((c) => c.currency === 'USD');
+  const balanceTiers = data?.balance_tiers ?? [];
+  const maxTierBalance = Math.max(...balanceTiers.map((t) => t.balance_egp), 1);
+  const topDebtors = data?.top_debtors ?? [];
+  const scholarships = data?.scholarship_breakdown ?? [];
+  const monthlyCashflow = data?.monthly_cashflow ?? [];
+  const maxMonthAmt = Math.max(...monthlyCashflow.flatMap((m) => [m.net_billed, m.collected]), 1);
+  const controls = data?.controls;
+  const sponsorsSummary = data?.sponsors_summary;
+  const sponsorBalEntries = Object.entries(sponsorsSummary?.balances_by_currency ?? {});
 
   return (
     <div className="page-container">
       <PageHeader
-        title="Executive Overview"
-        subtitle="University accounts receivable, scholarship impact, and tuition collections across cohorts."
-        actions={
-          canWrite ? (
-            <>
-              <Link to="/operations" className="btn-primary">
-                <Calculator size={15} />
-                Post Transaction
-              </Link>
-              <Link to="/registration" className="btn-secondary">
-                <UserPlus size={15} />
-                Registration
-              </Link>
-              <Link to="/bulk" className="btn-teal-soft">
-                <FileSpreadsheet size={15} />
-                Bulk Upload
-              </Link>
-            </>
-          ) : undefined
-        }
+        title="Student Accounts Overview"
+        subtitle="Live tuition receivables, student payment standing, currency exposure, and risk controls."
       />
 
-      <div className="card" style={{ marginBottom: '1rem', padding: '0.85rem 1.15rem' }}>
+      <div className="card dash-filter-card">
         <div className="filter-bar">
           <div className="form-group">
             <label htmlFor="dash-term">Term</label>
@@ -192,302 +387,613 @@ export default function Dashboard() {
             <select id="dash-level" value={level} onChange={(e) => setLevel(e.target.value)}>
               <option value="All Levels">All Levels</option>
               {(lookups.levels || ['UG', 'PG']).map((l: string) => (
-                <option key={l} value={l}>{l === 'PG' ? 'PG (Postgraduate)' : l === 'UG' ? 'UG (Undergraduate)' : l}</option>
+                <option key={l} value={l}>
+                  {l === 'PG' ? 'PG (Postgraduate)' : l === 'UG' ? 'UG (Undergraduate)' : l}
+                </option>
               ))}
             </select>
           </div>
 
           {hasFilters && (
-            <button
-              type="button"
-              className="btn-ghost"
-              onClick={() => {
-                setTerm('All Terms');
-                setYear('All Years');
-                setCollege('All Colleges');
-                setLevel('All Levels');
-              }}
-            >
+            <button type="button" className="btn-ghost" onClick={resetFilters}>
               <RotateCcw size={14} />
               Reset
             </button>
           )}
+
+          {hasUsd && data?.usd_to_egp ? (
+            <div className="dash-fx-pill" title="Reporting exchange rate used for combined EGP totals">
+              <Coins size={13} />
+              <span>1 USD = {data.usd_to_egp.toFixed(2)} EGP</span>
+            </div>
+          ) : null}
         </div>
       </div>
 
       {loading ? (
         <div className="dash-loading card">
           <div className="spinner-large" />
-          <p>Loading financial ledger metrics...</p>
+          <p>Loading student accounts ledger...</p>
         </div>
       ) : data ? (
-        <>
-          {/* 60/40 Bento Hero Architecture matching Fawry Query */}
-          <div className="dash-bento-hero">
-            <div className="hero-treasury-card">
-              <div className="hero-metric-top">
-                <div>
-                  <span className="hero-eyebrow">
-                    <Landmark size={13} /> Gross Tuition Billed
-                  </span>
-                  <div className="hero-currency-value">
-                    {formatCurrency(data.metrics.gross_billed)}
-                  </div>
-                </div>
-
-                <Link to="/explorer" className="hero-tx-pill" title="Open Student Explorer">
-                  <span className="hero-tx-pill-label">Total Students</span>
-                  <span className="hero-tx-pill-val">{data.metrics.total_students.toLocaleString()}</span>
-                </Link>
+        <div className="dash-stack">
+          {/* 1. Executive KPI Strip */}
+          <div className="dash-kpi-strip">
+            <div className="stat-card dash-kpi-card">
+              <div className="kpi-top">
+                <span className="kpi-label-row">
+                  <span className="kpi-dot is-primary" />
+                  <span className="kpi-label">Net Receivable</span>
+                </span>
+                <Landmark size={15} className="dash-kpi-icon" />
               </div>
-
-              <div className="hero-split-box">
-                <div className="split-track" role="img" aria-label="Receivables allocation breakdown">
-                  <div className="split-seg-collected" style={{ width: `${collectedShare}%` }} />
-                  <div className="split-seg-discount" style={{ width: `${discountShare}%` }} />
-                  <div className="split-seg-due" style={{ width: `${dueShare}%` }} />
-                </div>
-                <div className="split-legend">
-                  <span className="split-legend-item">
-                    <span className="kpi-dot is-primary" /> Collected ({collectedShare}%)
-                  </span>
-                  <span className="split-legend-item">
-                    <span className="kpi-dot is-warning" /> Scholarships ({discountShare}%)
-                  </span>
-                  <span className="split-legend-item">
-                    <span className="kpi-dot is-info" /> Open Receivable ({dueShare}%)
-                  </span>
-                </div>
+              <div className="kpi-value">{fmtCur(netExpected)}</div>
+              <div className="kpi-sub">
+                Gross {fmtCur(gross)} · Scholarships {fmtCur(discounts)} ({discountPct}%)
               </div>
             </div>
 
-            <div className="health-quadrant-grid">
-              <div className="stat-card">
-                <div className="kpi-top">
-                  <span className="kpi-label-row">
-                    <span className={`kpi-dot ${data.metrics.net_balance > 0 ? 'is-danger' : 'is-success'}`} />
-                    <span className="kpi-label">Net Balance Due</span>
-                  </span>
-                </div>
-                <div className={`kpi-value ${data.metrics.net_balance > 0 ? 'text-danger' : 'text-success'}`}>
-                  {formatCurrency(data.metrics.net_balance)}
-                </div>
-                <div className="kpi-sub">
-                  {data.metrics.net_balance > 0 ? 'Outstanding receivable' : 'No open balance'}
-                </div>
+            <div className="stat-card dash-kpi-card">
+              <div className="kpi-top">
+                <span className="kpi-label-row">
+                  <span className="kpi-dot is-success" />
+                  <span className="kpi-label">Total Collected</span>
+                </span>
+                <span className={`dash-rate-pill ${rateTone(collectionPct)}`}>{collectionPct}%</span>
               </div>
-
-              <div className="stat-card">
-                <div className="kpi-top">
-                  <span className="kpi-label-row">
-                    <span className="kpi-dot is-success" />
-                    <span className="kpi-label">Total Collected</span>
-                  </span>
-                </div>
-                <div className="kpi-value">{formatCurrency(data.metrics.total_payments)}</div>
-                <div className="kpi-sub">{collectionPct}% of net receivable</div>
+              <div className="kpi-value text-success">{fmtCur(collected)}</div>
+              <div className="kpi-sub">
+                {data.metrics.total_students.toLocaleString()} students ({data.metrics.active_count.toLocaleString()} active · UG{' '}
+                {(data.metrics.ug_count ?? 0).toLocaleString()} / PG {(data.metrics.pg_count ?? 0).toLocaleString()})
               </div>
+            </div>
 
-              <div className="stat-card">
-                <div className="kpi-top">
-                  <span className="kpi-label-row">
-                    <span className="kpi-dot is-warning" />
-                    <span className="kpi-label">Total Scholarships</span>
-                  </span>
-                </div>
-                <div className="kpi-value">{formatCurrency(data.metrics.total_discounts)}</div>
-                <div className="kpi-sub">{discountPct}% of gross billed</div>
+            <div className="stat-card dash-kpi-card">
+              <div className="kpi-top">
+                <span className="kpi-label-row">
+                  <span className={`kpi-dot ${data.metrics.net_balance > 0 ? 'is-danger' : 'is-success'}`} />
+                  <span className="kpi-label">Open Balance Due</span>
+                </span>
+                <Wallet size={15} className="dash-kpi-icon" />
               </div>
+              <div className={`kpi-value ${data.metrics.net_balance > 0 ? 'text-danger' : 'text-success'}`}>
+                {fmtCur(data.metrics.net_balance)}
+              </div>
+              <div className="kpi-sub">
+                {owingCount.toLocaleString()} owing · {creditCount.toLocaleString()} in credit
+              </div>
+            </div>
 
-              <div className="stat-card">
-                <div className="kpi-top">
-                  <span className="kpi-label-row">
-                    <span className="kpi-dot is-primary" />
-                    <span className="kpi-label">Active Cohort Rate</span>
+            <div className="stat-card dash-kpi-card">
+              <div className="kpi-top">
+                <span className="kpi-label-row">
+                  <span className="kpi-dot is-warning" />
+                  <span className="kpi-label">Controls &amp; Sponsors</span>
+                </span>
+                <ShieldAlert size={15} className="dash-kpi-icon" />
+              </div>
+              <div className="dash-controls-rows">
+                <div className="dash-control-line">
+                  <span className="dash-control-key">Financial Holds</span>
+                  <span className="dash-control-val">
+                    <b>{controls?.holds_count ?? 0}</b> ({fmtCur(controls?.holds_balance ?? 0)})
                   </span>
                 </div>
-                <div className="kpi-value">
-                  {data.metrics.active_count.toLocaleString()}
+                <div className="dash-control-line">
+                  <span className="dash-control-key">Disputed Ledgers</span>
+                  <span className="dash-control-val">
+                    <b>{controls?.disputes_count ?? 0}</b> ({fmtCur(controls?.disputes_balance ?? 0)})
+                  </span>
                 </div>
-                <div className="kpi-sub">
-                  {data.metrics.ug_count !== undefined && data.metrics.pg_count !== undefined
-                    ? `UG: ${data.metrics.ug_count.toLocaleString()} · PG: ${data.metrics.pg_count.toLocaleString()}`
-                    : `of ${data.metrics.total_students.toLocaleString()} enrolled students`}
+                <div className="dash-control-line">
+                  <Link to="/sponsors" className="dash-control-link">
+                    Sponsor Open Bal
+                  </Link>
+                  <span className="dash-control-val">
+                    {sponsorBalEntries.length > 0
+                      ? sponsorBalEntries.map(([cur, amt]) => fmtCur(amt, cur)).join(' · ')
+                      : 'Settled'}
+                  </span>
                 </div>
               </div>
             </div>
           </div>
 
-          {breakdown.length === 0 ? (
-            <div className="empty-state">
+          {breakdown.length === 0 && topDebtors.length === 0 ? (
+            <div className="empty-state card">
               <div className="empty-state-icon">
-                <BarChart3 size={20} />
+                <Users size={20} />
               </div>
-              <h3>No Financial Activity Recorded Yet</h3>
+              <h3>No Student Ledger Activity Matched</h3>
               <p>
                 {hasFilters
-                  ? 'No transactions match the selected term, academic year, or college filter.'
-                  : 'Your ledger is ready. Upload a registration cohort or import historical balances to populate college analytics.'}
+                  ? 'Try clearing or widening the term, academic year, college, or level filter.'
+                  : 'Student account analytics will populate once registration invoices or payments are recorded.'}
               </p>
-              <div className="empty-state-actions">
-                {hasFilters && (
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={() => {
-                      setTerm('All Terms');
-                      setYear('All Years');
-                      setCollege('All Colleges');
-                      setLevel('All Levels');
-                    }}
-                  >
+              {hasFilters && (
+                <div className="empty-state-actions">
+                  <button type="button" className="btn-secondary" onClick={resetFilters}>
                     Clear Filters
                   </button>
-                )}
-                {canWrite && (
-                  <>
-                    <Link to="/registration" className="btn-primary">
-                      <UserPlus size={15} />
-                      Upload Registration Excel
-                    </Link>
-                    <Link to="/bulk" className="btn-secondary">
-                      <FileSpreadsheet size={15} />
-                      Run Bulk Import
-                    </Link>
-                  </>
-                )}
-              </div>
+                </div>
+              )}
             </div>
           ) : (
             <>
-              <div className="dash-charts-grid">
-                <div className="card">
-                  <div className="card-header">
-                    <h2 className="card-title"><BarChart3 size={16} /> Revenue Breakdown by College</h2>
+              {/* 2. Native Currency Exposure */}
+              {currencySummary.length > 0 && (
+                <section className="card dash-section">
+                  <div className="card-header dash-section-hdr">
+                    <div>
+                      <h2 className="card-title"><Coins size={16} /> Native Currency Ledgers</h2>
+                      <p className="dash-section-sub">
+                        EGP and USD student balances tracked separately without cross-currency netting.
+                      </p>
+                    </div>
                   </div>
-                  <div style={{ width: '100%', height: 300 }}>
-                    <ResponsiveContainer>
-                      <BarChart data={breakdown} margin={{ top: 10, right: 16, left: 8, bottom: 4 }}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="var(--border-color)" vertical={false} />
-                        <XAxis dataKey="College" stroke="var(--text-muted)" tick={{ fontSize: 12 }} />
-                        <YAxis
-                          stroke="var(--text-muted)"
-                          tick={{ fontSize: 12 }}
-                          tickFormatter={(v) => `${(v / 1000000).toFixed(1)}M`}
-                        />
-                        <RechartsTooltip
-                          formatter={(value) => formatCurrency(Number(value ?? 0))}
-                          contentStyle={{
-                            backgroundColor: 'var(--bg-elevated)',
-                            borderColor: 'var(--border-strong)',
-                            borderRadius: '10px',
-                            boxShadow: 'var(--shadow-modal)',
-                          }}
-                        />
-                        <Legend wrapperStyle={{ paddingTop: '12px', fontSize: '12px' }} />
-                        <Bar dataKey="Tuition_Billed" name="Gross Tuition" fill="#c2410c" radius={[4, 4, 0, 0]} />
-                        <Bar dataKey="Discounts" name="Scholarships" fill="#eab308" radius={[4, 4, 0, 0]} />
-                        <Bar dataKey="Payments" name="Collected" fill="#22c55e" radius={[4, 4, 0, 0]} />
-                      </BarChart>
-                    </ResponsiveContainer>
+                  <div className={`dash-currency-grid ${currencySummary.length === 1 ? 'is-single' : ''}`}>
+                    {currencySummary.map((cs) => (
+                      <div key={cs.currency} className="dash-currency-card">
+                        <div className="dash-currency-head">
+                          <span className={`dash-cur-badge ${cs.currency === 'USD' ? 'is-usd' : 'is-egp'}`}>
+                            {cs.currency} Ledger
+                          </span>
+                          <span className="dash-cur-meta">
+                            {cs.students.toLocaleString()} students · {cs.students_owing.toLocaleString()} owing
+                          </span>
+                          <span className={`dash-rate-pill ${rateTone(cs.collection_rate)}`}>
+                            {cs.collection_rate}% collected
+                          </span>
+                        </div>
+                        <div className="dash-currency-metrics">
+                          <div>
+                            <span className="dash-mini-label">Billed</span>
+                            <span className="dash-mini-val">{fmtCur(cs.gross_billed, cs.currency)}</span>
+                          </div>
+                          <div>
+                            <span className="dash-mini-label">Scholarships</span>
+                            <span className="dash-mini-val">{fmtCur(cs.discounts, cs.currency)}</span>
+                          </div>
+                          <div>
+                            <span className="dash-mini-label">Collected</span>
+                            <span className="dash-mini-val text-success">{fmtCur(cs.payments, cs.currency)}</span>
+                          </div>
+                          <div>
+                            <span className="dash-mini-label">Open Balance</span>
+                            <span className={`dash-mini-val ${cs.net_balance > 0 ? 'text-danger' : 'text-success'}`}>
+                              {fmtCur(cs.net_balance, cs.currency)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                </div>
+                </section>
+              )}
 
-                <div className="card">
-                  <div className="card-header">
-                    <h2 className="card-title"><PieChartIcon size={16} /> Students by College</h2>
+              {/* 3. Operational Intelligence: Account Standing & Payment Channels / Cashflow */}
+              <div className="dash-two-col">
+                <section className="card dash-section">
+                  <div className="card-header dash-section-hdr">
+                    <div>
+                      <h2 className="card-title"><Users size={16} /> Student Account Standing</h2>
+                      <p className="dash-section-sub">
+                        {activeAccountsCount.toLocaleString()} accounts with activity
+                        {standing?.no_activity.count
+                          ? ` · ${standing.no_activity.count.toLocaleString()} with zero activity`
+                          : ''}
+                      </p>
+                    </div>
                   </div>
-                  <div style={{ width: '100%', height: 300 }}>
-                    <ResponsiveContainer>
-                      <PieChart>
-                        <Pie
-                          data={breakdown}
-                          cx="50%"
-                          cy="46%"
-                          innerRadius={62}
-                          outerRadius={98}
-                          paddingAngle={3}
-                          dataKey="Students"
-                          nameKey="College"
-                          label
-                        >
-                          {breakdown.map((_, index) => (
-                            <Cell key={`cell-${index}`} fill={PIE_COLORS[index % PIE_COLORS.length]} />
+
+                  {activeAccountsCount > 0 ? (
+                    <div className="dash-standing-bar" role="img" aria-label="Student account standing distribution">
+                      {standingRows.map((row) => {
+                        const pct = (row.count / activeAccountsCount) * 100;
+                        if (pct <= 0) return null;
+                        return (
+                          <div
+                            key={row.key}
+                            className={`dash-standing-seg ${row.cls}`}
+                            style={{ width: `${pct}%` }}
+                            title={`${row.label}: ${row.count} students (${pct.toFixed(1)}%)`}
+                          />
+                        );
+                      })}
+                    </div>
+                  ) : null}
+
+                  <div className="dash-standing-list">
+                    {standingRows.map((row) => {
+                      const share = activeAccountsCount > 0 ? Math.round((row.count / activeAccountsCount) * 100) : 0;
+                      return (
+                        <div key={row.key} className="dash-standing-row">
+                          <div className="dash-standing-name">
+                            <span className={`dash-dot ${row.cls}`} />
+                            <div>
+                              <span className="dash-row-title">{row.label}</span>
+                              <span className="dash-row-hint">{row.hint}</span>
+                            </div>
+                          </div>
+                          <div className="dash-standing-nums">
+                            <span className="dash-standing-count">
+                              {row.count.toLocaleString()} <span className="dash-muted">({share}%)</span>
+                            </span>
+                            <span className="dash-standing-amt">{fmtCur(row.balance_egp)}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {balanceTiers.some((t) => t.count > 0) && (
+                    <div className="dash-tiers-box">
+                      <div className="dash-subhdr">
+                        <Layers size={13} /> Open Receivable Concentration
+                      </div>
+                      <div className="dash-tiers-list">
+                        {balanceTiers.map((tier) => (
+                          <div key={tier.label} className="dash-tier-row">
+                            <span className="dash-tier-label">{tier.label}</span>
+                            <div className="dash-bar-track">
+                              <div
+                                className="dash-bar-fill is-danger"
+                                style={{ width: `${Math.max((tier.balance_egp / maxTierBalance) * 100, tier.count > 0 ? 3 : 0)}%` }}
+                              />
+                            </div>
+                            <span className="dash-tier-meta">
+                              {tier.count} · {fmtCur(tier.balance_egp)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </section>
+
+                <section className="card dash-section">
+                  <div className="card-header dash-section-hdr">
+                    <div>
+                      <h2 className="card-title"><Wallet size={16} /> Collections by Channel</h2>
+                      <p className="dash-section-sub">How tuition &amp; fees were collected across payment pipelines.</p>
+                    </div>
+                  </div>
+
+                  <div className="dash-channel-list">
+                    {channelRows.map((ch) => {
+                      const pct = channelTotal > 0 ? Math.round((ch.amount / channelTotal) * 1000) / 10 : 0;
+                      return (
+                        <div key={ch.key} className="dash-channel-item">
+                          <div className="dash-channel-top">
+                            <div>
+                              <span className="dash-row-title">{ch.label}</span>
+                              <span className="dash-row-hint">{ch.meta}</span>
+                            </div>
+                            <div className="dash-channel-right">
+                              <span className="dash-channel-amt">{fmtCur(ch.amount)}</span>
+                              <span className="dash-muted">{pct}%</span>
+                            </div>
+                          </div>
+                          <div className="dash-bar-track">
+                            <div className={`dash-bar-fill ${ch.cls}`} style={{ width: `${Math.min(pct, 100)}%` }} />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="dash-cadence-box">
+                    <div className="dash-subhdr">
+                      <CalendarClock size={13} /> Recent Monthly Billing vs. Collection
+                    </div>
+                    {monthlyCashflow.length === 0 ? (
+                      <p className="dash-muted" style={{ fontSize: '0.82rem' }}>No dated activity in this filter.</p>
+                    ) : (
+                      <div className="dash-cadence-list">
+                        {monthlyCashflow.map((m) => (
+                          <div key={m.month} className="dash-cadence-row">
+                            <span className="dash-cadence-month">{fmtMonth(m.month)}</span>
+                            <div className="dash-cadence-bars">
+                              <div className="dash-cadence-bar-row">
+                                <span className="dash-cadence-tag">Billed</span>
+                                <div className="dash-bar-track">
+                                  <div
+                                    className="dash-bar-fill is-primary"
+                                    style={{ width: `${Math.max((Math.max(m.net_billed, 0) / maxMonthAmt) * 100, m.net_billed > 0 ? 3 : 0)}%` }}
+                                  />
+                                </div>
+                                <span className="dash-cadence-val">{fmtNum(m.net_billed)}</span>
+                              </div>
+                              <div className="dash-cadence-bar-row">
+                                <span className="dash-cadence-tag">Paid</span>
+                                <div className="dash-bar-track">
+                                  <div
+                                    className="dash-bar-fill is-success"
+                                    style={{ width: `${Math.max((Math.max(m.collected, 0) / maxMonthAmt) * 100, m.collected > 0 ? 3 : 0)}%` }}
+                                  />
+                                </div>
+                                <span className="dash-cadence-val text-success">
+                                  {fmtNum(m.collected)}
+                                  {m.payment_count > 0 ? ` (${m.payment_count})` : ''}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </section>
+              </div>
+
+              {/* 4. Actionable Follow-Up Grid: Top Debtors + Scholarships & Sponsors */}
+              <div className="dash-followup-grid">
+                <section className="ledger-sheet">
+                  <div className="ledger-telemetry">
+                    <span className="card-title"><AlertTriangle size={15} /> Top Outstanding Student Balances</span>
+                    <Link to="/explorer" className="dash-inline-link">
+                      Student Explorer <ExternalLink size={12} />
+                    </Link>
+                  </div>
+                  {topDebtors.length === 0 ? (
+                    <div className="dash-inline-empty">
+                      <CheckCircle2 size={18} className="text-success" />
+                      <span>No open student balances due in this filter.</span>
+                    </div>
+                  ) : (
+                    <div className="table-wrapper">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th>Student</th>
+                            <th>College</th>
+                            <th className="num-col">Net Billed</th>
+                            <th className="num-col">Paid</th>
+                            <th className="num-col">Open Balance</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {topDebtors.map((d) => (
+                            <tr key={d.student_id}>
+                              <td>
+                                <div className="dash-debtor-cell">
+                                  <Link to={`/statement?sid=${d.student_id}`} className="dash-student-link">
+                                    <span className="mono">{d.student_id}</span> · {d.name}
+                                  </Link>
+                                  <div className="dash-badge-row">
+                                    {d.has_hold && <span className="badge badge-danger">Hold</span>}
+                                    {d.is_disputed && <span className="badge badge-warning">Disputed</span>}
+                                    {d.is_sponsored && (
+                                      <span className="badge badge-info" title={d.sponsor_name || 'Sponsored'}>
+                                        {d.sponsor_name || 'Sponsored'}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </td>
+                              <td>
+                                {d.college || '—'}
+                                {d.level ? <span className="dash-muted"> · {d.level}</span> : null}
+                              </td>
+                              <td className="num-col">{fmtNum(d.net_billed)}</td>
+                              <td className="num-col text-success">{fmtNum(d.paid)}</td>
+                              <td className="num-col">
+                                <span className="text-danger" style={{ fontWeight: 700 }}>
+                                  {fmtCur(d.net_balance)}
+                                </span>
+                                {d.currency_balances?.USD ? (
+                                  <div className="dash-sub-cur">{fmtCur(d.currency_balances.USD, 'USD')}</div>
+                                ) : null}
+                              </td>
+                            </tr>
                           ))}
-                        </Pie>
-                        <RechartsTooltip
-                          contentStyle={{
-                            backgroundColor: 'var(--bg-elevated)',
-                            borderColor: 'var(--border-strong)',
-                            borderRadius: '10px',
-                          }}
-                        />
-                        <Legend wrapperStyle={{ fontSize: '12px' }} />
-                      </PieChart>
-                    </ResponsiveContainer>
-                  </div>
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </section>
+
+                <div className="dash-side-stack">
+                  <section className="card dash-section">
+                    <div className="card-header dash-section-hdr">
+                      <div>
+                        <h2 className="card-title"><Award size={16} /> Scholarship &amp; Discount Impact</h2>
+                        <p className="dash-section-sub">Top waivers &amp; grants reducing gross tuition.</p>
+                      </div>
+                      <Link to="/scholarships" className="dash-inline-link">Manage</Link>
+                    </div>
+                    {scholarships.length === 0 ? (
+                      <p className="dash-muted" style={{ fontSize: '0.84rem' }}>No scholarships posted in this scope.</p>
+                    ) : (
+                      <div className="dash-sch-list">
+                        {scholarships.map((s) => (
+                          <div key={s.name} className="dash-sch-item">
+                            <div className="dash-sch-top">
+                              <span className="dash-row-title">{s.name}</span>
+                              <span className="dash-sch-amt">{fmtCur(s.amount_egp)}</span>
+                            </div>
+                            <div className="dash-sch-meta">
+                              <span>{s.student_count.toLocaleString()} student{s.student_count === 1 ? '' : 's'}</span>
+                              <span>{s.share_of_gross_pct}% of gross ({s.share_of_discounts_pct}% of discounts)</span>
+                            </div>
+                            <div className="dash-bar-track">
+                              <div className="dash-bar-fill is-warning" style={{ width: `${Math.min(s.share_of_discounts_pct, 100)}%` }} />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+
+                  <section className="card dash-section">
+                    <div className="card-header dash-section-hdr">
+                      <div>
+                        <h2 className="card-title"><Handshake size={16} /> Open Sponsor Receivables</h2>
+                        <p className="dash-section-sub">
+                          {sponsorsSummary?.active_sponsors ?? 0} active sponsor accounts
+                        </p>
+                      </div>
+                      <Link to="/sponsors" className="dash-inline-link">View all</Link>
+                    </div>
+                    {!sponsorsSummary || sponsorsSummary.top_sponsors.length === 0 ? (
+                      <p className="dash-muted" style={{ fontSize: '0.84rem' }}>All sponsor accounts are settled.</p>
+                    ) : (
+                      <div className="dash-sponsor-list">
+                        {sponsorsSummary.top_sponsors.map((sp) => (
+                          <Link key={sp.id} to={`/sponsors?id=${sp.id}`} className="dash-sponsor-row">
+                            <div>
+                              <span className="dash-row-title">{sp.name}</span>
+                              <span className="dash-row-hint">{sp.sponsor_type}</span>
+                            </div>
+                            <div className="dash-sponsor-bals">
+                              {Object.entries(sp.balances)
+                                .filter(([, v]) => v > 0.005)
+                                .map(([cur, v]) => (
+                                  <span key={cur} className="dash-sponsor-amt">{fmtCur(v, cur)}</span>
+                                ))}
+                            </div>
+                          </Link>
+                        ))}
+                      </div>
+                    )}
+                  </section>
                 </div>
               </div>
 
+              {/* 5. Interactive College Collection Performance Table */}
               <div className="ledger-sheet">
                 <div className="ledger-telemetry">
-                  <span className="card-title"><Building2 size={15} /> Detailed Revenue Breakdown</span>
+                  <span className="card-title">
+                    <Building2 size={15} /> College Collection Performance
+                  </span>
                   <div className="telemetry-group">
+                    <span className="dash-muted" style={{ fontSize: '0.78rem' }}>
+                      Click a column to sort · Click a row to filter by college
+                    </span>
                     <div className="telemetry-metric">
                       <span className="telemetry-label">Colleges:</span>
                       <span className="telemetry-value">{breakdown.length}</span>
                     </div>
                     <div className="telemetry-metric">
-                      <span className="telemetry-label">Net Billed:</span>
-                      <span className="telemetry-value">{formatCurrency(totals.Tuition_Billed - totals.Discounts)}</span>
-                    </div>
-                    <div className="telemetry-metric">
-                      <span className="telemetry-label">Net Due:</span>
-                      <span className={`telemetry-value ${totals.Net_Balance > 0 ? 'text-danger' : 'text-success'}`}>
-                        {formatCurrency(totals.Net_Balance)}
-                      </span>
+                      <span className="telemetry-label">Collection:</span>
+                      <span className="telemetry-value">{overallCollectionPct}%</span>
                     </div>
                   </div>
                 </div>
                 <div className="table-wrapper">
-                  <table className="data-table">
+                  <table className="data-table dash-college-table">
                     <thead>
                       <tr>
-                        <th>College</th>
-                        <th className="num-col">Students</th>
-                        <th className="num-col">Tuition Billed</th>
-                        <th className="num-col">Discounts</th>
-                        <th className="num-col">Payments</th>
-                        <th className="num-col">Net Balance</th>
+                        <th>
+                          <button type="button" className="dash-sort-btn" onClick={() => toggleSort('College')}>
+                            College {sortArrow('College')}
+                          </button>
+                        </th>
+                        <th className="num-col">
+                          <button type="button" className="dash-sort-btn is-num" onClick={() => toggleSort('Students')}>
+                            Students {sortArrow('Students')}
+                          </button>
+                        </th>
+                        <th className="num-col">
+                          <button type="button" className="dash-sort-btn is-num" onClick={() => toggleSort('Students_Owing')}>
+                            Owing {sortArrow('Students_Owing')}
+                          </button>
+                        </th>
+                        <th className="num-col">
+                          <button type="button" className="dash-sort-btn is-num" onClick={() => toggleSort('Gross_Billed')}>
+                            Gross Billed {sortArrow('Gross_Billed')}
+                          </button>
+                        </th>
+                        <th className="num-col">
+                          <button type="button" className="dash-sort-btn is-num" onClick={() => toggleSort('Discounts')}>
+                            Scholarships {sortArrow('Discounts')}
+                          </button>
+                        </th>
+                        <th className="num-col">
+                          <button type="button" className="dash-sort-btn is-num" onClick={() => toggleSort('Net_Receivable')}>
+                            Net Receivable {sortArrow('Net_Receivable')}
+                          </button>
+                        </th>
+                        <th className="num-col">
+                          <button type="button" className="dash-sort-btn is-num" onClick={() => toggleSort('Payments')}>
+                            Collected {sortArrow('Payments')}
+                          </button>
+                        </th>
+                        <th className="num-col">
+                          <button type="button" className="dash-sort-btn is-num" onClick={() => toggleSort('Collection_Rate')}>
+                            Collection % {sortArrow('Collection_Rate')}
+                          </button>
+                        </th>
+                        <th className="num-col">
+                          <button type="button" className="dash-sort-btn is-num" onClick={() => toggleSort('Net_Balance')}>
+                            Net Balance {sortArrow('Net_Balance')}
+                          </button>
+                        </th>
                       </tr>
                     </thead>
                     <tbody>
-                      {breakdown.map((row) => (
-                        <tr key={row.College}>
-                          <td style={{ fontWeight: 600 }}>{row.College}</td>
-                          <td className="num-col">{formatNumber(row.Students)}</td>
-                          <td className="num-col">{formatCurrency(row.Tuition_Billed)}</td>
-                          <td className="num-col">{formatCurrency(row.Discounts)}</td>
-                          <td className="num-col text-success">{formatCurrency(row.Payments)}</td>
-                          <td
-                            className={`num-col ${
-                              row.Net_Balance > 0 ? 'text-danger' : 'text-success'
-                            }`}
-                            style={{ fontWeight: 600 }}
+                      {sortedBreakdown.map((row) => {
+                        const colName = row.College || 'Unassigned';
+                        const grossRow = (row.Tuition_Billed || 0) + (row.Other_Fees || 0);
+                        const netRec = row.Net_Receivable ?? grossRow - (row.Discounts || 0);
+                        const rate =
+                          row.Collection_Rate ?? (netRec > 0 ? Math.round(((row.Payments || 0) / netRec) * 1000) / 10 : 0);
+                        const isSelected = row.College && college === row.College;
+                        return (
+                          <tr
+                            key={colName}
+                            className={`dash-college-row ${isSelected ? 'is-selected' : ''}`}
+                            onClick={() => {
+                              if (!row.College) return;
+                              setCollege((prev) => (prev === row.College ? 'All Colleges' : row.College!));
+                            }}
                           >
-                            {formatCurrency(row.Net_Balance)}
-                          </td>
-                        </tr>
-                      ))}
+                            <td>
+                              <span style={{ fontWeight: 600 }}>{colName}</span>
+                              {row.UG_Count !== undefined && row.PG_Count !== undefined ? (
+                                <span className="dash-col-split">
+                                  UG {row.UG_Count} · PG {row.PG_Count}
+                                </span>
+                              ) : null}
+                            </td>
+                            <td className="num-col">{fmtNum(row.Students)}</td>
+                            <td className="num-col">{fmtNum(row.Students_Owing ?? 0)}</td>
+                            <td className="num-col">{fmtCur(grossRow)}</td>
+                            <td className="num-col">{fmtCur(row.Discounts)}</td>
+                            <td className="num-col">{fmtCur(netRec)}</td>
+                            <td className="num-col text-success">{fmtCur(row.Payments)}</td>
+                            <td className="num-col">
+                              <div className="dash-coll-cell">
+                                <div className="dash-bar-track dash-mini-track">
+                                  <div
+                                    className={`dash-bar-fill ${rateTone(rate)}`}
+                                    style={{ width: `${Math.min(Math.max(rate, 0), 100)}%` }}
+                                  />
+                                </div>
+                                <span className="dash-coll-pct">{rate}%</span>
+                              </div>
+                            </td>
+                            <td
+                              className={`num-col ${row.Net_Balance > 0 ? 'text-danger' : 'text-success'}`}
+                              style={{ fontWeight: 600 }}
+                            >
+                              {fmtCur(row.Net_Balance)}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                     <tfoot>
                       <tr>
                         <td>Total</td>
-                        <td className="num-col">{formatNumber(totals.Students)}</td>
-                        <td className="num-col">{formatCurrency(totals.Tuition_Billed)}</td>
-                        <td className="num-col">{formatCurrency(totals.Discounts)}</td>
-                        <td className="num-col text-success">{formatCurrency(totals.Payments)}</td>
-                        <td className="num-col">{formatCurrency(totals.Net_Balance)}</td>
+                        <td className="num-col">{fmtNum(totals.Students)}</td>
+                        <td className="num-col">{fmtNum(totals.Students_Owing)}</td>
+                        <td className="num-col">{fmtCur(totals.Gross_Billed)}</td>
+                        <td className="num-col">{fmtCur(totals.Discounts)}</td>
+                        <td className="num-col">{fmtCur(totals.Net_Receivable)}</td>
+                        <td className="num-col text-success">{fmtCur(totals.Payments)}</td>
+                        <td className="num-col">{overallCollectionPct}%</td>
+                        <td className="num-col">{fmtCur(totals.Net_Balance)}</td>
                       </tr>
                     </tfoot>
                   </table>
@@ -495,9 +1001,9 @@ export default function Dashboard() {
               </div>
             </>
           )}
-        </>
+        </div>
       ) : (
-        <div className="empty-state">
+        <div className="empty-state card">
           <h3>Unable to load financial data</h3>
           <p>Check your connection to the backend server and refresh the page.</p>
         </div>

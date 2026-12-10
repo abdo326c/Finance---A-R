@@ -78,7 +78,7 @@ app.add_middleware(
     allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-AR-Client"],
+    allow_headers=["Authorization", "Content-Type", "X-AR-Client", "X-AR-Session"],
     expose_headers=["Content-Disposition", "Retry-After", "X-DB-Retryable", "Server-Timing", "X-Response-Time"],
 )
 # Outermost, so its timing covers the whole request (see request_timing.py).

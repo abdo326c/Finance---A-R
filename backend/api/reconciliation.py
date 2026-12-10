@@ -14,6 +14,7 @@ from sqlalchemy import func, case, and_
 from models import get_db, Student, Transaction, write_audit, next_ref_block, DisputeLog, PaymentLink
 from api.auth import get_current_user, require_editor
 import fawry_bridge
+from helpers import normalize_currency
 from linked_payments import get_linked_payments
 from concurrency import in_background
 import fawry_daily_check
@@ -68,9 +69,15 @@ def analyze_reconciliation(
     code_col: str = Form(...),
     term_col: str = Form(...),
     year_col: str = Form(...),
+    currency: str = Form("EGP"),
     current_user = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    try:
+        target_currency = normalize_currency(currency) or "EGP"
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
     content = read_upload_bounded(file, max_bytes=25 * 1024 * 1024, allowed_exts=(".csv", ".xlsx", ".xls"))
     try:
         if (file.filename or "").lower().endswith(".csv"):
@@ -128,7 +135,7 @@ def analyze_reconciliation(
     df_filtered = pl.concat([df_charges_discounts, df_payments], how="vertical")
 
     if df_filtered.is_empty():
-        return {"matched": [], "mismatched": [], "missing_local": [], "missing_ext": [], "message": "No matching records"}
+        return {"matched": [], "mismatched": [], "missing_local": [], "missing_ext": [], "currency": target_currency, "message": "No matching records"}
 
     ext_students = {}
     for row in df_filtered.iter_rows(named=True):
@@ -182,6 +189,7 @@ def analyze_reconciliation(
     
     disc_types = ['Discount', 'Bulk Scholarships']
     pay_types = ['Payment Receipt', 'Bulk Payments', 'Payment']
+    cur_filter = func.upper(func.coalesce(Transaction.currency, "EGP")) == target_currency
     loc_agg = (
         db.query(
             Transaction.student_id,
@@ -192,12 +200,15 @@ def analyze_reconciliation(
         )
         .select_from(Transaction)
         .outerjoin(Student, Transaction.student_id == Student.id)
-        .filter(Transaction.term == target_term, Transaction.academic_year == target_year)
+        .filter(Transaction.term == target_term, Transaction.academic_year == target_year, cur_filter)
         .group_by(Transaction.student_id, Student.name)
         .all()
     )
     
-    linked_payments = get_linked_payments(db, terms=[target_term], years=[target_year])
+    linked_payments = [
+        p for p in get_linked_payments(db, terms=[target_term], years=[target_year])
+        if (p.currency or "EGP").upper() == target_currency
+    ]
     # Fawry names for A/R students in this term that weren't in the export
     need_names = ({int(r[0]) for r in loc_agg if r[0] is not None} | {int(p.student_id) for p in linked_payments}) - set(ext_ids)
     if need_names:
@@ -219,7 +230,7 @@ def analyze_reconciliation(
     # Fetch transaction details
     db_txs = (
         db.query(Transaction)
-        .filter(Transaction.term == target_term, Transaction.academic_year == target_year)
+        .filter(Transaction.term == target_term, Transaction.academic_year == target_year, cur_filter)
         .all()
     )
     
@@ -324,7 +335,8 @@ def analyze_reconciliation(
         "matched": matched_list,
         "mismatched": mismatch_list,
         "missing_local": missing_local_list,
-        "missing_ext": missing_ext_list
+        "missing_ext": missing_ext_list,
+        "currency": target_currency,
     }
 
 @router.get("/missing-fawry-payments")
@@ -366,7 +378,10 @@ def missing_fawry_payments(current_user = Depends(get_current_user), db: Session
             "fee_invoice_ref": l.fee_invoice_ref,
             "linked_at": l.created_at.isoformat() if hasattr(l.created_at, "isoformat") else (str(l.created_at) if l.created_at else None),
             "linked_by": l.created_by,
-            "fawry_status": statuses.get(l.fawry_ref, "Not in Fawry any more"),
+            "fawry_status": statuses.get(
+                l.fawry_ref,
+                "Not in Student Payments Database any more" if fawry_bridge.is_bm_ref(l.fawry_ref) else "Not in Fawry any more",
+            ),
         })
     return {"count": len(items), "items": items, "links_checked": len(links)}
 
@@ -444,6 +459,7 @@ class ResolveRequest(BaseModel):
     term: str
     year: int
     amount: float
+    currency: Optional[str] = "EGP"
     description: str = "Reconciliation Adjustment"
 
 @router.post("/resolve/{action}")
@@ -453,6 +469,10 @@ def resolve_discrepancy(
     current_user = Depends(require_editor),
     db: Session = Depends(get_db)
 ):
+    try:
+        tx_currency = normalize_currency(req.currency) or "EGP"
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     fawry_bridge.assert_periods_unlocked([datetime.date.today()])
     student = fawry_bridge.ensure_ar_student_stub(db, req.student_id)
     if not student:
@@ -500,6 +520,7 @@ def resolve_discrepancy(
         internal_note="Reconciliation Engine Resolution",
         debit=debit,
         credit=credit,
+        currency=tx_currency,
         hours_change=0.0,
         entry_date=datetime.date.today(),
         term=req.term,

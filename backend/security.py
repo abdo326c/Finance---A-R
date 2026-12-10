@@ -58,7 +58,8 @@ def sanitize_dataframe_for_excel(df):
         return df
     out = df.copy()
     for col in out.columns:
-        if out[col].dtype == object or str(out[col].dtype).startswith("string"):
+        dtype_name = str(out[col].dtype)
+        if out[col].dtype == object or dtype_name == "str" or dtype_name.startswith("string"):
             out[col] = out[col].map(sanitize_excel_cell)
     return out
 

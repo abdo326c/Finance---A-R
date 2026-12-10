@@ -2,7 +2,7 @@ import os
 import io
 from types import SimpleNamespace
 import pandas as pd
-from typing import List, Optional
+from typing import Any, List, Optional
 from fastapi import APIRouter, Depends, Query, Response, HTTPException
 from sqlalchemy.orm import Session
 from sqlalchemy import text, bindparam
@@ -118,47 +118,132 @@ def _attach_currency_and_egp_columns(
     return df
 
 
+def _fetch_student_summary_info(db: Session, ids: list[int]) -> dict[int, Any]:
+    """Load local student attributes + latest status in 500-ID chunks."""
+    if not ids:
+        return {}
+    info_sql = text("""
+        WITH latest_status AS (
+            SELECT student_id, status,
+                   ROW_NUMBER() OVER (PARTITION BY student_id ORDER BY id DESC) AS rn
+            FROM student_statuses
+        )
+        SELECT s.id AS sid, s.name, s.level, s.college, s.email, s.nationality,
+               s.admit_year, s.use_custom_rate, s.program, s.price_per_hr,
+               COALESCE(ls.status, 'Not Set') AS status
+        FROM students s
+        LEFT JOIN latest_status ls ON ls.student_id = s.id AND ls.rn = 1
+        WHERE s.id IN :ids
+    """).bindparams(bindparam("ids", expanding=True))
+    out: dict[int, Any] = {}
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        for r in db.execute(info_sql, {"ids": chunk}).fetchall():
+            out[int(r.sid)] = r
+    return out
+
+
 def _merge_linked_payments_summary(
+    db: Session,
     df: pd.DataFrame,
     payments,
+    common: dict,
+    rep_format: str,
     id_col: str,
     pay_col: str,
     bal_col: str,
     zero_cols: list[str],
 ) -> pd.DataFrame:
-    """Fold live Fawry payments (payment_links) into a per-student-per-currency
-    summary frame. Adds to the matching (student, currency) row, or clones the
-    student's identity onto a new row for a currency they had no charges in.
-    Students not already in the frame (filtered out by level/status) are skipped."""
-    if df.empty or not payments:
+    """Fold live Fawry/BM payments (payment_links) into a per-student-per-currency
+    summary frame. Adds to the matching (student, currency) row, clones an existing
+    row for a new currency, or creates a row for students with no SQL rows in range
+    (honouring the same level/status filters)."""
+    if not payments:
         return df
     totals = totals_by_student_currency(payments)
     if not totals:
         return df
-    df = df.copy()
-    sid_series = pd.to_numeric(df[id_col], errors="coerce")
-    cur_series = df["_currency"].fillna("EGP").astype(str).str.upper()
+
+    if not df.empty:
+        df = df.copy()
+        sid_series = pd.to_numeric(df[id_col], errors="coerce")
+        cur_series = df["_currency"].fillna("EGP").astype(str).str.upper()
+        existing_sids = {int(s) for s in sid_series.dropna()}
+    else:
+        sid_series = pd.Series(dtype="float64")
+        cur_series = pd.Series(dtype="object")
+        existing_sids = set()
+
+    missing_sids = sorted({sid for (sid, _cur) in totals if sid not in existing_sids})
+    info = _fetch_student_summary_info(db, missing_sids) if missing_sids else {}
+    lvls = set(common["lvls"]) if common["l_cnt"] else None
+    stats = set(common["stats"]) if common["s_cnt"] else None
+
     new_rows = []
     for (sid, cur), amt in totals.items():
-        mask = (sid_series == sid) & (cur_series == cur)
-        if mask.any():
-            idx = df.index[mask][0]
-            df.at[idx, pay_col] = float(df.at[idx, pay_col] or 0.0) + amt
-            df.at[idx, bal_col] = float(df.at[idx, bal_col] or 0.0) - amt
+        if not df.empty:
+            mask = (sid_series == sid) & (cur_series == cur)
+            if mask.any():
+                idx = df.index[mask][0]
+                df.at[idx, pay_col] = float(df.at[idx, pay_col] or 0.0) + amt
+                df.at[idx, bal_col] = float(df.at[idx, bal_col] or 0.0) - amt
+                continue
+            any_row = df.index[sid_series == sid]
+            if len(any_row) > 0:
+                clone = df.loc[any_row[0]].to_dict()
+                for c in zero_cols:
+                    if c in clone:
+                        clone[c] = 0.0
+                clone["_currency"] = cur
+                clone[pay_col] = amt
+                clone[bal_col] = -amt
+                new_rows.append(clone)
+                continue
+
+        st = info.get(sid)
+        level = st.level if st else None
+        status = st.status if st else "Not Set"
+        if lvls is not None and level not in lvls:
             continue
-        any_row = df.index[sid_series == sid]
-        if len(any_row) == 0:
+        if stats is None and status == "Test":
             continue
-        clone = df.loc[any_row[0]].to_dict()
+        if stats is not None and status not in stats:
+            continue
+
+        if rep_format == "Accounting Summary":
+            row: dict[str, Any] = {
+                id_col: sid,
+                "Student Name": st.name if st else None,
+                "Level": level,
+                "College": st.college if st else None,
+                "Email": st.email if st else None,
+                "_local_nationality": st.nationality if st else None,
+                "_admit_year": st.admit_year if st else None,
+                "_use_custom_rate": st.use_custom_rate if st else False,
+                "_local_program": st.program if st else None,
+                "_currency": cur,
+                "Current Status": status,
+                "Price/Hr": float(st.price_per_hr or 0.0) if st else 0.0,
+            }
+        else:
+            row = {
+                id_col: sid,
+                "Student Name": st.name if st else None,
+                "Level": level,
+                "College": st.college if st else None,
+                "_local_nationality": st.nationality if st else None,
+                "_currency": cur,
+                "Current Status": status,
+            }
         for c in zero_cols:
-            if c in clone:
-                clone[c] = 0.0
-        clone["_currency"] = cur
-        clone[pay_col] = amt
-        clone[bal_col] = -amt
-        new_rows.append(clone)
+            row[c] = 0.0
+        row[pay_col] = amt
+        row[bal_col] = -amt
+        new_rows.append(row)
+
     if new_rows:
-        df = pd.concat([df, pd.DataFrame(new_rows)], ignore_index=True)
+        extra = pd.DataFrame(new_rows)
+        df = extra if df.empty else pd.concat([df, extra], ignore_index=True)
         df["_sort_sid"] = pd.to_numeric(df[id_col], errors="coerce")
         df = df.sort_values(["_sort_sid", "_currency"], kind="stable").drop(columns=["_sort_sid"]).reset_index(drop=True)
     return df
@@ -195,19 +280,7 @@ def _append_linked_payment_log_rows(db, df, common, terms, years, start_date, en
     if not payments:
         return df
     ids = sorted({p.student_id for p in payments})
-    info_sql = text("""
-        WITH latest_status AS (
-            SELECT student_id, status,
-                   ROW_NUMBER() OVER (PARTITION BY student_id ORDER BY id DESC) AS rn
-            FROM student_statuses
-        )
-        SELECT s.id AS sid, s.name, s.level, s.college, s.nationality,
-               COALESCE(ls.status, 'Not Set') AS status
-        FROM students s
-        LEFT JOIN latest_status ls ON ls.student_id = s.id AND ls.rn = 1
-        WHERE s.id IN :ids
-    """).bindparams(bindparam("ids", expanding=True))
-    info = {int(r.sid): r for r in db.execute(info_sql, {"ids": ids}).fetchall()}
+    info = _fetch_student_summary_info(db, ids)
     lvls = set(common["lvls"]) if common["l_cnt"] else None
     stats = set(common["stats"]) if common["s_cnt"] else None
     new_rows = []
@@ -340,8 +413,11 @@ def generate_report_df(
         )
         df = fetch_df(db, sql, common)
         df = _merge_linked_payments_summary(
+            db,
             df,
             get_linked_payments(db, terms=terms or None, years=years or None),
+            common,
+            rep_format,
             id_col="ID", pay_col="Payments", bal_col="Balance",
             zero_cols=["Reg. Hours", "_remedial_hours", "Tuition Billed", "Other Fees",
                        "Discounts", "Payments", "Adjustments", "Balance"],
@@ -475,9 +551,12 @@ def generate_report_df(
         )
         df = fetch_df(db, sql, params)
         df = _merge_linked_payments_summary(
+            db,
             df,
             get_linked_payments(db, terms=terms or None, years=years or None,
                                 start_date=start_date, end_date=end_date),
+            common,
+            rep_format,
             id_col="ID", pay_col="Payments Received", bal_col="Net Period Change",
             zero_cols=["CH Changed", "Tuition Billed", "Other Fees", "New Discounts",
                        "Payments Received", "Adjustments", "Net Period Change"],
