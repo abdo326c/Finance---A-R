@@ -245,11 +245,15 @@ export default function StudentStatement() {
                   return (
                     <div className="soa-summary-grid" key={ct.currency}>
                       <div className="soa-stat-card">
-                        <span className="soa-stat-label"><span className="kpi-dot is-primary" /> Total Debits{tag}</span>
+                        <div className="soa-stat-head">
+                          <span className="soa-stat-label"><span className="kpi-dot is-primary" /> Total Debits{tag}</span>
+                        </div>
                         <span className="soa-stat-value">{formatCurrency(ct.total_debit, ct.currency)}</span>
                       </div>
                       <div className="soa-stat-card">
-                        <span className="soa-stat-label"><span className="kpi-dot is-success" /> Total Credits{tag}</span>
+                        <div className="soa-stat-head">
+                          <span className="soa-stat-label"><span className="kpi-dot is-success" /> Total Credits{tag}</span>
+                        </div>
                         <span className="soa-stat-value">{formatCurrency(ct.total_credit, ct.currency)}</span>
                       </div>
                       <div className="soa-stat-card">
