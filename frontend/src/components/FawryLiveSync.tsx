@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
-import { RefreshCw, CheckCircle2, Lock, AlertCircle, Send, Search, Filter, ListFilter, X } from 'lucide-react';
+import { RefreshCw, CheckCircle2, Lock, AlertCircle, Send, Search, Filter, ListFilter, X, Plus } from 'lucide-react';
 import './FawryLiveSync.css';
 import { api, BULK_TIMEOUT_MS } from '../utils/api';
 import { useDebouncedValue } from '../utils/useDebouncedValue';
@@ -19,9 +19,20 @@ interface SyncStatus {
   connected: boolean;
   closed_periods: ClosedPeriod[];
   student_master_count: number;
+  active_term_banks?: string[];
+  active_term?: string;
+  active_academic_year?: string;
+  active_tx_year?: number;
 }
 
 type SyncSource = 'fawry' | 'bm';
+type AllocationMode = 'auto' | 'manual';
+
+interface PaymentAllocationSlice {
+  term: string;
+  academic_year: number;
+  amount: number;
+}
 
 interface PendingPayment {
   reference_number: string;
@@ -44,6 +55,8 @@ interface PendingPayment {
   block_reason?: string | null;
   module_status?: 'current' | 'both' | 'other' | 'unregistered';
   description?: string;
+  allocation_rule?: 'active_first' | 'oldest_first' | null;
+  allocations?: PaymentAllocationSlice[];
 }
 
 const isPostable = (p: PendingPayment) => p.postable !== false;
@@ -131,8 +144,15 @@ export default function FawryLiveSync() {
   const queryStartDate = useDebouncedValue(startDate);
   const queryEndDate = useDebouncedValue(endDate);
 
-  const [term, setTerm] = useState(() => lookups.terms[1] || lookups.terms[0] || 'Spring');
-  const [year, setYear] = useState(() => Number(lookups.years[0] || 2026));
+  const [allocationMode, setAllocationMode] = useState<AllocationMode>('auto');
+  const [termOverride, setTermOverride] = useState<string | null>(null);
+  const [yearOverride, setYearOverride] = useState<number | null>(null);
+  const term = termOverride ?? lookups.active_term ?? lookups.terms[1] ?? lookups.terms[0] ?? 'Spring';
+  const year = yearOverride ?? lookups.active_tx_year ?? Number(lookups.years[0] || 2026);
+
+  const [activeTermBanks, setActiveTermBanks] = useState<string[]>(['ADIB64']);
+  const [newBankInput, setNewBankInput] = useState('');
+  const [savingBanks, setSavingBanks] = useState(false);
 
   const [pending, setPending] = useState<PendingPayment[]>([]);
   const [alreadySyncedCount, setAlreadySyncedCount] = useState(0);
@@ -220,11 +240,17 @@ export default function FawryLiveSync() {
         migrated_refs?: string[];
         currency?: string;
         unmatched_student_count?: number;
+        active_term_banks?: string[];
       }>('/api/fawry-sync/preview', body, { timeout: BULK_TIMEOUT_MS, signal: controller.signal });
       const [statusRes, prevRes] = await Promise.all([statusPromise, previewPromise]);
       if (controller.signal.aborted) return;
 
       setStatus(statusRes.data);
+      if (prevRes.data.active_term_banks?.length) {
+        setActiveTermBanks(prevRes.data.active_term_banks);
+      } else if (statusRes.data.active_term_banks?.length) {
+        setActiveTermBanks(statusRes.data.active_term_banks);
+      }
       if (!statusRes.data.connected) {
         setPending([]);
         setSelectedRefs(new Set());
@@ -278,6 +304,42 @@ export default function FawryLiveSync() {
     });
   };
 
+  const saveActiveTermBanks = async (nextBanks: string[]) => {
+    if (!canPost || nextBanks.length === 0) return;
+    setSavingBanks(true);
+    try {
+      const res = await api.put<{ active_term_banks: string[] }>('/api/fawry-sync/allocation-config', {
+        active_term_banks: nextBanks,
+      });
+      setActiveTermBanks(res.data.active_term_banks);
+      toast.success(`Active-term integration banks updated: ${res.data.active_term_banks.join(', ')}`);
+      void loadStatusAndPreview();
+    } catch (err: unknown) {
+      toast.error(getApiErrorMessage(err, 'Failed to update integration bank rules.'));
+    } finally {
+      setSavingBanks(false);
+    }
+  };
+
+  const handleAddBankToken = () => {
+    const token = newBankInput.trim();
+    if (!token) return;
+    if (activeTermBanks.some(b => b.toLowerCase() === token.toLowerCase())) {
+      setNewBankInput('');
+      return;
+    }
+    setNewBankInput('');
+    void saveActiveTermBanks([...activeTermBanks, token]);
+  };
+
+  const handleRemoveBankToken = (token: string) => {
+    if (activeTermBanks.length <= 1) {
+      toast.warning('Keep at least one active-term integration bank.');
+      return;
+    }
+    void saveActiveTermBanks(activeTermBanks.filter(b => b !== token));
+  };
+
   const handlePostSelected = async () => {
     if (!canPost) {
       toast.warning('Accountant or Admin role is required to post live Fawry payments.');
@@ -297,14 +359,17 @@ export default function FawryLiveSync() {
         batch_id: string | null;
         total_amount: number;
         totals_by_currency?: Record<string, number>;
+        split_count?: number;
       }>('/api/fawry-sync/post', {
         source,
         term,
         year,
+        allocation_mode: allocationMode,
         reference_numbers: Array.from(selectedRefs),
       }, { timeout: BULK_TIMEOUT_MS });
 
       const autoFees = res.data.auto_other_fees_count ?? 0;
+      const splitCount = res.data.split_count ?? 0;
       const totals = res.data.totals_by_currency
         ? Object.entries(res.data.totals_by_currency).map(([cur, v]) => `${v.toLocaleString()} ${cur}`).join(' + ')
         : `${res.data.total_amount.toLocaleString()} EGP`;
@@ -313,9 +378,11 @@ export default function FawryLiveSync() {
       } else {
         toast.success(
           `Posted ${res.data.posted_count} ${isBm ? 'BM deposit(s) as tuition' : 'payment(s)'}` +
+            (splitCount > 0 ? ` (${splitCount} split across semesters)` : '') +
             (autoFees > 0 ? ` + ${autoFees} Other Fees invoice(s)` : '') +
             ` (${totals || '0'}) as batch ${res.data.batch_id}.`
         );
+        window.dispatchEvent(new Event('ar-payment-plan-alarms-refresh'));
       }
       void loadStatusAndPreview();
     } catch (err: unknown) {
@@ -410,17 +477,28 @@ export default function FawryLiveSync() {
             )}
           </div>
           <div className="form-group">
-            <label>Post To Term</label>
-            <select value={term} onChange={e => setTerm(e.target.value)}>
-              {lookups.terms.map(t => <option key={t} value={t}>{t}</option>)}
+            <label>Allocation Mode</label>
+            <select value={allocationMode} onChange={e => setAllocationMode(e.target.value as AllocationMode)}>
+              <option value="auto">Smart Auto (By Bank)</option>
+              <option value="manual">Manual (Single Term)</option>
             </select>
           </div>
-          <div className="form-group">
-            <label>Post To Year</label>
-            <select value={year} onChange={e => setYear(Number(e.target.value))}>
-              {lookups.years.map(y => <option key={y} value={y}>{y}</option>)}
-            </select>
-          </div>
+          {allocationMode === 'manual' && (
+            <>
+              <div className="form-group">
+                <label>Post To Term</label>
+                <select value={term} onChange={e => setTermOverride(e.target.value)}>
+                  {lookups.terms.map(t => <option key={t} value={t}>{t}</option>)}
+                </select>
+              </div>
+              <div className="form-group">
+                <label>Post To Year</label>
+                <select value={year} onChange={e => setYearOverride(Number(e.target.value))}>
+                  {lookups.years.map(y => <option key={y} value={y}>{y}</option>)}
+                </select>
+              </div>
+            </>
+          )}
           {!isBm && (
             <label className="checkbox-label" style={{ alignSelf: 'flex-end', paddingBottom: '8px' }}>
               <input type="checkbox" checked={settledOnly} onChange={e => setSettledOnly(e.target.checked)} />
@@ -428,6 +506,61 @@ export default function FawryLiveSync() {
             </label>
           )}
         </div>
+
+        {allocationMode === 'auto' && (
+          <div className="fls-alloc-bar">
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.5rem' }}>
+              <strong>Active-First Banks ({status?.active_term || term} {status?.active_academic_year || year}):</strong>
+              <span className="fls-bank-chips">
+                {activeTermBanks.map(b => (
+                  <span key={b} className="fls-bank-chip">
+                    {b}
+                    {canPost && activeTermBanks.length > 1 && (
+                      <button
+                        type="button"
+                        disabled={savingBanks}
+                        onClick={() => handleRemoveBankToken(b)}
+                        title={`Remove ${b} from active-term first banks`}
+                        aria-label={`Remove ${b}`}
+                      >
+                        <X size={12} />
+                      </button>
+                    )}
+                  </span>
+                ))}
+              </span>
+              {canPost && (
+                <span className="fls-bank-add">
+                  <input
+                    type="text"
+                    value={newBankInput}
+                    onChange={e => setNewBankInput(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddBankToken();
+                      }
+                    }}
+                    placeholder="Add bank e.g. BM"
+                    disabled={savingBanks}
+                  />
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    onClick={handleAddBankToken}
+                    disabled={savingBanks || !newBankInput.trim()}
+                    title="Add online integration bank (settles active term first)"
+                  >
+                    <Plus size={12} /> Add
+                  </button>
+                </span>
+              )}
+            </div>
+            <span className="text-muted">
+              Other banks (e.g. ADCB136) settle <strong>oldest unsettled semester first</strong>.
+            </span>
+          </div>
+        )}
 
         <div className="fls-presets">
           <span className="text-muted">Date:</span>
@@ -691,6 +824,7 @@ export default function FawryLiveSync() {
                   <th>Student Name</th>
                   <th>College</th>
                   <th>Bank / Item</th>
+                  <th>Allocated Term(s)</th>
                   <th style={{ textAlign: 'right' }}>{withCurrency('Amount')}</th>
                 </tr>
               </thead>
@@ -728,6 +862,30 @@ export default function FawryLiveSync() {
                       {p.bank}{p.item_name ? ` · ${p.item_name}` : ''}
                       {(p.items?.length ?? 0) > 1 && (
                         <span className="badge badge-info fls-items-badge">{p.items!.length} items</span>
+                      )}
+                    </td>
+                    <td>
+                      {allocationMode === 'manual' ? (
+                        <span className="numeric">{term} {year}</span>
+                      ) : !isPostable(p) || !p.allocations?.length ? (
+                        <span className="text-muted">—</span>
+                      ) : (
+                        <div className="fls-alloc-slices">
+                          {p.allocations.map((sl, si) => (
+                            <span key={`${sl.term}-${sl.academic_year}-${si}`} className="fls-alloc-slice numeric">
+                              <span>
+                                {sl.term} {sl.academic_year}
+                                {p.allocations!.length > 1 ? `: ${money(sl.amount)}` : ''}
+                              </span>
+                            </span>
+                          ))}
+                          <span
+                            className={`badge ${p.allocation_rule === 'active_first' ? 'badge-info' : 'badge-neutral'}`}
+                            style={{ alignSelf: 'flex-start', fontSize: '0.67rem' }}
+                          >
+                            {p.allocation_rule === 'active_first' ? 'Active First' : 'Oldest First'}
+                          </span>
+                        </div>
                       )}
                     </td>
                     <td className="numeric" style={{ textAlign: 'right', fontWeight: 600 }}>

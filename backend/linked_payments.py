@@ -8,13 +8,14 @@ statement, reports and dashboard can merge them with A/R's own charges.
 """
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Iterable, Optional
 
 from fastapi import HTTPException
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 
 import fawry_bridge
 from models import PaymentLink, round_money
@@ -149,6 +150,33 @@ def bm_description(row: dict, ref: str) -> str:
     return " | ".join(p for p in parts if p)
 
 
+def parse_link_allocations(link: PaymentLink) -> Optional[list[dict]]:
+    """Return validated [{term, academic_year, amount}, ...] slices when a PaymentLink
+    is split across semesters, or None when it is a normal single-term link."""
+    raw_json = getattr(link, "allocations_json", None)
+    if not raw_json:
+        return None
+    try:
+        data = json.loads(raw_json)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, list) or not data:
+        return None
+    slices: list[dict] = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        t = str(item.get("term") or "").strip()
+        try:
+            yr = int(item.get("academic_year"))
+            amt = round_money(float(item.get("amount") or 0.0))
+        except (TypeError, ValueError):
+            continue
+        if t and amt > 0.005:
+            slices.append({"term": t, "academic_year": yr, "amount": amt})
+    return slices or None
+
+
 def query_links(
     db,
     *,
@@ -168,12 +196,15 @@ def query_links(
             q = q.filter(PaymentLink.student_id.in_(ids))
         else:
             q = q.filter(or_(*[PaymentLink.student_id.in_(ids[i:i + 500]) for i in range(0, len(ids), 500)]))
-    terms = [t for t in (terms or []) if t]
-    if terms:
-        q = q.filter(PaymentLink.term.in_(terms))
-    years = [int(y) for y in (years or []) if y not in (None, "")]
-    if years:
-        q = q.filter(PaymentLink.academic_year.in_(years))
+    term_list = [t for t in (terms or []) if t]
+    year_list = [int(y) for y in (years or []) if y not in (None, "")]
+    if term_list or year_list:
+        primary_conds = []
+        if term_list:
+            primary_conds.append(PaymentLink.term.in_(term_list))
+        if year_list:
+            primary_conds.append(PaymentLink.academic_year.in_(year_list))
+        q = q.filter(or_(and_(*primary_conds), PaymentLink.allocations_json.isnot(None)))
     if batch_id:
         q = q.filter(PaymentLink.batch_id == batch_id)
     if ref_like:
@@ -187,7 +218,111 @@ def query_links(
             q = q.filter(PaymentLink.fawry_ref.in_(refs))
         else:
             q = q.filter(or_(*[PaymentLink.fawry_ref.in_(refs[i:i + 500]) for i in range(0, len(refs), 500)]))
-    return q.order_by(PaymentLink.id).all()
+    rows = q.order_by(PaymentLink.id).all()
+    terms_set = set(term_list)
+    years_set = set(year_list)
+    has_period_filter = bool(terms_set or years_set)
+    result: list[PaymentLink] = []
+    for link in rows:
+        allocs = parse_link_allocations(link)
+        if not has_period_filter:
+            setattr(link, "_filtered_allocations", None)
+            result.append(link)
+            continue
+        if not allocs:
+            if (not terms_set or link.term in terms_set) and (not years_set or int(link.academic_year) in years_set):
+                setattr(link, "_filtered_allocations", None)
+                result.append(link)
+            continue
+        matched = [
+            (idx + 1, len(allocs), a)
+            for idx, a in enumerate(allocs)
+            if (not terms_set or a["term"] in terms_set) and (not years_set or a["academic_year"] in years_set)
+        ]
+        if matched:
+            setattr(link, "_filtered_allocations", matched)
+            result.append(link)
+    return result
+
+
+def _emit_allocated_links(
+    out: list[LinkedPayment],
+    link: PaymentLink,
+    *,
+    currency: str,
+    live_amount: float,
+    entry_date: date,
+    description: str,
+    bank: str,
+    item_name: str,
+    mapping: str,
+) -> None:
+    filtered = getattr(link, "_filtered_allocations", None)
+    if filtered is not None:
+        for part_idx, total_parts, sl in filtered:
+            suffix = f" [Part {part_idx}/{total_parts}]" if total_parts > 1 else ""
+            out.append(LinkedPayment(
+                reference_no=link.reference_no,
+                fawry_ref=link.fawry_ref,
+                student_id=int(link.student_id),
+                term=sl["term"],
+                academic_year=int(sl["academic_year"]),
+                currency=currency,
+                credit=round_money(sl["amount"]),
+                entry_date=entry_date,
+                description=f"{description}{suffix}",
+                batch_id=link.batch_id,
+                bank=bank,
+                item_name=item_name,
+                mapping=mapping,
+                created_at=link.created_at,
+            ))
+        return
+
+    allocs = parse_link_allocations(link)
+    if not allocs:
+        out.append(LinkedPayment(
+            reference_no=link.reference_no,
+            fawry_ref=link.fawry_ref,
+            student_id=int(link.student_id),
+            term=link.term,
+            academic_year=int(link.academic_year),
+            currency=currency,
+            credit=round_money(live_amount),
+            entry_date=entry_date,
+            description=description,
+            batch_id=link.batch_id,
+            bank=bank,
+            item_name=item_name,
+            mapping=mapping,
+            created_at=link.created_at,
+        ))
+        return
+
+    total_parts = len(allocs)
+    alloc_sum = round_money(sum(a["amount"] for a in allocs))
+    diff = round_money(live_amount - alloc_sum)
+    for idx, sl in enumerate(allocs):
+        amt = sl["amount"]
+        if idx == total_parts - 1 and abs(diff) > 0.01:
+            amt = max(0.0, round_money(amt + diff))
+        suffix = f" [Part {idx + 1}/{total_parts}]" if total_parts > 1 else ""
+        out.append(LinkedPayment(
+            reference_no=link.reference_no,
+            fawry_ref=link.fawry_ref,
+            student_id=int(link.student_id),
+            term=sl["term"],
+            academic_year=int(sl["academic_year"]),
+            currency=currency,
+            credit=round_money(amt),
+            entry_date=entry_date,
+            description=f"{description}{suffix}",
+            batch_id=link.batch_id,
+            bank=bank,
+            item_name=item_name,
+            mapping=mapping,
+            created_at=link.created_at,
+        ))
 
 
 def resolve_links(links: list[PaymentLink]) -> list[LinkedPayment]:
@@ -222,22 +357,17 @@ def resolve_links(links: list[PaymentLink]) -> list[LinkedPayment]:
                 missing += 1
                 continue
             raw_ref = link.fawry_ref[len(fawry_bridge.BM_REF_PREFIX):]
-            out.append(LinkedPayment(
-                reference_no=link.reference_no,
-                fawry_ref=link.fawry_ref,
-                student_id=int(link.student_id),
-                term=link.term,
-                academic_year=int(link.academic_year),
+            _emit_allocated_links(
+                out,
+                link,
                 currency=(link.currency or fawry_bridge.bm_deposit_currency(bm)).upper(),
-                credit=round_money(round(_num(bm.get("amount")) or 0.0, 2)),
+                live_amount=round_money(round(_num(bm.get("amount")) or 0.0, 2)),
                 entry_date=parse_fawry_date(bm.get("payment_date")),
                 description=bm_description(bm, raw_ref),
-                batch_id=link.batch_id,
                 bank=fawry_bridge.BM_BANK,
                 item_name=str(bm.get("deposit_method") or ""),
                 mapping=BM_MAPPING,
-                created_at=link.created_at,
-            ))
+            )
             continue
         item_rows = by_ref.get(link.fawry_ref)
         if not item_rows:
@@ -246,22 +376,17 @@ def resolve_links(links: list[PaymentLink]) -> list[LinkedPayment]:
         row = item_rows[0]
         items = fawry_item_names(item_rows)
         mappings = fawry_mappings(item_rows)
-        out.append(LinkedPayment(
-            reference_no=link.reference_no,
-            fawry_ref=link.fawry_ref,
-            student_id=int(link.student_id),
-            term=link.term,
-            academic_year=int(link.academic_year),
+        _emit_allocated_links(
+            out,
+            link,
             currency=(link.currency or "EGP").upper(),
-            credit=round_money(fawry_reference_amount(item_rows)),
+            live_amount=round_money(fawry_reference_amount(item_rows)),
             entry_date=parse_fawry_date(row.get("payment_date")),
             description=fawry_description(row, link.fawry_ref, items, mappings),
-            batch_id=link.batch_id,
             bank=str(row.get("bank") or ""),
             item_name=items,
             mapping=mappings,
-            created_at=link.created_at,
-        ))
+        )
     if missing:
         logger.warning("%d linked payment(s) are no longer valid/paid in the Student Payments Database and were skipped", missing)
     return out
