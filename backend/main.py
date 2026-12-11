@@ -24,6 +24,7 @@ from api import (  # noqa: E402
     fawry_sync,
     lookups,
     operations,
+    payment_plans,
     policies,
     sponsors,
     reconciliation,
@@ -158,6 +159,7 @@ app.include_router(bulk.router, prefix="/api/bulk", tags=["bulk"])
 app.include_router(batches.router, prefix="/api/batches", tags=["batches"])
 app.include_router(admin.router, prefix="/api/admin", tags=["admin"])
 app.include_router(explorer.router, prefix="/api/explorer", tags=["explorer"])
+app.include_router(payment_plans.router, prefix="/api/payment-plans", tags=["payment-plans"])
 app.include_router(fawry_sync.router, prefix="/api/fawry-sync", tags=["fawry-sync"])
 app.include_router(sponsors.router, prefix="/api/sponsors", tags=["sponsors"])
 

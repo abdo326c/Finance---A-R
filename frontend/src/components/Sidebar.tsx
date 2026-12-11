@@ -17,9 +17,11 @@ import {
   X,
   BookOpen,
   Building2,
+  CalendarClock,
   ChevronDown,
 } from 'lucide-react';
 import './Sidebar.css';
+import { api } from '../utils/api';
 import { isAccountantOrAdmin, isAdmin, isEditorOrAdmin } from '../utils/auth';
 import { getActiveWorkspace, WORKSPACE_CHANGE_EVENT, WORKSPACE_META, type WorkspaceId } from '../utils/workspace';
 
@@ -56,11 +58,32 @@ export default function Sidebar({
   setMobileOpen: (val: boolean) => void;
 }) {
   const [workspace, setWorkspace] = useState<WorkspaceId>(() => getActiveWorkspace());
+  const [alarmCounts, setAlarmCounts] = useState<{ apply: number; remove: number }>({ apply: 0, remove: 0 });
   useEffect(() => {
     const onWsChange = () => setWorkspace(getActiveWorkspace());
     window.addEventListener(WORKSPACE_CHANGE_EVENT, onWsChange);
     return () => window.removeEventListener(WORKSPACE_CHANGE_EVENT, onWsChange);
   }, []);
+  useEffect(() => {
+    let active = true;
+    const loadAlarms = () => {
+      Promise.resolve(api.get<{ apply_hold_count?: number; remove_hold_count?: number }>('/api/payment-plans/alarms/summary'))
+        .then((res) => {
+          if (!active || !res?.data) return;
+          setAlarmCounts({
+            apply: Number(res.data.apply_hold_count || 0),
+            remove: Number(res.data.remove_hold_count || 0),
+          });
+        })
+        .catch(() => {});
+    };
+    loadAlarms();
+    window.addEventListener('ar-payment-plan-alarms-refresh', loadAlarms);
+    return () => {
+      active = false;
+      window.removeEventListener('ar-payment-plan-alarms-refresh', loadAlarms);
+    };
+  }, [workspace]);
   const canWrite = isEditorOrAdmin();
   const canViewBatches = isAccountantOrAdmin();
   const adminUser = isAdmin();
@@ -86,6 +109,7 @@ export default function Sidebar({
         { to: '/bulk', label: 'Bulk Operations', title: 'Bulk Operations, Fawry Live Sync & PowerCampus Sync', icon: FileSpreadsheet, visible: canWrite },
         { to: '/scholarships', label: 'Scholarships', title: 'Scholarships', icon: Award },
         { to: '/sponsors', label: 'Sponsors', title: 'Sponsor Accounts', icon: Building2 },
+        { to: '/payment-plans', label: 'Payment Plans', title: 'Semester Payment Plans & PowerCampus Holds', icon: CalendarClock },
       ],
     },
     {
@@ -135,6 +159,14 @@ export default function Sidebar({
       >
         <Icon size={16} />
         <span className="nav-label-text">{item.label}</span>
+        {item.to === '/payment-plans' && (alarmCounts.apply > 0 || alarmCounts.remove > 0) && (
+          <span
+            className={`nav-alarm-badge ${alarmCounts.apply > 0 ? 'is-danger' : 'is-success'}`}
+            title={`PowerCampus Alarms: +${alarmCounts.apply} Apply Hold, -${alarmCounts.remove} Remove Hold`}
+          >
+            {alarmCounts.apply + alarmCounts.remove}
+          </span>
+        )}
       </NavLink>
     );
   };

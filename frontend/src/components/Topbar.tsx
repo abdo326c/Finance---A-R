@@ -51,6 +51,7 @@ const ROUTES: RouteMeta[] = [
   { path: '/reports', title: 'Reports', section: 'Analytics' },
   { path: '/registration', title: 'Registration', section: 'Operations', writeOnly: true },
   { path: '/scholarships', title: 'Scholarships', section: 'Operations' },
+  { path: '/payment-plans', title: 'Payment Plans & PowerCampus Holds', section: 'Operations' },
   { path: '/policies', title: 'Policies', section: 'Operations' },
   { path: '/operations', title: 'Operations & Billing', section: 'Operations', writeOnly: true },
   { path: '/bulk', title: 'Bulk Operations', section: 'Operations', writeOnly: true },
