@@ -1,9 +1,8 @@
-"""Modern institutional PDF renderer for Nile University Student Statements of Account."""
+"""Modern PDF renderer for Student Statements of Account."""
 from __future__ import annotations
 
 import datetime
 import io
-from pathlib import Path
 from typing import Any, Optional
 
 from helpers import TUITION_TX_TYPES
@@ -20,19 +19,6 @@ _DISCOUNT_TYPES = frozenset({"Discount", "Bulk Scholarships", "Scholarship", "Sc
 _FEE_TYPES = frozenset({"Other Fees", "Bulk Other Fees"})
 _PAYMENT_TYPES = frozenset({"Payment Receipt", "Bulk Payments", "Cash Receipt"})
 _TUITION_TYPES = frozenset(TUITION_TX_TYPES)
-
-_ASSET_LOGO = Path(__file__).resolve().parent / "assets" / "brand-emblem.png"
-_FALLBACK_LOGO = Path(__file__).resolve().parents[1] / "frontend" / "public" / "brand-emblem.png"
-
-
-def _resolve_logo_path() -> Optional[str]:
-    for candidate in (_ASSET_LOGO, _FALLBACK_LOGO):
-        try:
-            if candidate.is_file() and candidate.stat().st_size > 0:
-                return str(candidate)
-        except OSError:
-            continue
-    return None
 
 
 def _currency_totals_fallback(rows) -> list[dict]:
@@ -76,7 +62,7 @@ def _category_meta(tx_type: str) -> tuple[str, str]:
     return (t[:18] if t else "Entry"), "#334155"
 
 
-def _format_description_html(tx_type: str, raw_desc: str, hours_change: float = 0.0) -> str:
+def _format_description_html(tx_type: str, raw_desc: str) -> str:
     """Format raw transaction descriptions cleanly for two-line Paragraph rendering."""
     text = str(raw_desc or "").strip()
     if not text:
@@ -91,13 +77,7 @@ def _format_description_html(tx_type: str, raw_desc: str, hours_change: float = 
             + (f"<br/><font size='7.6' color='#64748b'>{detail}</font>" if detail else "")
         )
 
-    safe_main = escape_pdf_text(text)
-    if abs(float(hours_change or 0.0)) > 0.01 and "CH" not in text.upper() and "HR" not in text.upper():
-        return (
-            f"<font color='#0f172a'>{safe_main}</font>"
-            f"<br/><font size='7.6' color='#64748b'>{hours_change:+.1f} Credit Hour(s)</font>"
-        )
-    return f"<font color='#0f172a'>{safe_main}</font>"
+    return f"<font color='#0f172a'>{escape_pdf_text(text)}</font>"
 
 
 def _format_balance_str(val: float, cur: str) -> str:
@@ -140,7 +120,6 @@ def create_landscape_pdf(
     from reportlab.pdfgen import canvas as pdf_canvas
     from reportlab.platypus import (
         HRFlowable,
-        Image,
         Paragraph,
         SimpleDocTemplate,
         Spacer,
@@ -193,7 +172,7 @@ def create_landscape_pdf(
 
             self.setFont("Helvetica", 7.8)
             self.setFillColor(colors.HexColor(slate_muted))
-            self.drawString(left_margin, 15, "Nile University  |  Finance Department  |  Accounts Receivable Office")
+            self.drawString(left_margin, 15, "Finance Department  |  Accounts Receivable Office")
             self.drawCentredString(page_w / 2, 15, f"Student ID: {student_id}  |  {stmt_ref}")
             self.drawRightString(page_w - right_margin, 15, f"Page {self._pageNumber} of {total_pages}")
             self.restoreState()
@@ -316,29 +295,13 @@ def create_landscape_pdf(
 
     story: list[Any] = []
 
-    # ── 1. Institutional Header Banner ───────────────────────────────
+    # ── 1. Header Banner ───────────────────────────────────────────
     module_label = "Postgraduate (PG) Accounts Receivable" if is_pg else "Undergraduate (UG) Accounts Receivable"
-    logo_path = _resolve_logo_path()
-    title_block = [
-        Paragraph("NILE UNIVERSITY  &middot;  FINANCE DEPARTMENT", kicker_st),
+    left_hdr = [
+        Paragraph("FINANCE DEPARTMENT", kicker_st),
         Paragraph("Official Student Statement of Account", title_st),
         Paragraph(f"{module_label}  &middot;  Tuition &amp; Fee Ledger", sub_st),
     ]
-    if logo_path:
-        try:
-            logo_img = Image(logo_path, width=38, height=38)
-            left_hdr: Any = Table([[logo_img, title_block]], colWidths=[46, 420])
-            left_hdr.setStyle(TableStyle([
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-                ("TOPPADDING", (0, 0), (-1, -1), 0),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-            ]))
-        except Exception:
-            left_hdr = title_block
-    else:
-        left_hdr = title_block
 
     badge_text, badge_fg, badge_bg, badge_bd = _standing_badge_colors(is_held, totals_list)
     badge_st = ParagraphStyle(
@@ -397,7 +360,6 @@ def create_landscape_pdf(
     nationality = str(meta.get("nationality") or "").strip()
     email = str(meta.get("email") or "").strip()
     sponsor = str(meta.get("sponsor_name") or "").strip() if meta.get("is_sponsored") else ""
-    total_hours = round(sum(float(getattr(t, "hours_change", 0.0) or 0.0) for t, _ in rows), 2)
 
     col_lvl = f"{escape_pdf_text(student_college)}{f' ({escape_pdf_text(student_level)})' if student_level else ''}"
     left_prof = (
@@ -413,8 +375,6 @@ def create_landscape_pdf(
         right_lines.append(f"<b>Email:</b> {escape_pdf_text(email)}")
     if sponsor:
         right_lines.append(f"<b>Sponsor:</b> {escape_pdf_text(sponsor)}")
-    if abs(total_hours) > 0.01:
-        right_lines.append(f"<b>Billed Credit Hours:</b> {total_hours:g} CH")
 
     profile_tbl = Table(
         [[Paragraph(left_prof, profile_st), Paragraph("<br/>".join(right_lines), profile_st)]],
@@ -633,7 +593,6 @@ def create_landscape_pdf(
             desc_html = _format_description_html(
                 getattr(t, "transaction_type", ""),
                 getattr(t, "description", "") or "",
-                float(getattr(t, "hours_change", 0.0) or 0.0),
             )
             sem_str = f"{escape_pdf_text(getattr(t, 'term', ''))} {getattr(t, 'academic_year', '')}"
 

@@ -1,7 +1,9 @@
 import datetime
 import os
+import re
 import sys
 import unittest
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -105,6 +107,18 @@ class StatementPdfTests(unittest.TestCase):
         )
         self.assertTrue(pdf.startswith(b"%PDF"))
         self.assertGreater(len(pdf), 5000)
+
+        # Ensure no university name, image logo XObject, or Billed Credit Hours appear in streams
+        self.assertNotIn(b"/Subtype /Image", pdf)
+        chunks = []
+        for m in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", pdf, flags=re.S):
+            try:
+                chunks.append(zlib.decompress(m.group(1)))
+            except zlib.error:
+                chunks.append(m.group(1))
+        lowered = b"\n".join(chunks).lower()
+        self.assertNotIn(b"nile university", lowered)
+        self.assertNotIn(b"billed credit hours", lowered)
 
     def test_settled_ug_hold_renders_valid_pdf(self):
         rows = self._sample_rows()[:2]
