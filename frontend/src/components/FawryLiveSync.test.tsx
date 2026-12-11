@@ -4,7 +4,7 @@ import FawryLiveSync from './FawryLiveSync';
 import { renderWithProviders } from '../test/renderWithProviders';
 
 vi.mock('../utils/api', () => ({
-  api: { get: vi.fn(), post: vi.fn() },
+  api: { get: vi.fn(), post: vi.fn(), put: vi.fn() },
   BULK_TIMEOUT_MS: 1000,
 }));
 vi.mock('../utils/auth', () => ({ isAccountantOrAdmin: () => true }));
@@ -116,6 +116,34 @@ describe('FawryLiveSync', () => {
 
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Post 1 Payment\(s\) \(1,500 USD\)/ })); });
     const post = apiPost.mock.calls.find(([url]) => url === '/api/fawry-sync/post');
-    expect(post![1]).toMatchObject({ source: 'bm', reference_numbers: ['BM-1'] });
+    expect(post![1]).toMatchObject({ source: 'bm', allocation_mode: 'auto', reference_numbers: ['BM-1'] });
+  });
+
+  it('displays bank-based split allocation slices and updates active banks config', async () => {
+    apiPost.mockResolvedValue({
+      data: {
+        connected: true,
+        already_synced_count: 0,
+        total_pending_amount: 6000,
+        migrated_count: 0,
+        active_term_banks: ['ADIB64'],
+        pending: [
+          payment('REF-SPLIT', 6000, {
+            bank: 'NUADCB136',
+            allocation_rule: 'oldest_first',
+            allocations: [
+              { term: 'Fall', academic_year: 2025, amount: 4000 },
+              { term: 'Spring', academic_year: 2026, amount: 2000 },
+            ],
+          }),
+        ],
+      },
+    });
+    renderWithProviders(<FawryLiveSync />);
+    await flush();
+
+    expect(screen.getByText('Fall 2025: 4,000')).toBeInTheDocument();
+    expect(screen.getByText('Spring 2026: 2,000')).toBeInTheDocument();
+    expect(screen.getByText('Oldest First')).toBeInTheDocument();
   });
 });

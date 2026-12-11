@@ -1,15 +1,23 @@
 from datetime import date
+import json
 import logging
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
 from api.auth import get_current_user, require_accountant, require_editor
 import fawry_bridge
-from helpers import bulk_insert_transactions, is_other_fees_mapping, new_batch_id
-from helpers import normalize_currency
+from helpers import (
+    bulk_insert_transactions,
+    get_active_academic_period,
+    get_semester_rank,
+    is_other_fees_mapping,
+    new_batch_id,
+    normalize_currency,
+)
 from linked_payments import (
     fawry_item_names,
     fawry_mappings,
@@ -17,6 +25,8 @@ from linked_payments import (
     fawry_reference_amount,
     group_fawry_rows,
     linked_fawry_refs,
+    query_links,
+    resolve_links,
 )
 from concurrency import in_background
 from models import (
@@ -31,6 +41,7 @@ from models import (
     next_ref_block,
     note_transaction_years,
     open_workspace_session,
+    round_money,
     write_audit,
 )
 from workspace_guard import (
@@ -166,20 +177,280 @@ def _legacy_blocked_refs(db: Session, fawry_rows: list[dict]) -> set[str]:
     return blocked
 
 
+ACTIVE_TERM_BANKS_KEY = "FAWRY_ACTIVE_TERM_BANKS"
+DEFAULT_ACTIVE_TERM_BANKS = ["ADIB64"]
+
+
+def _norm_bank_token(raw: Optional[str]) -> str:
+    return "".join(ch for ch in str(raw or "").lower() if ch.isalnum())
+
+
+def get_active_term_banks(db: Session) -> list[str]:
+    """Return configured bank identifiers whose online integration payments settle
+    the current active year & term first (default ['ADIB64'])."""
+    row = db.query(SystemConfig).filter(SystemConfig.key == ACTIVE_TERM_BANKS_KEY).first()
+    if row and row.value:
+        raw = str(row.value).strip()
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                cleaned = [str(x).strip() for x in parsed if str(x).strip()]
+                if cleaned:
+                    return cleaned
+        except ValueError:
+            parts = [p.strip() for p in raw.split(",") if p.strip()]
+            if parts:
+                return parts
+    return list(DEFAULT_ACTIVE_TERM_BANKS)
+
+
+def is_active_term_first_bank(bank: Optional[str], active_banks: list[str]) -> bool:
+    norm_bank = _norm_bank_token(bank)
+    if not norm_bank:
+        return False
+    for token in active_banks:
+        nt = _norm_bank_token(token)
+        if nt and (nt == norm_bank or nt in norm_bank or norm_bank in nt):
+            return True
+    return False
+
+
+class AllocationConfigUpdate(BaseModel):
+    active_term_banks: list[str] = Field(min_length=1, max_length=50)
+
+
+def _load_student_semester_balances(
+    db: Session,
+    student_ids: set[int],
+) -> tuple[dict[tuple[int, str], dict[tuple[str, int], float]], dict[tuple[int, str], tuple[str, int]]]:
+    """Build mutable {(sid, currency): {(term, year): open_balance}} and
+    {(sid, currency): latest (term, year)} from A/R transactions + existing PaymentLinks."""
+    ids = sorted({int(s) for s in student_ids if s is not None})
+    balances: dict[tuple[int, str], dict[tuple[str, int], float]] = {}
+    latest_sem: dict[tuple[int, str], tuple[str, int]] = {}
+    if not ids:
+        return balances, latest_sem
+
+    def _note_latest(key: tuple[int, str], sem: tuple[str, int]) -> None:
+        cur_best = latest_sem.get(key)
+        if cur_best is None or get_semester_rank(sem[0], sem[1]) > get_semester_rank(cur_best[0], cur_best[1]):
+            latest_sem[key] = sem
+
+    sql = text("""
+        SELECT
+            student_id,
+            UPPER(COALESCE(NULLIF(TRIM(currency), ''), 'EGP')) AS cur,
+            term,
+            academic_year,
+            COALESCE(SUM(debit - credit), 0.0) AS net_bal
+        FROM transactions
+        WHERE student_id IN :ids
+        GROUP BY student_id, UPPER(COALESCE(NULLIF(TRIM(currency), ''), 'EGP')), term, academic_year
+    """).bindparams(bindparam("ids", expanding=True))
+
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        for r in db.execute(sql, {"ids": chunk}).mappings().all():
+            sid = int(r["student_id"])
+            cur = str(r["cur"] or "EGP").upper()
+            sem = (str(r["term"] or "").strip(), int(r["academic_year"] or 0))
+            if not sem[0] or sem[1] <= 0:
+                continue
+            key = (sid, cur)
+            balances.setdefault(key, {})[sem] = round_money(
+                balances.get(key, {}).get(sem, 0.0) + float(r["net_bal"] or 0.0)
+            )
+            _note_latest(key, sem)
+
+    links = query_links(db, student_ids=ids)
+    if links:
+        try:
+            resolved = resolve_links(links)
+        except Exception as exc:
+            logger.warning("Skipping live link read while computing allocation balances: %s", exc)
+            resolved = []
+        for lp in resolved:
+            sem = (str(lp.term or "").strip(), int(lp.academic_year or 0))
+            if not sem[0] or sem[1] <= 0:
+                continue
+            key = (int(lp.student_id), str(lp.currency or "EGP").upper())
+            amt = float(lp.credit or 0.0) - float(lp.debit or 0.0)
+            sem_map = balances.setdefault(key, {})
+            sem_map[sem] = round_money(sem_map.get(sem, 0.0) - amt)
+            _note_latest(key, sem)
+
+    return balances, latest_sem
+
+
+def _allocate_payment(
+    *,
+    student_id: int,
+    currency: str,
+    bank: str,
+    tuition_amount: float,
+    other_fees_amount: float,
+    open_balances: dict[tuple[int, str], dict[tuple[str, int], float]],
+    latest_sem_map: dict[tuple[int, str], tuple[str, int]],
+    active_term: str,
+    active_tx_year: int,
+    active_banks: list[str],
+    fallback_term: str,
+    fallback_year: int,
+) -> dict:
+    """Allocate a payment across unsettled semesters according to the bank rule:
+      - Integration/active banks (e.g. ADIB64, future Banque Misr): active semester first,
+        then previous unsettled semesters (oldest first), excess back to active semester.
+      - Other/post-semester banks (e.g. ADCB136): oldest unsettled semester first, then more
+        recent semesters, excess to latest active/invoiced semester (or fallback).
+    Mutates open_balances[(student_id, currency)] sequentially within the batch."""
+    active_first = is_active_term_first_bank(bank, active_banks)
+    active_key = (active_term, int(active_tx_year))
+    active_rank = get_semester_rank(active_key[0], active_key[1])
+    key = (int(student_id), currency.upper())
+    stu_bals = open_balances.setdefault(key, {})
+
+    unsettled = [(sem, round_money(bal)) for sem, bal in stu_bals.items() if bal > 0.01]
+    if active_first:
+        active_open = [item for item in unsettled if item[0] == active_key]
+        prior_open = sorted(
+            [item for item in unsettled if get_semester_rank(item[0][0], item[0][1]) < active_rank],
+            key=lambda x: get_semester_rank(x[0][0], x[0][1]),
+        )
+        future_open = sorted(
+            [item for item in unsettled if item[0] != active_key and get_semester_rank(item[0][0], item[0][1]) >= active_rank],
+            key=lambda x: get_semester_rank(x[0][0], x[0][1]),
+        )
+        ordered = active_open + prior_open + future_open
+    else:
+        ordered = sorted(unsettled, key=lambda x: get_semester_rank(x[0][0], x[0][1]))
+
+    tuition_slices: list[tuple[tuple[str, int], float]] = []
+    remaining = round_money(max(0.0, tuition_amount))
+    for sem, open_bal in ordered:
+        if remaining <= 0.01:
+            break
+        take = round_money(min(remaining, open_bal))
+        if take > 0.005:
+            tuition_slices.append((sem, take))
+            stu_bals[sem] = round_money(open_bal - take)
+            remaining = round_money(remaining - take)
+
+    if remaining > 0.005:
+        overflow_sem = (
+            active_key
+            if active_first
+            else (latest_sem_map.get(key) or (fallback_term, int(fallback_year)))
+        )
+        tuition_slices.append((overflow_sem, remaining))
+        stu_bals[overflow_sem] = round_money(stu_bals.get(overflow_sem, 0.0) - remaining)
+
+    if active_first:
+        other_fees_target = active_key
+    elif tuition_slices:
+        other_fees_target = tuition_slices[0][0]
+    else:
+        other_fees_target = latest_sem_map.get(key) or (fallback_term, int(fallback_year))
+
+    combined: dict[tuple[str, int], float] = {}
+    for sem, amt in tuition_slices:
+        combined[sem] = round_money(combined.get(sem, 0.0) + amt)
+    if other_fees_amount > 0.005:
+        combined[other_fees_target] = round_money(combined.get(other_fees_target, 0.0) + other_fees_amount)
+
+    alloc_list = [
+        {"term": sem[0], "academic_year": int(sem[1]), "amount": round_money(amt)}
+        for sem, amt in combined.items()
+        if amt > 0.005
+    ]
+    if not alloc_list:
+        alloc_list = [
+            {"term": other_fees_target[0], "academic_year": int(other_fees_target[1]), "amount": round_money(tuition_amount + other_fees_amount)}
+        ]
+
+    return {
+        "allocation_rule": "active_first" if active_first else "oldest_first",
+        "allocations": alloc_list,
+        "other_fees_term": other_fees_target,
+    }
+
+
+def _fee_items_for_rows(item_rows: list[dict]) -> list[dict]:
+    return [r for r in item_rows if is_other_fees_mapping(r.get("mapping")) and fawry_payment_amount(r) > 0]
+
+
 @router.get("/status")
-def get_fawry_sync_status(current_user=Depends(get_current_user)):
+def get_fawry_sync_status(current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+    period = get_active_academic_period(db)
+    active_banks = get_active_term_banks(db)
     connected = fawry_bridge.is_fawry_connected()
     if not connected:
         return {
             "connected": False,
             "closed_periods": [],
             "student_master_count": 0,
+            "active_term_banks": active_banks,
+            "active_term": period["term"],
+            "active_academic_year": period["academic_year"],
+            "active_tx_year": period["tx_year"],
         }
     return {
         "connected": True,
         "closed_periods": fawry_bridge.get_closed_periods(),
         "student_master_count": fawry_bridge.get_student_master_count(),
+        "active_term_banks": active_banks,
+        "active_term": period["term"],
+        "active_academic_year": period["academic_year"],
+        "active_tx_year": period["tx_year"],
     }
+
+
+@router.put("/allocation-config")
+def update_fawry_allocation_config(
+    payload: AllocationConfigUpdate,
+    current_user=Depends(require_accountant),
+    db: Session = Depends(get_db),
+):
+    cleaned: list[str] = []
+    seen_norms: set[str] = set()
+    for b in payload.active_term_banks:
+        label = str(b or "").strip()
+        norm = _norm_bank_token(label)
+        if label and norm and norm not in seen_norms:
+            seen_norms.add(norm)
+            cleaned.append(label)
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="Provide at least one active-term integration bank (e.g. ADIB64).")
+
+    val = json.dumps(cleaned)
+
+    def _upsert(sess: Session) -> None:
+        row = sess.query(SystemConfig).filter(SystemConfig.key == ACTIVE_TERM_BANKS_KEY).first()
+        if row:
+            row.value = val
+        else:
+            sess.add(SystemConfig(key=ACTIVE_TERM_BANKS_KEY, value=val))
+        write_audit(sess, current_user.username, "SET_FAWRY_ALLOCATION_BANKS", ACTIVE_TERM_BANKS_KEY, ", ".join(cleaned))
+
+    _upsert(db)
+    db.commit()
+
+    current_bind = None
+    try:
+        current_bind = db.get_bind()
+    except Exception:
+        pass
+    for ws in get_configured_workspaces():
+        eng = get_engine(ws)
+        if eng is None or eng is current_bind:
+            continue
+        try:
+            with open_workspace_session(ws) as other_db:
+                _upsert(other_db)
+                other_db.commit()
+        except Exception as exc:
+            logger.warning("Failed to sync %s to %s: %s", ACTIVE_TERM_BANKS_KEY, ws, exc)
+
+    return {"active_term_banks": cleaned}
 
 
 def _classify_students_by_module(
@@ -360,6 +631,8 @@ def _preview(db: Session, f: FawryPreviewFilters) -> dict:
 
         fs = fawry_dir.get(sid)
         is_other = mod_status == "other"
+        other_fees_amt = round_money(sum(fawry_payment_amount(fr) for fr in _fee_items_for_rows(item_rows)))
+        tuition_amt = round_money(max(0.0, amount - other_fees_amt))
         pending.append({
             "reference_number": ref,
             "student_id": sid,
@@ -367,6 +640,8 @@ def _preview(db: Session, f: FawryPreviewFilters) -> dict:
             "college": fs.college if fs else None,
             "payment_date": str(row.get("payment_date") or "")[:10],
             "amount": amount,
+            "tuition_amount": tuition_amt,
+            "other_fees_amount": other_fees_amt,
             "bank": str(row.get("bank") or "Fawry"),
             "item_name": fawry_item_names(item_rows),
             "mapping": fawry_mappings(item_rows),
@@ -384,9 +659,38 @@ def _preview(db: Session, f: FawryPreviewFilters) -> dict:
             "module_status": mod_status,
             "postable": not is_other,
             "block_reason": f"{sib_code} student — switch to {sib_code}" if is_other else None,
+            "allocation_rule": None,
+            "allocations": [],
         })
         if not is_other:
             total_pending_amount += amount
+
+    period = get_active_academic_period(db)
+    active_banks = get_active_term_banks(db)
+    postable_sids = {int(p["student_id"]) for p in pending if p.get("postable") and p.get("student_id") is not None}
+    open_balances, latest_sem_map = _load_student_semester_balances(db, postable_sids)
+    # Preview chronological order so sequential payments for the same student don't overlap
+    chron_items = sorted(
+        [p for p in pending if p.get("postable") and p.get("student_id") is not None],
+        key=lambda p: (str(p.get("payment_date") or "9999-99-99"), str(p.get("reference_number") or "")),
+    )
+    for item in chron_items:
+        alloc = _allocate_payment(
+            student_id=int(item["student_id"]),
+            currency=str(item.get("currency") or "EGP"),
+            bank=str(item.get("bank") or ""),
+            tuition_amount=float(item.get("tuition_amount") or 0.0),
+            other_fees_amount=float(item.get("other_fees_amount") or 0.0),
+            open_balances=open_balances,
+            latest_sem_map=latest_sem_map,
+            active_term=period["term"],
+            active_tx_year=period["tx_year"],
+            active_banks=active_banks,
+            fallback_term=period["term"],
+            fallback_year=period["tx_year"],
+        )
+        item["allocation_rule"] = alloc["allocation_rule"]
+        item["allocations"] = alloc["allocations"]
 
     return {
         "connected": True,
@@ -405,6 +709,10 @@ def _preview(db: Session, f: FawryPreviewFilters) -> dict:
         "migrated_refs": sorted(set(migrated_refs) & set(wanted_refs)),
         "legacy_cutover_date": _legacy_cutover(db),
         "unmatched_refs": [r for r in wanted_refs if r not in returned_refs],
+        "active_term_banks": active_banks,
+        "active_term": period["term"],
+        "active_academic_year": period["academic_year"],
+        "active_tx_year": period["tx_year"],
     }
 
 
@@ -511,7 +819,35 @@ def _preview_bm(db: Session, f: FawryPreviewFilters) -> dict:
             "module_status": mod_status,
             "postable": reason is None,
             "block_reason": reason,
+            "allocation_rule": None,
+            "allocations": [],
         })
+
+    period = get_active_academic_period(db)
+    active_banks = get_active_term_banks(db)
+    postable_sids = {int(p["student_id"]) for p in pending if p.get("postable") and p.get("student_id") is not None}
+    open_balances, latest_sem_map = _load_student_semester_balances(db, postable_sids)
+    chron_items = sorted(
+        [p for p in pending if p.get("postable") and p.get("student_id") is not None],
+        key=lambda p: (str(p.get("payment_date") or "9999-99-99"), str(p.get("reference_number") or "")),
+    )
+    for item in chron_items:
+        alloc = _allocate_payment(
+            student_id=int(item["student_id"]),
+            currency=str(item.get("currency") or "USD"),
+            bank=str(item.get("bank") or fawry_bridge.BM_BANK),
+            tuition_amount=float(item.get("amount") or 0.0),
+            other_fees_amount=0.0,
+            open_balances=open_balances,
+            latest_sem_map=latest_sem_map,
+            active_term=period["term"],
+            active_tx_year=period["tx_year"],
+            active_banks=active_banks,
+            fallback_term=period["term"],
+            fallback_year=period["tx_year"],
+        )
+        item["allocation_rule"] = alloc["allocation_rule"]
+        item["allocations"] = alloc["allocations"]
 
     currencies = sorted(totals) or ["USD"]
     returned = set(refs)
@@ -531,10 +867,21 @@ def _preview_bm(db: Session, f: FawryPreviewFilters) -> dict:
         "migrated_refs": sorted(set(migrated) & set(wanted_refs)),
         "legacy_cutover_date": _legacy_cutover(db),
         "unmatched_refs": [r for r in wanted_refs if r not in returned],
+        "active_term_banks": active_banks,
+        "active_term": period["term"],
+        "active_academic_year": period["academic_year"],
+        "active_tx_year": period["tx_year"],
     }
 
 
-def _post_bm(db: Session, term: str, year: int, refs: list[str], username: str) -> dict:
+def _post_bm(
+    db: Session,
+    term: str,
+    year: int,
+    refs: list[str],
+    username: str,
+    allocation_mode: Literal["auto", "manual"] = "manual",
+) -> dict:
     """Link BM deposits matched to a student as tuition payments in their own currency."""
     rows = fawry_bridge.fetch_bm_deposits_by_refs(refs, valid_only=True)
     by_ref = {str(r.get("reference_number") or "").strip(): r for r in rows}
@@ -572,22 +919,58 @@ def _post_bm(db: Session, term: str, year: int, refs: list[str], username: str) 
                 detail=f"Selected deposit(s) belong to {sib_ws.upper()} students and cannot be posted in {workspace_expected_level()}.",
             )
         return {"posted_count": 0, "skipped_count": skipped_count, "batch_id": None,
-                "total_amount": 0.0, "totals_by_currency": {}, "source": "bm"}
+                "total_amount": 0.0, "totals_by_currency": {}, "source": "bm",
+                "allocation_mode": allocation_mode, "split_count": 0}
 
     fawry_bridge.assert_periods_unlocked([item[4] for item in to_post])
     batch_id = new_batch_id("BM-SYNC")
     ref_seq = next_ref_block(db, len(to_post))
     fawry_bridge.ensure_ar_student_stubs(db, {sid for _, sid, _, _, _ in to_post})
+
+    use_auto = allocation_mode == "auto"
+    if use_auto:
+        period = get_active_academic_period(db)
+        active_banks = get_active_term_banks(db)
+        open_balances, latest_sem_map = _load_student_semester_balances(db, {sid for _, sid, _, _, _ in to_post})
+        to_post.sort(key=lambda item: (item[4], item[0]))
+
     totals: dict[str, float] = {}
     links = []
+    split_count = 0
     for ref, sid, amount, currency, _ in to_post:
+        alloc_json = None
+        link_term = term
+        link_year = year
+        if use_auto:
+            alloc = _allocate_payment(
+                student_id=sid,
+                currency=currency,
+                bank=fawry_bridge.BM_BANK,
+                tuition_amount=amount,
+                other_fees_amount=0.0,
+                open_balances=open_balances,
+                latest_sem_map=latest_sem_map,
+                active_term=period["term"],
+                active_tx_year=period["tx_year"],
+                active_banks=active_banks,
+                fallback_term=term,
+                fallback_year=year,
+            )
+            slices = alloc["allocations"]
+            link_term = slices[0]["term"]
+            link_year = int(slices[0]["academic_year"])
+            if len(slices) > 1:
+                alloc_json = json.dumps(slices)
+                split_count += 1
+
         links.append(PaymentLink(
             fawry_ref=fawry_bridge.bm_link_ref(ref),
             reference_no=f"PAY-{ref_seq:06d}",
             student_id=sid,
-            term=term,
-            academic_year=year,
+            term=link_term,
+            academic_year=link_year,
             currency=currency,
+            allocations_json=alloc_json,
             batch_id=batch_id,
             created_by=username,
         ))
@@ -597,7 +980,7 @@ def _post_bm(db: Session, term: str, year: int, refs: list[str], username: str) 
     db.add_all(links)
     summary = ", ".join(f"{v:,.2f} {k}" for k, v in sorted(totals.items()))
     write_audit(db, username, "SYNC_BM_DEPOSITS", batch_id,
-                f"Posted {len(to_post)} BM deposit(s) as tuition, total={summary} (linked, not copied)")
+                f"Posted {len(to_post)} BM deposit(s) as tuition [{allocation_mode}], total={summary} (linked, not copied)")
     db.commit()
     return {
         "posted_count": len(to_post),
@@ -607,6 +990,8 @@ def _post_bm(db: Session, term: str, year: int, refs: list[str], username: str) 
         "total_amount": round(sum(totals.values()), 2),
         "totals_by_currency": totals,
         "source": "bm",
+        "allocation_mode": allocation_mode,
+        "split_count": split_count,
     }
 
 
@@ -617,6 +1002,7 @@ class FawrySyncPostRequest(BaseModel):
     reference_numbers: list[str]
     # Fawry collects EGP; set USD only for payments that were really in dollars.
     currency: str = "EGP"
+    allocation_mode: Literal["auto", "manual"] = "manual"
 
 
 @router.post("/post")
@@ -632,7 +1018,7 @@ def post_fawry_payments(
     if not refs:
         raise HTTPException(status_code=400, detail="Select at least one payment to post.")
     if req.source == "bm":
-        return _post_bm(db, req.term, req.year, refs, current_user.username)
+        return _post_bm(db, req.term, req.year, refs, current_user.username, allocation_mode=req.allocation_mode)
 
     fawry_rows = fawry_bridge.fetch_fawry_payments_by_refs(refs)
     if not fawry_rows:
@@ -690,16 +1076,21 @@ def post_fawry_payments(
             "skipped_count": skipped_count,
             "batch_id": None,
             "total_amount": 0.0,
+            "allocation_mode": req.allocation_mode,
+            "split_count": 0,
         }
 
     # Respect Fawry Query closed accounting periods
     fawry_bridge.assert_periods_unlocked([item[4] for item in to_post])
 
-    # Every Other Fees item gets its own matching fee invoice (its item name and price).
-    def _fee_items(item_rows):
-        return [r for r in item_rows if is_other_fees_mapping(r.get("mapping")) and fawry_payment_amount(r) > 0]
+    use_auto = req.allocation_mode == "auto"
+    if use_auto:
+        period = get_active_academic_period(db)
+        active_banks = get_active_term_banks(db)
+        open_balances, latest_sem_map = _load_student_semester_balances(db, {item[2] for item in to_post})
+        to_post.sort(key=lambda item: (item[4], item[1]))
 
-    auto_fee_count = sum(len(_fee_items(item_rows)) for item_rows, *_ in to_post)
+    auto_fee_count = sum(len(_fee_items_for_rows(item_rows)) for item_rows, *_ in to_post)
     batch_id = new_batch_id("FAWRY-SYNC")
     start_ref = next_ref_block(db, len(to_post) + auto_fee_count)
     ref_seq = start_ref
@@ -707,10 +1098,45 @@ def post_fawry_payments(
     fee_txns = []
     links = []
     total_amount = 0.0
+    split_count = 0
     fawry_bridge.ensure_ar_student_stubs(db, {sid for _, _, sid, _, _ in to_post})
     for item_rows, ref, sid, amount, entry_dt in to_post:
+        fee_rows = _fee_items_for_rows(item_rows)
+        other_fees_amt = round_money(sum(fawry_payment_amount(fr) for fr in fee_rows))
+        tuition_amt = round_money(max(0.0, amount - other_fees_amt))
+        bank_name = str(item_rows[0].get("bank") or "Fawry")
+
+        link_term = req.term
+        link_year = req.year
+        fee_term = req.term
+        fee_year = req.year
+        alloc_json = None
+
+        if use_auto:
+            alloc = _allocate_payment(
+                student_id=sid,
+                currency=currency,
+                bank=bank_name,
+                tuition_amount=tuition_amt,
+                other_fees_amount=other_fees_amt,
+                open_balances=open_balances,
+                latest_sem_map=latest_sem_map,
+                active_term=period["term"],
+                active_tx_year=period["tx_year"],
+                active_banks=active_banks,
+                fallback_term=req.term,
+                fallback_year=req.year,
+            )
+            slices = alloc["allocations"]
+            link_term = slices[0]["term"]
+            link_year = int(slices[0]["academic_year"])
+            fee_term, fee_year = alloc["other_fees_term"]
+            if len(slices) > 1:
+                alloc_json = json.dumps(slices)
+                split_count += 1
+
         fee_refs = []
-        for fee_row in _fee_items(item_rows):
+        for fee_row in fee_rows:
             # The matching fee CHARGE is A/R data, so it stays a ledger row.
             fee_ref = f"FEE-{ref_seq:06d}"
             fee_refs.append(fee_ref)
@@ -727,22 +1153,23 @@ def post_fawry_payments(
                     credit=0.0,
                     currency=currency,
                     entry_date=entry_dt,
-                    term=req.term,
-                    academic_year=req.year,
+                    term=fee_term,
+                    academic_year=fee_year,
                 )
             )
             ref_seq += 1
 
-        # The payment itself stays in Fawry; A/R only records term/year/currency.
+        # The payment itself stays in Fawry; A/R only records term/year/currency (+ optional split slices).
         links.append(
             PaymentLink(
                 fawry_ref=ref,
                 reference_no=f"PAY-{ref_seq:06d}",
                 student_id=sid,
-                term=req.term,
-                academic_year=req.year,
+                term=link_term,
+                academic_year=link_year,
                 currency=currency,
                 fee_invoice_ref=", ".join(fee_refs) or None,
+                allocations_json=alloc_json,
                 batch_id=batch_id,
                 created_by=current_user.username,
             )
@@ -758,7 +1185,9 @@ def post_fawry_payments(
         "SYNC_FAWRY_PAYMENTS",
         batch_id,
         (
-            f"Posted {len(to_post)} Fawry payment(s)"
+            f"Posted {len(to_post)} Fawry payment(s) [{req.allocation_mode}"
+            + (f", {split_count} split" if split_count else "")
+            + "]"
             + (f" and {auto_fee_count} auto Other Fees invoice(s)" if auto_fee_count else "")
             + f", total={total_amount:,.2f} {currency} (linked, not copied)"
         ),
@@ -772,4 +1201,6 @@ def post_fawry_payments(
         "skipped_count": skipped_count,
         "batch_id": batch_id,
         "total_amount": round(total_amount, 2),
+        "allocation_mode": req.allocation_mode,
+        "split_count": split_count,
     }

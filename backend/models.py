@@ -586,6 +586,7 @@ class PaymentLink(Base):
     academic_year   = Column(Integer, nullable=False)
     currency        = Column(String(3), nullable=False, default="EGP", server_default="EGP")
     fee_invoice_ref = Column(String, nullable=True)   # FEE-xxxxxx auto-created for Other Fees payments
+    allocations_json = Column(String, nullable=True)  # JSON [{term, academic_year, amount}] when split across semesters
     batch_id        = Column(String, nullable=True, index=True)
     created_by      = Column(String, nullable=True)
     created_at      = Column(DateTime, server_default=func.now())
@@ -845,7 +846,7 @@ def _sync_shared_active_period() -> None:
         return
     if get_engine("pg") is get_engine("ug"):
         return
-    keys = ("ACTIVE_ACADEMIC_YEAR", "ACTIVE_TERM", "DEFAULT_YEAR")
+    keys = ("ACTIVE_ACADEMIC_YEAR", "ACTIVE_TERM", "DEFAULT_YEAR", "FAWRY_ACTIVE_TERM_BANKS")
     try:
         with open_workspace_session("pg") as pg_db:
             pg_vals = {
