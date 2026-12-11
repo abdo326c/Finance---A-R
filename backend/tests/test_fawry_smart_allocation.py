@@ -395,10 +395,13 @@ class FawrySmartAllocationTests(unittest.TestCase):
                 [{"term": "Spring", "academic_year": 2026, "amount": 3500.0}],
             )
 
-            # Mixed Tuition (2000) + Other Fees (500) on ADCB136 both pair in Fall 2025 (2500)
+            # Mixed Tuition (2000) + Other Fees (500) on ADCB136: Tuition -> Fall 2025, Other Fees -> Active Fall 2026
             self.assertEqual(
                 by_ref["REF-MIX-1"]["allocations"],
-                [{"term": "Fall", "academic_year": 2025, "amount": 2500.0}],
+                [
+                    {"term": "Fall", "academic_year": 2025, "amount": 2000.0},
+                    {"term": "Fall", "academic_year": 2026, "amount": 500.0},
+                ],
             )
 
             # Post all 5 via allocation_mode="auto"
@@ -416,7 +419,7 @@ class FawrySmartAllocationTests(unittest.TestCase):
             self.assertEqual(post.status_code, 200, post.text)
             post_body = post.json()
             self.assertEqual(post_body["posted_count"], 5)
-            self.assertEqual(post_body["split_count"], 2)
+            self.assertEqual(post_body["split_count"], 3)
             self.assertEqual(post_body["auto_other_fees_count"], 1)
             batch_id = post_body["batch_id"]
 
@@ -437,14 +440,17 @@ class FawrySmartAllocationTests(unittest.TestCase):
                 self.assertEqual(len(all_lps), 2)
                 self.assertEqual(round(sum(lp.credit for lp in all_lps), 2), 6000.0)
 
-                # Auto Other Fees invoice for 950004 was placed in Fall 2025 (matching REF-MIX-1)
+                # Auto Other Fees invoice for 950004 was placed in active Fall 2026 on its payment date
                 fee_tx = db.query(Transaction).filter_by(student_id=950004, transaction_type="Other Fees").one()
-                self.assertEqual((fee_tx.term, fee_tx.academic_year, fee_tx.debit), ("Fall", 2025, 500.0))
+                self.assertEqual(
+                    (fee_tx.term, fee_tx.academic_year, fee_tx.debit, fee_tx.entry_date),
+                    ("Fall", 2026, 500.0, date(2026, 10, 7)),
+                )
 
-            # Verify Dashboard per-term metrics reflect exact split collected totals (Fall 2025 = 4000+3000+2500 = 9500)
+            # Verify Dashboard per-term metrics reflect exact split collected totals (Fall 2025 = 4000+3000+2000 = 9000)
             dash = self.client.get("/api/dashboard/metrics?term=Fall&year=2025", headers=self._hdr("pg"))
             self.assertEqual(dash.status_code, 200, dash.text)
-            self.assertAlmostEqual(dash.json()["metrics"]["total_payments"], 9500.0, places=2)
+            self.assertAlmostEqual(dash.json()["metrics"]["total_payments"], 9000.0, places=2)
 
             # Reversing batch cleanly deletes all split links & fee invoices
             del_res = self.client.delete(f"/api/batches/{batch_id}", headers=self._hdr("pg"))

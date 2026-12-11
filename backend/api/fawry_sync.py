@@ -302,6 +302,8 @@ def _allocate_payment(
         then previous unsettled semesters (oldest first), excess back to active semester.
       - Other/post-semester banks (e.g. ADCB136): oldest unsettled semester first, then more
         recent semesters, excess to latest active/invoiced semester (or fallback).
+      - Other Fees items (and their payment slice) always settle with their payment date
+        into the current active term & year.
     Mutates open_balances[(student_id, currency)] sequentially within the batch."""
     active_first = is_active_term_first_bank(bank, active_banks)
     active_key = (active_term, int(active_tx_year))
@@ -344,12 +346,7 @@ def _allocate_payment(
         tuition_slices.append((overflow_sem, remaining))
         stu_bals[overflow_sem] = round_money(stu_bals.get(overflow_sem, 0.0) - remaining)
 
-    if active_first:
-        other_fees_target = active_key
-    elif tuition_slices:
-        other_fees_target = tuition_slices[0][0]
-    else:
-        other_fees_target = latest_sem_map.get(key) or (fallback_term, int(fallback_year))
+    other_fees_target = active_key
 
     combined: dict[tuple[str, int], float] = {}
     for sem, amt in tuition_slices:
