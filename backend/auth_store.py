@@ -233,6 +233,16 @@ class _TursoHttpAuthStore:
         res = with_db_retry(lambda: self._post_pipeline([stmt]))
         return res[0][0] if res else []
 
+    def query_many(self, statements: list[tuple[str, Optional[list[Any]]]]) -> list[list[dict[str, Any]]]:
+        if not statements:
+            return []
+        pipeline_stmts = [
+            {"sql": sql, "args": [_encode_turso_arg(a) for a in (args or [])]}
+            for sql, args in statements
+        ]
+        res = with_db_retry(lambda: self._post_pipeline(pipeline_stmts))
+        return [item[0] for item in res]
+
     def execute_write(self, sql: str, args: Optional[list[Any]] = None) -> tuple[list[dict[str, Any]], int]:
         stmt = {"sql": sql, "args": [_encode_turso_arg(a) for a in (args or [])]}
         res = with_db_write_retry(lambda: self._post_pipeline([stmt]))
@@ -349,6 +359,21 @@ class _SqlAlchemyAuthStore:
 
         return with_db_retry(_run)
 
+    def query_many(self, statements: list[tuple[str, Optional[list[Any]]]]) -> list[list[dict[str, Any]]]:
+        if not statements:
+            return []
+        bound = [self._bind(sql, args or []) for sql, args in statements]
+
+        def _run():
+            out: list[list[dict[str, Any]]] = []
+            with self._engine.connect() as conn:
+                for bound_sql, params in bound:
+                    res = conn.execute(text(bound_sql), params)
+                    out.append([dict(r) for r in res.mappings().all()])
+            return out
+
+        return with_db_retry(_run)
+
     def execute_write(self, sql: str, args: Optional[list[Any]] = None) -> tuple[list[dict[str, Any]], int]:
         bound_sql, params = self._bind(sql, args or [])
 
@@ -391,6 +416,9 @@ class AuthStore:
     def invalidate_login_cache(self) -> None:
         with self._login_cache_lock:
             self._login_cache.clear()
+
+    def query_many(self, statements: list[tuple[str, Optional[list[Any]]]]) -> list[list[dict[str, Any]]]:
+        return self._backend.query_many(statements)
 
     def get_login_for_session(self, email: str) -> Optional[LoginRecord]:
         """get_login_by_email for per-request auth checks, cached for SESSION_CACHE_SECONDS."""
@@ -1091,19 +1119,15 @@ class AuthStore:
         self._ensure_sso_tickets_table()
         token_hash = hashlib.sha256(clean.encode("utf-8")).hexdigest()
         norm_target = str(expected_target or "").strip().lower()
-        rows = self._backend.query(
+        rows, _ = self._backend.execute_write(
             """
-            SELECT user_id, email, tv, target
-            FROM sso_tickets
+            DELETE FROM sso_tickets
             WHERE token_hash = ? AND target = ? AND expires_at >= datetime('now')
-            LIMIT 1
+            RETURNING user_id, email, tv, target
             """,
             [token_hash, norm_target],
         )
         if not rows:
-            return None
-        _, deleted = self._backend.execute_write("DELETE FROM sso_tickets WHERE token_hash = ?", [token_hash])
-        if deleted == 0:
             return None
         row = rows[0]
         return {
@@ -1154,22 +1178,15 @@ class AuthStore:
             return None
         self._ensure_password_reset_table()
         token_hash = hashlib.sha256(clean.encode("utf-8")).hexdigest()
-        rows = self._backend.query(
+        rows, _ = self._backend.execute_write(
             """
-            SELECT user_id, email
-            FROM password_reset_tokens
+            DELETE FROM password_reset_tokens
             WHERE token_hash = ? AND expires_at >= datetime('now')
-            LIMIT 1
+            RETURNING user_id, email
             """,
             [token_hash],
         )
         if not rows:
-            return None
-        _, deleted = self._backend.execute_write(
-            "DELETE FROM password_reset_tokens WHERE token_hash = ?",
-            [token_hash],
-        )
-        if deleted == 0:
             return None
         row = rows[0]
         return {

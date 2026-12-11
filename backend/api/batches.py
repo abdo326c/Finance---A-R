@@ -174,6 +174,8 @@ def delete_batch(
         
         write_audit(db, current_user.username, "DELETE_BATCH", batch_id, f"{total_records} records removed")
         db.commit()
+        from api.fawry_sync import invalidate_inbox_cache
+        invalidate_inbox_cache()
     except Exception:
         db.rollback()
         logger.exception("Failed to delete batch %s", batch_id)

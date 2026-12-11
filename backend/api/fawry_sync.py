@@ -1,6 +1,8 @@
 from datetime import date
 import json
 import logging
+import threading
+import time
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -55,6 +57,18 @@ from workspace_guard import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+_INBOX_CACHE_LOCK = threading.Lock()
+_INBOX_CACHE: dict[str, tuple[float, dict]] = {}
+_INBOX_CACHE_TTL_SECONDS = 30.0
+
+
+def invalidate_inbox_cache(workspace: Optional[str] = None) -> None:
+    """Clear cached unposted inbox counters (clears all workspaces because
+    cross-workspace ref checks couple PG & UG counts)."""
+    with _INBOX_CACHE_LOCK:
+        if workspace is None or True:
+            _INBOX_CACHE.clear()
 
 
 def _parse_fawry_date(raw: Optional[str]) -> date:
@@ -399,6 +413,108 @@ def get_fawry_sync_status(current_user=Depends(get_current_user), db: Session = 
         "active_academic_year": period["academic_year"],
         "active_tx_year": period["tx_year"],
     }
+
+
+def _compute_inbox_summary(db: Session) -> dict:
+    """Count unposted postable Fawry Tuition payments & BM deposits for this workspace."""
+    ws = get_current_workspace()
+    if not fawry_bridge.is_fawry_connected():
+        return {
+            "connected": False,
+            "workspace": ws,
+            "fawry_count": 0,
+            "bm_count": 0,
+            "total_count": 0,
+            "fawry_amount_egp": 0.0,
+            "bm_amounts": {},
+        }
+
+    now = time.monotonic()
+    with _INBOX_CACHE_LOCK:
+        cached = _INBOX_CACHE.get(ws)
+        if cached and (now - cached[0]) < _INBOX_CACHE_TTL_SECONDS:
+            return dict(cached[1])
+
+    bm_future = in_background(fawry_bridge.fetch_bm_deposits, limit=2000)
+    fawry_rows = fawry_bridge.fetch_fawry_payments(settled_only=True, mapping="Tuition", limit=2000)
+    bm_rows = bm_future.result()
+
+    by_ref = group_fawry_rows(fawry_rows)
+    fawry_refs = list(by_ref)
+    posted_fawry = _already_posted_refs(db, fawry_refs)
+    legacy_fawry = _legacy_blocked_refs(db, fawry_rows)
+
+    bm_refs = [str(r.get("reference_number") or "").strip() for r in bm_rows if str(r.get("reference_number") or "").strip()]
+    posted_bm = _bm_posted_refs(db, bm_refs)
+    legacy_bm = _legacy_blocked_refs(db, bm_rows)
+
+    candidate_sids: set[int] = set()
+    fawry_candidates: list[tuple[str, int, float]] = []
+    for ref, rows in by_ref.items():
+        if ref in posted_fawry or ref in legacy_fawry:
+            continue
+        sid_str = str(rows[0].get("student_id") or "").strip()
+        if not sid_str.isdigit():
+            continue
+        amount = fawry_reference_amount(rows)
+        if amount <= 0:
+            continue
+        sid_int = int(sid_str)
+        candidate_sids.add(sid_int)
+        fawry_candidates.append((ref, sid_int, amount))
+
+    bm_candidates: list[tuple[str, int, float, str]] = []
+    for row in bm_rows:
+        ref = str(row.get("reference_number") or "").strip()
+        if not ref or ref in posted_bm or ref in legacy_bm or _bm_block_reason(row):
+            continue
+        sid_str = str(row.get("student_id") or "").strip()
+        if not sid_str.isdigit():
+            continue
+        amount = round(float(row.get("amount") or 0.0), 2)
+        if amount <= 0:
+            continue
+        cur = normalize_currency(fawry_bridge.bm_deposit_currency(row))
+        sid_int = int(sid_str)
+        candidate_sids.add(sid_int)
+        bm_candidates.append((ref, sid_int, amount, cur))
+
+    directory = fawry_bridge.get_students_by_ids(candidate_sids) if candidate_sids else {}
+    mod_map, _ = _classify_students_by_module(db, candidate_sids, directory)
+
+    fawry_count = 0
+    fawry_amount_egp = 0.0
+    for _ref, sid, amt in fawry_candidates:
+        if mod_map.get(sid) == "other":
+            continue
+        fawry_count += 1
+        fawry_amount_egp += amt
+
+    bm_count = 0
+    bm_amounts: dict[str, float] = {}
+    for _ref, sid, amt, cur in bm_candidates:
+        if mod_map.get(sid) == "other":
+            continue
+        bm_count += 1
+        bm_amounts[cur] = round(bm_amounts.get(cur, 0.0) + amt, 2)
+
+    summary = {
+        "connected": True,
+        "workspace": ws,
+        "fawry_count": fawry_count,
+        "bm_count": bm_count,
+        "total_count": fawry_count + bm_count,
+        "fawry_amount_egp": round(fawry_amount_egp, 2),
+        "bm_amounts": bm_amounts,
+    }
+    with _INBOX_CACHE_LOCK:
+        _INBOX_CACHE[ws] = (time.monotonic(), dict(summary))
+    return summary
+
+
+@router.get("/inbox-summary")
+def get_fawry_inbox_summary(current_user=Depends(require_editor), db: Session = Depends(get_db)):
+    return _compute_inbox_summary(db)
 
 
 @router.put("/allocation-config")
@@ -979,6 +1095,7 @@ def _post_bm(
     write_audit(db, username, "SYNC_BM_DEPOSITS", batch_id,
                 f"Posted {len(to_post)} BM deposit(s) as tuition [{allocation_mode}], total={summary} (linked, not copied)")
     db.commit()
+    invalidate_inbox_cache()
     return {
         "posted_count": len(to_post),
         "auto_other_fees_count": 0,
@@ -1191,6 +1308,7 @@ def post_fawry_payments(
     )
     db.commit()
     note_transaction_years(fee_txns)
+    invalidate_inbox_cache()
 
     return {
         "posted_count": len(to_post),

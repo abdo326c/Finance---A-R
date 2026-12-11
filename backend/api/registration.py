@@ -215,6 +215,10 @@ def register_student(req: RegisterStudentRequest, current_user = Depends(require
             mobile=req.mobile,
             national_id=req.national_id,
             source="Finance A/R",
+            arabic_name=clean_excel_str(req.arabic_name),
+            personal_email=clean_excel_str(req.personal_email),
+            guardian_name=clean_excel_str(req.guardian_name),
+            guardian_mobile=clean_excel_str(req.guardian_mobile),
         )
         if not inserted:
             raise HTTPException(
@@ -512,6 +516,8 @@ def bulk_register(file: UploadFile = File(...), current_user = Depends(require_e
                 pending_master.append(({
                     "student_id": sid, "full_name": name_val, "college": college, "program": prog_val,
                     "email": email_val, "mobile": mobile_val, "national_id": nid_val,
+                    "arabic_name": arabic_name_val, "personal_email": personal_email_val,
+                    "guardian_name": guardian_name_val, "guardian_mobile": guardian_mobile_val,
                 }, new_student, orig))
             else:
                 new_students.append(new_student)

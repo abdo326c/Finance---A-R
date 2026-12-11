@@ -112,6 +112,7 @@ export default function BatchManagement() {
       setBatchToDelete('');
       setConfirmDelete(false);
       void fetchActive();
+      window.dispatchEvent(new Event('ar-payments-inbox-refresh'));
       toast.success(`Batch ${targetId} successfully deleted.`);
     } catch (err: unknown) {
       toast.error(getApiErrorMessage(err, 'Failed to delete batch.'));

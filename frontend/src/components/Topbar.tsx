@@ -15,6 +15,7 @@ import {
   KeyRound,
   LogOut,
   Calendar,
+  Inbox,
 } from 'lucide-react';
 import { useTheme } from '../context/useTheme';
 import { useToast } from '../context/useToast';
@@ -112,6 +113,34 @@ export default function Topbar({
   const [periodYear, setPeriodYear] = useState('');
   const [periodTerm, setPeriodTerm] = useState('');
   const [savingPeriod, setSavingPeriod] = useState(false);
+  const [inboxSummary, setInboxSummary] = useState<{ total: number; fawry: number; bm: number }>({
+    total: 0,
+    fawry: 0,
+    bm: 0,
+  });
+
+  useEffect(() => {
+    if (!canWrite) return;
+    let active = true;
+    const loadInbox = () => {
+      Promise.resolve(api.get<{ total_count?: number; fawry_count?: number; bm_count?: number }>('/api/fawry-sync/inbox-summary'))
+        .then((res) => {
+          if (!active || !res?.data) return;
+          setInboxSummary({
+            total: Number(res.data.total_count || 0),
+            fawry: Number(res.data.fawry_count || 0),
+            bm: Number(res.data.bm_count || 0),
+          });
+        })
+        .catch(() => {});
+    };
+    loadInbox();
+    window.addEventListener('ar-payments-inbox-refresh', loadInbox);
+    return () => {
+      active = false;
+      window.removeEventListener('ar-payments-inbox-refresh', loadInbox);
+    };
+  }, [workspace, canWrite]);
   const visibleRoutes = useMemo(
     () =>
       ROUTES.filter((r) => {
@@ -356,6 +385,18 @@ export default function Topbar({
         </div>
 
         <div className="topbar-right" ref={pwRef}>
+          {canWrite && inboxSummary.total > 0 && (
+            <button
+              type="button"
+              className="inbox-summary-pill"
+              onClick={() => navigate('/bulk?tab=fawry-sync')}
+              title={`${inboxSummary.fawry} Fawry + ${inboxSummary.bm} BM unposted payments waiting in Live Sync`}
+            >
+              <Inbox size={13} />
+              <span>{inboxSummary.total} Unposted</span>
+            </button>
+          )}
+
           {isAdmin ? (
             <button
               type="button"

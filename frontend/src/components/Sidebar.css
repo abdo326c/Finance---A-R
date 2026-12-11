@@ -253,6 +253,12 @@
   border: 1px solid var(--success-border);
 }
 
+.nav-alarm-badge.is-warning {
+  background: var(--warning-bg, rgba(245, 158, 11, 0.14));
+  color: var(--warning, #d97706);
+  border: 1px solid var(--warning-border, rgba(245, 158, 11, 0.35));
+}
+
 .app-layout.sidebar-collapsed .nav-alarm-badge {
   display: none;
 }

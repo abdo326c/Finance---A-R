@@ -23,12 +23,15 @@ logger = logging.getLogger(__name__)
 
 _CACHE_TTL_SECONDS = 300.0
 _ROW_CACHE_TTL_SECONDS = 60.0
+_CLOSED_PERIODS_TTL_SECONDS = 15.0
 _CACHE_LOCK = threading.Lock()
 _STUDENT_CACHE: dict[str, Any] = {"ts": 0.0, "data": {}}
 _ROW_CACHE: dict[int, tuple[float, "FawryStudent"]] = {}
 # Student IDs recently looked up and not found, so a miss isn't re-queried on every call.
 _MISS_CACHE: dict[int, float] = {}
 _TABLE_CHECK: dict[str, float] = {"ok_ts": 0.0}
+_ARCHIVE_TABLE_CHECK: dict[str, Any] = {"ts": 0.0, "exists": False}
+_CLOSED_PERIODS_CACHE: dict[str, Any] = {"ts": 0.0, "rows": []}
 _IN_CHUNK = 500
 _OPTIONAL_COLS_SUPPORTED = True
 _YYYY_MM_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
@@ -71,7 +74,63 @@ def invalidate_student_cache() -> None:
         _STUDENT_CACHE["data"] = {}
         _ROW_CACHE.clear()
         _MISS_CACHE.clear()
+        _TABLE_CHECK["ok_ts"] = 0.0
+        _ARCHIVE_TABLE_CHECK["ts"] = 0.0
+        _ARCHIVE_TABLE_CHECK["exists"] = False
+        _CLOSED_PERIODS_CACHE["ts"] = 0.0
+        _CLOSED_PERIODS_CACHE["rows"] = []
         _OPTIONAL_COLS_SUPPORTED = True
+
+
+def invalidate_closed_periods_cache() -> None:
+    with _CACHE_LOCK:
+        _CLOSED_PERIODS_CACHE["ts"] = 0.0
+        _CLOSED_PERIODS_CACHE["rows"] = []
+
+
+def _expand_student_ids(student_ids: Iterable[Any]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in student_ids:
+        s = str(raw or "").strip()
+        if not s:
+            continue
+        candidates = [s]
+        if s.isdigit():
+            no_pad = str(int(s))
+            candidates.append(no_pad)
+            if len(no_pad) < 9:
+                candidates.append(no_pad.zfill(9))
+        for c in candidates:
+            if c not in seen:
+                seen.add(c)
+                out.append(c)
+    return out
+
+
+def has_transactions_archive_table() -> bool:
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        ts = float(_ARCHIVE_TABLE_CHECK["ts"] or 0.0)
+        cached_exists = bool(_ARCHIVE_TABLE_CHECK["exists"])
+        ttl = _CACHE_TTL_SECONDS if cached_exists else 60.0
+        if ts and (now - ts) < ttl:
+            return cached_exists
+    backend = get_auth_store()._backend
+    try:
+        backend.query("SELECT 1 FROM transactions_archive LIMIT 1")
+        with _CACHE_LOCK:
+            _ARCHIVE_TABLE_CHECK["ts"] = now
+            _ARCHIVE_TABLE_CHECK["exists"] = True
+        return True
+    except Exception as exc:
+        if _is_missing_table_error(exc):
+            with _CACHE_LOCK:
+                _ARCHIVE_TABLE_CHECK["ts"] = now
+                _ARCHIVE_TABLE_CHECK["exists"] = False
+            return False
+        logger.warning("Failed checking transactions_archive availability: %s", exc)
+        return False
 
 
 def _run_chunks(fn: Callable[[list[Any]], list[Any]], items: list[Any], size: int = _IN_CHUNK) -> list[Any]:
@@ -424,6 +483,30 @@ def search_students(q: str, limit: int = 20) -> list[FawryStudent]:
     return results
 
 
+def _opt_str(val: Any) -> Optional[str]:
+    if val is None:
+        return None
+    s = str(val).strip()
+    return s if s else None
+
+
+def _execute_student_master_write(full_sql: str, full_args: list[Any], core_sql: str, core_args: list[Any]) -> None:
+    global _OPTIONAL_COLS_SUPPORTED
+    backend = get_auth_store()._backend
+    with _CACHE_LOCK:
+        include_opt = _OPTIONAL_COLS_SUPPORTED
+    if include_opt:
+        try:
+            backend.execute_write(full_sql, full_args)
+            return
+        except Exception as exc:
+            if not _is_missing_column_error(exc):
+                raise
+            with _CACHE_LOCK:
+                _OPTIONAL_COLS_SUPPORTED = False
+    backend.execute_write(core_sql, core_args)
+
+
 def upsert_student_master(
     student_id: int,
     full_name: str,
@@ -434,26 +517,63 @@ def upsert_student_master(
     national_id: Optional[str] = None,
     source: str = "Finance A/R",
     only_if_missing: bool = False,
+    arabic_name: Optional[str] = None,
+    personal_email: Optional[str] = None,
+    guardian_name: Optional[str] = None,
+    guardian_mobile: Optional[str] = None,
 ) -> None:
-    backend = get_auth_store()._backend
     sid_str = str(int(student_id))
     now_str = _utc_now_str()
     clean_name = str(full_name or "").strip() or f"Student {sid_str}"
     clean_college = _normalize_college(college)
-    clean_program = str(program).strip() if program else None
-    clean_email = str(email).strip() if email else None
-    clean_mobile = str(mobile).strip() if mobile else None
-    clean_nid = str(national_id).strip() if national_id else None
+    clean_program = _opt_str(program)
+    clean_email = _opt_str(email)
+    clean_mobile = _opt_str(mobile)
+    clean_nid = _opt_str(national_id)
+    clean_arabic = _opt_str(arabic_name)
+    clean_personal_email = _opt_str(personal_email)
+    clean_guardian_name = _opt_str(guardian_name)
+    clean_guardian_mobile = _opt_str(guardian_mobile)
 
+    core_args = [sid_str, clean_name, clean_nid, clean_email, clean_mobile, clean_college, clean_program, source, now_str]
+    full_args = [
+        sid_str, clean_name, clean_arabic, clean_nid, clean_email, clean_personal_email,
+        clean_mobile, clean_guardian_name, clean_guardian_mobile, clean_college, clean_program, source, now_str,
+    ]
     if only_if_missing:
-        sql = """
+        full_sql = """
+            INSERT INTO student_master
+                (student_id, full_name, arabic_name, national_id, email, personal_email,
+                 mobile, guardian_name, guardian_mobile, college, program, source, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(student_id) DO NOTHING
+        """
+        core_sql = """
             INSERT INTO student_master
                 (student_id, full_name, national_id, email, mobile, college, program, source, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(student_id) DO NOTHING
         """
     else:
-        sql = """
+        full_sql = """
+            INSERT INTO student_master
+                (student_id, full_name, arabic_name, national_id, email, personal_email,
+                 mobile, guardian_name, guardian_mobile, college, program, source, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(student_id) DO UPDATE SET
+                full_name = COALESCE(NULLIF(excluded.full_name, ''), student_master.full_name),
+                arabic_name = COALESCE(NULLIF(excluded.arabic_name, ''), student_master.arabic_name),
+                college = COALESCE(NULLIF(excluded.college, ''), student_master.college),
+                program = COALESCE(excluded.program, student_master.program),
+                email = COALESCE(excluded.email, student_master.email),
+                personal_email = COALESCE(NULLIF(excluded.personal_email, ''), student_master.personal_email),
+                mobile = COALESCE(excluded.mobile, student_master.mobile),
+                guardian_name = COALESCE(NULLIF(excluded.guardian_name, ''), student_master.guardian_name),
+                guardian_mobile = COALESCE(NULLIF(excluded.guardian_mobile, ''), student_master.guardian_mobile),
+                national_id = COALESCE(excluded.national_id, student_master.national_id),
+                updated_at = excluded.updated_at
+        """
+        core_sql = """
             INSERT INTO student_master
                 (student_id, full_name, national_id, email, mobile, college, program, source, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -467,10 +587,7 @@ def upsert_student_master(
                 updated_at = excluded.updated_at
         """
 
-    backend.execute_write(
-        sql,
-        [sid_str, clean_name, clean_nid, clean_email, clean_mobile, clean_college, clean_program, source, now_str],
-    )
+    _execute_student_master_write(full_sql, full_args, core_sql, core_args)
     invalidate_student_cache()
 
 
@@ -479,39 +596,76 @@ def insert_student_master_strict_many(rows: list[dict[str, Any]], source: str = 
     students instead of one request each. Existing rows are never touched; the
     returned set holds the IDs that were actually inserted, so any ID missing
     from it already existed (a duplicate)."""
+    global _OPTIONAL_COLS_SUPPORTED
     if not rows:
         return set()
     backend = get_auth_store()._backend
     now_str = _utc_now_str()
 
-    def _clean(v: Any) -> Optional[str]:
-        return str(v).strip() if v else None
-
-    values = []
-    for r in rows:
-        sid_str = str(int(r["student_id"]))
-        values.append([
-            sid_str,
-            str(r.get("full_name") or "").strip() or f"Student {sid_str}",
-            _clean(r.get("national_id")),
-            _clean(r.get("email")),
-            _clean(r.get("mobile")),
-            _normalize_college(r.get("college")),
-            _clean(r.get("program")),
-            source,
-            now_str,
-        ])
-    inserted: set[int] = set()
-    for i in range(0, len(values), 100):
-        chunk = values[i:i + 100]
-        sql = (
-            "INSERT OR IGNORE INTO student_master "
-            "(student_id, full_name, national_id, email, mobile, college, program, source, updated_at) VALUES "
-            + ", ".join("(?, ?, ?, ?, ?, ?, ?, ?, ?)" for _ in chunk)
-            + " RETURNING student_id"
+    def _run_insert(include_opt: bool) -> set[int]:
+        values = []
+        for r in rows:
+            sid_str = str(int(r["student_id"]))
+            if include_opt:
+                values.append([
+                    sid_str,
+                    str(r.get("full_name") or "").strip() or f"Student {sid_str}",
+                    _opt_str(r.get("arabic_name")),
+                    _opt_str(r.get("national_id")),
+                    _opt_str(r.get("email")),
+                    _opt_str(r.get("personal_email")),
+                    _opt_str(r.get("mobile")),
+                    _opt_str(r.get("guardian_name")),
+                    _opt_str(r.get("guardian_mobile")),
+                    _normalize_college(r.get("college")),
+                    _opt_str(r.get("program")),
+                    source,
+                    now_str,
+                ])
+            else:
+                values.append([
+                    sid_str,
+                    str(r.get("full_name") or "").strip() or f"Student {sid_str}",
+                    _opt_str(r.get("national_id")),
+                    _opt_str(r.get("email")),
+                    _opt_str(r.get("mobile")),
+                    _normalize_college(r.get("college")),
+                    _opt_str(r.get("program")),
+                    source,
+                    now_str,
+                ])
+        col_list = (
+            "(student_id, full_name, arabic_name, national_id, email, personal_email, mobile, guardian_name, guardian_mobile, college, program, source, updated_at)"
+            if include_opt
+            else "(student_id, full_name, national_id, email, mobile, college, program, source, updated_at)"
         )
-        out_rows, _ = backend.execute_write(sql, [v for row in chunk for v in row])
-        inserted.update(int(str(r.get("student_id"))) for r in out_rows if r.get("student_id") is not None)
+        tuple_ph = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)" if include_opt else "(?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        out_set: set[int] = set()
+        chunk_size = 70 if include_opt else 100
+        for i in range(0, len(values), chunk_size):
+            chunk = values[i : i + chunk_size]
+            sql = (
+                f"INSERT OR IGNORE INTO student_master {col_list} VALUES "
+                + ", ".join(tuple_ph for _ in chunk)
+                + " RETURNING student_id"
+            )
+            out_rows, _ = backend.execute_write(sql, [v for row in chunk for v in row])
+            out_set.update(int(str(r.get("student_id"))) for r in out_rows if r.get("student_id") is not None)
+        return out_set
+
+    with _CACHE_LOCK:
+        include_opt = _OPTIONAL_COLS_SUPPORTED
+    if include_opt:
+        try:
+            inserted = _run_insert(True)
+        except Exception as exc:
+            if not _is_missing_column_error(exc):
+                raise
+            with _CACHE_LOCK:
+                _OPTIONAL_COLS_SUPPORTED = False
+            inserted = _run_insert(False)
+    else:
+        inserted = _run_insert(False)
     if inserted:
         invalidate_student_cache()
     return inserted
@@ -526,31 +680,46 @@ def insert_student_master_strict(
     mobile: Optional[str] = None,
     national_id: Optional[str] = None,
     source: str = "Finance A/R",
+    arabic_name: Optional[str] = None,
+    personal_email: Optional[str] = None,
+    guardian_name: Optional[str] = None,
+    guardian_mobile: Optional[str] = None,
 ) -> bool:
     """
     Strictly insert a brand-new row into student_master.
     Returns False (without modifying the existing row) if student_id already exists.
     """
-    backend = get_auth_store()._backend
     sid_str = str(int(student_id))
     now_str = _utc_now_str()
     clean_name = str(full_name or "").strip() or f"Student {sid_str}"
     clean_college = _normalize_college(college)
-    clean_program = str(program).strip() if program else None
-    clean_email = str(email).strip() if email else None
-    clean_mobile = str(mobile).strip() if mobile else None
-    clean_nid = str(national_id).strip() if national_id else None
+    clean_program = _opt_str(program)
+    clean_email = _opt_str(email)
+    clean_mobile = _opt_str(mobile)
+    clean_nid = _opt_str(national_id)
+    clean_arabic = _opt_str(arabic_name)
+    clean_personal_email = _opt_str(personal_email)
+    clean_guardian_name = _opt_str(guardian_name)
+    clean_guardian_mobile = _opt_str(guardian_mobile)
 
-    sql = """
+    full_sql = """
+        INSERT INTO student_master
+            (student_id, full_name, arabic_name, national_id, email, personal_email,
+             mobile, guardian_name, guardian_mobile, college, program, source, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """
+    core_sql = """
         INSERT INTO student_master
             (student_id, full_name, national_id, email, mobile, college, program, source, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     """
+    full_args = [
+        sid_str, clean_name, clean_arabic, clean_nid, clean_email, clean_personal_email,
+        clean_mobile, clean_guardian_name, clean_guardian_mobile, clean_college, clean_program, source, now_str,
+    ]
+    core_args = [sid_str, clean_name, clean_nid, clean_email, clean_mobile, clean_college, clean_program, source, now_str]
     try:
-        backend.execute_write(
-            sql,
-            [sid_str, clean_name, clean_nid, clean_email, clean_mobile, clean_college, clean_program, source, now_str],
-        )
+        _execute_student_master_write(full_sql, full_args, core_sql, core_args)
     except Exception as exc:
         err_lower = str(exc).lower()
         if "unique" in err_lower or "primary key" in err_lower or "constraint" in err_lower:
@@ -561,38 +730,86 @@ def insert_student_master_strict(
 
 
 def bulk_upsert_student_master_missing(records: list[dict[str, Any]]) -> int:
+    global _OPTIONAL_COLS_SUPPORTED
     if not records:
         return 0
     backend = get_auth_store()._backend
     now_str = _utc_now_str()
-    sql = """
+    full_sql = """
+        INSERT INTO student_master
+            (student_id, full_name, arabic_name, national_id, email, personal_email,
+             mobile, guardian_name, guardian_mobile, college, program, source, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(student_id) DO NOTHING
+    """
+    core_sql = """
         INSERT INTO student_master
             (student_id, full_name, national_id, email, mobile, college, program, source, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(student_id) DO NOTHING
     """
-    inserted = 0
-    for i in range(0, len(records), 100):
-        chunk = records[i : i + 100]
-        stmts = [
-            (
-                sql,
-                [
-                    str(int(r["student_id"])),
-                    str(r.get("full_name") or "").strip() or f"Student {r['student_id']}",
-                    str(r["national_id"]).strip() if r.get("national_id") else None,
-                    str(r["email"]).strip() if r.get("email") else None,
-                    str(r["mobile"]).strip() if r.get("mobile") else None,
-                    _normalize_college(r.get("college")),
-                    str(r["program"]).strip() if r.get("program") else None,
-                    str(r.get("source") or "Finance A/R"),
-                    now_str,
-                ],
-            )
-            for r in chunk
-        ]
-        results = backend.execute_batch_tx(stmts)
-        inserted += sum(int(aff or 0) for _, aff in results)
+
+    def _run_batch(include_opt: bool) -> int:
+        total = 0
+        for i in range(0, len(records), 100):
+            chunk = records[i : i + 100]
+            if include_opt:
+                stmts = [
+                    (
+                        full_sql,
+                        [
+                            str(int(r["student_id"])),
+                            str(r.get("full_name") or "").strip() or f"Student {r['student_id']}",
+                            _opt_str(r.get("arabic_name")),
+                            _opt_str(r.get("national_id")),
+                            _opt_str(r.get("email")),
+                            _opt_str(r.get("personal_email")),
+                            _opt_str(r.get("mobile")),
+                            _opt_str(r.get("guardian_name")),
+                            _opt_str(r.get("guardian_mobile")),
+                            _normalize_college(r.get("college")),
+                            _opt_str(r.get("program")),
+                            str(r.get("source") or "Finance A/R"),
+                            now_str,
+                        ],
+                    )
+                    for r in chunk
+                ]
+            else:
+                stmts = [
+                    (
+                        core_sql,
+                        [
+                            str(int(r["student_id"])),
+                            str(r.get("full_name") or "").strip() or f"Student {r['student_id']}",
+                            _opt_str(r.get("national_id")),
+                            _opt_str(r.get("email")),
+                            _opt_str(r.get("mobile")),
+                            _normalize_college(r.get("college")),
+                            _opt_str(r.get("program")),
+                            str(r.get("source") or "Finance A/R"),
+                            now_str,
+                        ],
+                    )
+                    for r in chunk
+                ]
+            results = backend.execute_batch_tx(stmts)
+            total += sum(int(aff or 0) for _, aff in results)
+        return total
+
+    with _CACHE_LOCK:
+        include_opt = _OPTIONAL_COLS_SUPPORTED
+    if include_opt:
+        try:
+            inserted = _run_batch(True)
+        except Exception as exc:
+            if not _is_missing_column_error(exc):
+                raise
+            with _CACHE_LOCK:
+                _OPTIONAL_COLS_SUPPORTED = False
+            inserted = _run_batch(False)
+    else:
+        inserted = _run_batch(False)
     invalidate_student_cache()
     return inserted
 
@@ -602,11 +819,27 @@ def bulk_update_student_master(records: list[dict[str, Any]]) -> int:
     Partially update existing rows in student_master using COALESCE so omitted/None
     fields remain untouched.
     """
+    global _OPTIONAL_COLS_SUPPORTED
     if not records:
         return 0
     backend = get_auth_store()._backend
     now_str = _utc_now_str()
-    sql = """
+    full_sql = """
+        UPDATE student_master SET
+            full_name = COALESCE(?, full_name),
+            arabic_name = COALESCE(?, arabic_name),
+            national_id = COALESCE(?, national_id),
+            email = COALESCE(?, email),
+            personal_email = COALESCE(?, personal_email),
+            mobile = COALESCE(?, mobile),
+            guardian_name = COALESCE(?, guardian_name),
+            guardian_mobile = COALESCE(?, guardian_mobile),
+            college = COALESCE(?, college),
+            program = COALESCE(?, program),
+            updated_at = ?
+        WHERE student_id = ?
+    """
+    core_sql = """
         UPDATE student_master SET
             full_name = COALESCE(?, full_name),
             national_id = COALESCE(?, national_id),
@@ -617,27 +850,66 @@ def bulk_update_student_master(records: list[dict[str, Any]]) -> int:
             updated_at = ?
         WHERE student_id = ?
     """
-    updated = 0
-    for i in range(0, len(records), 100):
-        chunk = records[i : i + 100]
-        stmts = [
-            (
-                sql,
-                [
-                    str(r["full_name"]).strip() if r.get("full_name") else None,
-                    str(r["national_id"]).strip() if r.get("national_id") else None,
-                    str(r["email"]).strip() if r.get("email") else None,
-                    str(r["mobile"]).strip() if r.get("mobile") else None,
-                    _normalize_college(r.get("college")) if r.get("college") else None,
-                    str(r["program"]).strip() if r.get("program") else None,
-                    now_str,
-                    str(int(r["student_id"])),
-                ],
-            )
-            for r in chunk
-        ]
-        results = backend.execute_batch_tx(stmts)
-        updated += sum(int(aff or 0) for _, aff in results)
+
+    def _run_upd(include_opt: bool) -> int:
+        total = 0
+        for i in range(0, len(records), 100):
+            chunk = records[i : i + 100]
+            if include_opt:
+                stmts = [
+                    (
+                        full_sql,
+                        [
+                            _opt_str(r.get("full_name")),
+                            _opt_str(r.get("arabic_name")),
+                            _opt_str(r.get("national_id")),
+                            _opt_str(r.get("email")),
+                            _opt_str(r.get("personal_email")),
+                            _opt_str(r.get("mobile")),
+                            _opt_str(r.get("guardian_name")),
+                            _opt_str(r.get("guardian_mobile")),
+                            _normalize_college(r.get("college")) if r.get("college") else None,
+                            _opt_str(r.get("program")),
+                            now_str,
+                            str(int(r["student_id"])),
+                        ],
+                    )
+                    for r in chunk
+                ]
+            else:
+                stmts = [
+                    (
+                        core_sql,
+                        [
+                            _opt_str(r.get("full_name")),
+                            _opt_str(r.get("national_id")),
+                            _opt_str(r.get("email")),
+                            _opt_str(r.get("mobile")),
+                            _normalize_college(r.get("college")) if r.get("college") else None,
+                            _opt_str(r.get("program")),
+                            now_str,
+                            str(int(r["student_id"])),
+                        ],
+                    )
+                    for r in chunk
+                ]
+            results = backend.execute_batch_tx(stmts)
+            total += sum(int(aff or 0) for _, aff in results)
+        return total
+
+    with _CACHE_LOCK:
+        include_opt = _OPTIONAL_COLS_SUPPORTED
+    if include_opt:
+        try:
+            updated = _run_upd(True)
+        except Exception as exc:
+            if not _is_missing_column_error(exc):
+                raise
+            with _CACHE_LOCK:
+                _OPTIONAL_COLS_SUPPORTED = False
+            updated = _run_upd(False)
+    else:
+        updated = _run_upd(False)
     invalidate_student_cache()
     return updated
 
@@ -765,7 +1037,15 @@ def ensure_ar_student_stubs(db: Session, student_ids: Iterable[int], default_pri
 # ── Shared Accounting Period Locks ───────────────────────────────────────────
 
 def get_closed_periods() -> list[dict[str, Any]]:
-    backend = get_auth_store()._backend
+    store = get_auth_store()
+    now = time.monotonic()
+    if store.is_remote_turso:
+        with _CACHE_LOCK:
+            ts = float(_CLOSED_PERIODS_CACHE["ts"] or 0.0)
+            if ts and (now - ts) < _CLOSED_PERIODS_TTL_SECONDS:
+                return [dict(r) for r in _CLOSED_PERIODS_CACHE["rows"]]
+
+    backend = store._backend
     try:
         rows = backend.query(
             """
@@ -775,7 +1055,7 @@ def get_closed_periods() -> list[dict[str, Any]]:
             ORDER BY period_month DESC
             """
         )
-        return [
+        out = [
             {
                 "period_month": str(r["period_month"]),
                 "closed_by": r.get("closed_by"),
@@ -784,6 +1064,11 @@ def get_closed_periods() -> list[dict[str, Any]]:
             }
             for r in rows
         ]
+        if store.is_remote_turso:
+            with _CACHE_LOCK:
+                _CLOSED_PERIODS_CACHE["ts"] = time.monotonic()
+                _CLOSED_PERIODS_CACHE["rows"] = [dict(r) for r in out]
+        return out
     except Exception as exc:
         if _is_missing_table_error(exc):
             return []
@@ -809,7 +1094,25 @@ def assert_periods_unlocked(dates: Iterable[Any]) -> None:
     if not months:
         return
 
-    backend = get_auth_store()._backend
+    store = get_auth_store()
+    if store.is_remote_turso:
+        now = time.monotonic()
+        with _CACHE_LOCK:
+            ts = float(_CLOSED_PERIODS_CACHE["ts"] or 0.0)
+            if ts and (now - ts) < _CLOSED_PERIODS_TTL_SECONDS:
+                cached_set = {str(r["period_month"]) for r in _CLOSED_PERIODS_CACHE["rows"]}
+                locked_cached = sorted(cached_set & set(months))
+                if locked_cached:
+                    raise HTTPException(
+                        status_code=403,
+                        detail=(
+                            f"Accounting period {', '.join(locked_cached)} is closed in Fawry Query. "
+                            "Reopen the period in Fawry Query Admin before posting or modifying transactions."
+                        ),
+                    )
+                return
+
+    backend = store._backend
     placeholders = ", ".join("?" for _ in months)
     try:
         rows = backend.query(
@@ -834,6 +1137,27 @@ def assert_periods_unlocked(dates: Iterable[Any]) -> None:
 
 # ── Fawry Query Live Payment Reads ───────────────────────────────────────────
 
+_FAWRY_PAYMENT_COLS = """
+    id, reference_number, payment_date, student_id, total_amount, net_amount,
+    item_name, item_price, mapping, second_mapping, bank, is_settled,
+    erp_batch_number, student_level
+"""
+
+
+def _dedupe_fawry_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen_ids: set[int] = set()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        rid = r.get("id")
+        if rid is not None:
+            key = int(rid)
+            if key in seen_ids:
+                continue
+            seen_ids.add(key)
+        out.append(r)
+    return out
+
+
 def fetch_fawry_payments(
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
@@ -848,17 +1172,17 @@ def fetch_fawry_payments(
     min_amount: Optional[float] = None,
     max_amount: Optional[float] = None,
 ) -> list[dict[str, Any]]:
-    """Valid paid Fawry payments matching every given filter (AND).
+    """Valid paid Fawry payments (active + archived) matching every given filter (AND).
 
     refs / student_ids are exact-match lists; search, bank and item_name are
     case-insensitive "contains" matches; amounts compare item_price (or
     total_amount when there is no item price)."""
-    backend = get_auth_store()._backend
+    store = get_auth_store()
     clauses = [
         "COALESCE(id_status, '') = 'Valid'",
         "UPPER(COALESCE(payment_status, 'PAID')) = 'PAID'",
         "student_id IS NOT NULL",
-        "TRIM(student_id) != ''",
+        "student_id != ''",
     ]
     args: list[Any] = []
     if settled_only:
@@ -867,18 +1191,18 @@ def fetch_fawry_payments(
         clauses.append("LOWER(TRIM(COALESCE(mapping, ''))) = LOWER(?)")
         args.append(mapping.strip())
     if start_date:
-        clauses.append("substr(payment_date, 1, 10) >= ?")
+        clauses.append("payment_date >= ?")
         args.append(start_date[:10])
     if end_date:
-        clauses.append("substr(payment_date, 1, 10) <= ?")
-        args.append(end_date[:10])
+        clauses.append("payment_date <= ?")
+        args.append(f"{end_date[:10]}\uffff")
     ref_list = list(dict.fromkeys(str(r).strip() for r in (refs or []) if str(r).strip()))[:2000]
     if ref_list:
-        clauses.append(f"TRIM(reference_number) IN ({', '.join('?' for _ in ref_list)})")
+        clauses.append(f"reference_number IN ({', '.join('?' for _ in ref_list)})")
         args.extend(ref_list)
-    sid_list = list(dict.fromkeys(str(s).strip() for s in (student_ids or []) if str(s).strip()))[:2000]
+    sid_list = _expand_student_ids(student_ids or [])[:2000]
     if sid_list:
-        clauses.append(f"TRIM(student_id) IN ({', '.join('?' for _ in sid_list)})")
+        clauses.append(f"student_id IN ({', '.join('?' for _ in sid_list)})")
         args.extend(sid_list)
     if search and search.strip():
         like = f"%{search.strip().lower()}%"
@@ -902,55 +1226,88 @@ def fetch_fawry_payments(
         args.append(float(max_amount))
 
     safe_limit = max(1, min(int(limit), 2000))
-    args.append(safe_limit)
-    sql = f"""
-        SELECT id, reference_number, payment_date, student_id, total_amount, net_amount,
-               item_name, item_price, mapping, second_mapping, bank, is_settled,
-               erp_batch_number, student_level
+    args_with_lim = [*args, safe_limit]
+    where_sql = " AND ".join(clauses)
+    active_sql = f"""
+        SELECT {_FAWRY_PAYMENT_COLS}
         FROM transactions
-        WHERE {' AND '.join(clauses)}
+        WHERE {where_sql}
         ORDER BY payment_date DESC, id DESC
         LIMIT ?
     """
+    include_archive = has_transactions_archive_table()
+    stmts: list[tuple[str, Optional[list[Any]]]] = [(active_sql, args_with_lim)]
+    if include_archive:
+        arch_sql = f"""
+            SELECT {_FAWRY_PAYMENT_COLS}
+            FROM transactions_archive
+            WHERE {where_sql}
+            ORDER BY payment_date DESC, id DESC
+            LIMIT ?
+        """
+        stmts.append((arch_sql, args_with_lim))
+
     try:
-        return backend.query(sql, args)
+        res_sets = store.query_many(stmts)
     except Exception as exc:
         if _is_missing_table_error(exc):
             return []
         raise
+
+    if len(res_sets) == 1:
+        return res_sets[0]
+    combined = _dedupe_fawry_rows([*res_sets[0], *res_sets[1]])
+    combined.sort(key=lambda r: (str(r.get("payment_date") or ""), int(r.get("id") or 0)), reverse=True)
+    return combined[:safe_limit]
 
 
 def fetch_fawry_payments_by_refs(refs: list[str]) -> list[dict[str, Any]]:
     unique_refs = list(dict.fromkeys(str(r).strip() for r in refs if str(r).strip()))
     if not unique_refs:
         return []
-    backend = get_auth_store()._backend
+    store = get_auth_store()
+    include_archive = has_transactions_archive_table()
 
     def _fetch_chunk(chunk: list[str]) -> list[dict[str, Any]]:
         placeholders = ", ".join("?" for _ in chunk)
-        sql = f"""
-            SELECT id, reference_number, payment_date, student_id, total_amount, net_amount,
-                   item_name, item_price, mapping, second_mapping, bank, is_settled,
-                   erp_batch_number, student_level
-            FROM transactions
-            WHERE TRIM(reference_number) IN ({placeholders})
-              AND COALESCE(id_status, '') = 'Valid'
-              AND UPPER(COALESCE(payment_status, 'PAID')) = 'PAID'
-            ORDER BY id
-        """
-        try:
-            return backend.query(sql, chunk)
-        except Exception as exc:
-            if _is_missing_table_error(exc):
-                return []
-            raise
+
+        def _run_ref_expr(ref_expr: str, targets: list[str]) -> list[dict[str, Any]]:
+            ph = ", ".join("?" for _ in targets)
+            base_where = f"""
+                WHERE {ref_expr} IN ({ph})
+                  AND COALESCE(id_status, '') = 'Valid'
+                  AND UPPER(COALESCE(payment_status, 'PAID')) = 'PAID'
+                ORDER BY id
+            """
+            stmts: list[tuple[str, Optional[list[Any]]]] = [
+                (f"SELECT {_FAWRY_PAYMENT_COLS} FROM transactions {base_where}", targets)
+            ]
+            if include_archive:
+                stmts.append((f"SELECT {_FAWRY_PAYMENT_COLS} FROM transactions_archive {base_where}", targets))
+            try:
+                res_sets = store.query_many(stmts)
+            except Exception as exc:
+                if _is_missing_table_error(exc):
+                    return []
+                raise
+            return res_sets[0] if len(res_sets) == 1 else _dedupe_fawry_rows([*res_sets[0], *res_sets[1]])
+
+        exact_rows = _run_ref_expr("reference_number", chunk)
+        matched_refs = {str(r.get("reference_number") or "").strip() for r in exact_rows}
+        missing = [r for r in chunk if r not in matched_refs]
+        if missing:
+            # Handle legacy un-trimmed rows only for refs that missed exact indexed lookup.
+            trim_rows = _run_ref_expr("TRIM(reference_number)", missing)
+            if trim_rows:
+                return _dedupe_fawry_rows([*exact_rows, *trim_rows])
+        return exact_rows
 
     return _run_chunks(_fetch_chunk, unique_refs)
 
 
 def fetch_valid_fawry_refs(refs: list[str]) -> set[str]:
-    """Which of these link references still have a valid, paid row: in Fawry, or for
-    "BM:..." references, a BM deposit still matched to a student."""
+    """Which of these link references still have a valid, paid row: in Fawry
+    (active or archive), or for "BM:..." references, a BM deposit still matched to a student."""
     fawry_refs, bm_refs = split_link_refs(refs)
     valid_bm = {
         bm_link_ref(r.get("reference_number"))
@@ -959,29 +1316,34 @@ def fetch_valid_fawry_refs(refs: list[str]) -> set[str]:
     unique_refs = list(dict.fromkeys(fawry_refs))
     if not unique_refs:
         return valid_bm
-    backend = get_auth_store()._backend
+    store = get_auth_store()
+    include_archive = has_transactions_archive_table()
 
     def _fetch_chunk(chunk: list[str]) -> list[dict[str, Any]]:
         placeholders = ", ".join("?" for _ in chunk)
-        sql = f"""
-            SELECT DISTINCT reference_number
-            FROM transactions
-            WHERE TRIM(reference_number) IN ({placeholders})
+        where_sql = f"""
+            WHERE reference_number IN ({placeholders})
               AND COALESCE(id_status, '') = 'Valid'
               AND UPPER(COALESCE(payment_status, 'PAID')) = 'PAID'
         """
+        stmts: list[tuple[str, Optional[list[Any]]]] = [
+            (f"SELECT DISTINCT reference_number FROM transactions {where_sql}", chunk)
+        ]
+        if include_archive:
+            stmts.append((f"SELECT DISTINCT reference_number FROM transactions_archive {where_sql}", chunk))
         try:
-            return backend.query(sql, chunk)
+            res_sets = store.query_many(stmts)
         except Exception as exc:
             if _is_missing_table_error(exc):
                 return []
             raise
+        return [row for rs in res_sets for row in rs]
 
     return valid_bm | {str(r.get("reference_number") or "").strip() for r in _run_chunks(_fetch_chunk, unique_refs)}
 
 
 def fetch_fawry_ref_statuses(refs: list[str]) -> dict[str, str]:
-    """Fawry's own status for each reference, whatever it is, e.g.
+    """Fawry's own status for each reference (active + archive), whatever it is, e.g.
     "Invalid / PAID" or "Valid / REVERSED". References Fawry no longer has are
     left out. "BM:..." references report the BM deposit's matching status."""
     fawry_refs, bm_refs = split_link_refs(refs)
@@ -992,22 +1354,24 @@ def fetch_fawry_ref_statuses(refs: list[str]) -> dict[str, str]:
     unique_refs = list(dict.fromkeys(fawry_refs))
     if not unique_refs:
         return bm_statuses
-    backend = get_auth_store()._backend
+    store = get_auth_store()
+    include_archive = has_transactions_archive_table()
 
     def _fetch_chunk(chunk: list[str]) -> list[dict[str, Any]]:
         placeholders = ", ".join("?" for _ in chunk)
-        sql = f"""
-            SELECT reference_number, id_status, payment_status
-            FROM transactions
-            WHERE TRIM(reference_number) IN ({placeholders})
-            ORDER BY id
-        """
+        where_sql = f"WHERE reference_number IN ({placeholders}) ORDER BY id"
+        stmts: list[tuple[str, Optional[list[Any]]]] = [
+            (f"SELECT reference_number, id_status, payment_status FROM transactions {where_sql}", chunk)
+        ]
+        if include_archive:
+            stmts.append((f"SELECT reference_number, id_status, payment_status FROM transactions_archive {where_sql}", chunk))
         try:
-            return backend.query(sql, chunk)
+            res_sets = store.query_many(stmts)
         except Exception as exc:
             if _is_missing_table_error(exc):
                 return []
             raise
+        return [row for rs in res_sets for row in rs]
 
     statuses: dict[str, list[str]] = {}
     for row in _run_chunks(_fetch_chunk, unique_refs):
@@ -1061,17 +1425,15 @@ def search_bm_payment_refs(needle: str, limit: int = 500) -> list[str]:
 
 
 def search_fawry_payment_refs(needle: str, limit: int = 500) -> list[str]:
-    """Reference numbers of valid paid Fawry/BM payments whose bank, reference or item
-    name contains `needle` (used for statement bank/description searches)."""
+    """Reference numbers of valid paid Fawry/BM payments (active + archive) whose bank,
+    reference or item name contains `needle` (used for statement bank/description searches)."""
     q = str(needle or "").strip()
     if not q:
         return []
     like = f"%{q.lower()}%"
     safe_limit = max(1, min(int(limit), 2000))
-    backend = get_auth_store()._backend
-    sql = """
-        SELECT reference_number
-        FROM transactions
+    store = get_auth_store()
+    where_sql = """
         WHERE COALESCE(id_status, '') = 'Valid'
           AND UPPER(COALESCE(payment_status, 'PAID')) = 'PAID'
           AND (
@@ -1081,8 +1443,14 @@ def search_fawry_payment_refs(needle: str, limit: int = 500) -> list[str]:
           )
         LIMIT ?
     """
+    stmts: list[tuple[str, Optional[list[Any]]]] = [
+        (f"SELECT reference_number FROM transactions {where_sql}", [like, like, like, safe_limit])
+    ]
+    if has_transactions_archive_table():
+        stmts.append((f"SELECT reference_number FROM transactions_archive {where_sql}", [like, like, like, safe_limit]))
     try:
-        rows = backend.query(sql, [like, like, like, safe_limit])
+        res_sets = store.query_many(stmts)
+        rows = [row for rs in res_sets for row in rs]
     except Exception as exc:
         if not _is_missing_table_error(exc):
             raise
@@ -1156,18 +1524,18 @@ def fetch_bm_deposits(
     clauses = ["COALESCE(amount, 0) > 0"]
     args: list[Any] = []
     if start_date:
-        clauses.append(f"substr({_BM_DATE}, 1, 10) >= ?")
+        clauses.append(f"{_BM_DATE} >= ?")
         args.append(start_date[:10])
     if end_date:
-        clauses.append(f"substr({_BM_DATE}, 1, 10) <= ?")
-        args.append(end_date[:10])
+        clauses.append(f"{_BM_DATE} <= ?")
+        args.append(f"{end_date[:10]}\uffff")
     ref_list = list(dict.fromkeys(str(r).strip() for r in (refs or []) if str(r).strip()))[:2000]
     if ref_list:
-        clauses.append(f"TRIM(reference_number) IN ({', '.join('?' for _ in ref_list)})")
+        clauses.append(f"reference_number IN ({', '.join('?' for _ in ref_list)})")
         args.extend(ref_list)
-    sid_list = list(dict.fromkeys(str(x).strip() for x in (student_ids or []) if str(x).strip()))[:2000]
+    sid_list = _expand_student_ids(student_ids or [])[:2000]
     if sid_list:
-        clauses.append(f"TRIM(student_id) IN ({', '.join('?' for _ in sid_list)})")
+        clauses.append(f"student_id IN ({', '.join('?' for _ in sid_list)})")
         args.extend(sid_list)
     if search and search.strip():
         like = f"%{search.strip().lower()}%"
@@ -1201,15 +1569,31 @@ def fetch_bm_deposits_by_refs(refs: list[str], valid_only: bool = True) -> list[
     status_clause = "AND COALESCE(id_status, '') = 'Valid'" if valid_only else ""
 
     def _fetch_chunk(chunk: list[str]) -> list[dict[str, Any]]:
-        sql = f"""
+        sql_exact = f"""
             SELECT {_BM_COLS}
             FROM foreign_transactions
-            WHERE TRIM(reference_number) IN ({', '.join('?' for _ in chunk)})
+            WHERE reference_number IN ({', '.join('?' for _ in chunk)})
               AND COALESCE(amount, 0) > 0
               {status_clause}
             ORDER BY id
         """
-        return _bm_query(sql, chunk)
+        rows = _bm_query(sql_exact, chunk)
+        found = {str(r.get("reference_number") or "").strip() for r in rows}
+        missing = [r for r in chunk if r not in found]
+        if missing:
+            sql_trim = f"""
+                SELECT {_BM_COLS}
+                FROM foreign_transactions
+                WHERE TRIM(reference_number) IN ({', '.join('?' for _ in missing)})
+                  AND COALESCE(amount, 0) > 0
+                  {status_clause}
+                ORDER BY id
+            """
+            extra = _bm_query(sql_trim, missing)
+            if extra:
+                seen_ids = {int(r["id"]) for r in rows if r.get("id") is not None}
+                rows.extend(r for r in extra if r.get("id") is None or int(r["id"]) not in seen_ids)
+        return rows
 
     return _run_chunks(_fetch_chunk, unique_refs)
 
@@ -1278,6 +1662,30 @@ def init_local_fawry_tables_for_tests() -> None:
         )
         """,
         """
+        CREATE TABLE IF NOT EXISTS transactions_archive (
+          id                  INTEGER PRIMARY KEY,
+          reference_number    TEXT NOT NULL,
+          payment_date        TEXT,
+          student_id          TEXT,
+          customer_mobile     TEXT,
+          total_amount        REAL,
+          net_amount          REAL,
+          payment_status      TEXT DEFAULT 'PAID',
+          item_name           TEXT,
+          item_price          REAL,
+          mapping             TEXT,
+          second_mapping      TEXT,
+          bank                TEXT,
+          check_column        TEXT,
+          id_status           TEXT,
+          erp_batch_number    TEXT,
+          is_settled          INTEGER DEFAULT 0,
+          student_level       TEXT,
+          archived_at         TEXT NOT NULL DEFAULT (datetime('now')),
+          archived_by         TEXT
+        )
+        """,
+        """
         CREATE TABLE IF NOT EXISTS foreign_transactions (
           id                   INTEGER PRIMARY KEY AUTOINCREMENT,
           reference_number     TEXT UNIQUE NOT NULL,
@@ -1300,3 +1708,4 @@ def init_local_fawry_tables_for_tests() -> None:
     ]
     for ddl in ddl_stmts:
         backend.execute_write(ddl)
+    invalidate_student_cache()

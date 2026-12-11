@@ -247,16 +247,23 @@ def deduplicate_students(current_user = Depends(require_admin), db: Session = De
     to_push = []
     cleared = 0
     for s in students:
-        has_identity = any([s.name, s.college, s.program, s.email, s.mobile, s.national_id])
+        has_identity = any([
+            s.name, s.college, s.program, s.email, s.mobile, s.national_id,
+            s.arabic_name, s.personal_email, s.guardian_name, s.guardian_mobile,
+        ])
         if not has_identity:
             continue
         to_push.append({
             "student_id": s.id,
             "full_name": s.name or f"Student {s.id}",
+            "arabic_name": s.arabic_name,
             "college": s.college,
             "program": s.program,
             "email": s.email,
+            "personal_email": s.personal_email,
             "mobile": s.mobile,
+            "guardian_name": s.guardian_name,
+            "guardian_mobile": s.guardian_mobile,
             "national_id": s.national_id,
             "source": "Finance A/R Migration",
         })

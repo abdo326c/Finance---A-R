@@ -1,5 +1,6 @@
 import { api } from './api';
 import { COOKIE_SESSION_HEADERS, storeSession, type SessionResponse } from './auth';
+import { canAccessWorkspace, setActiveWorkspace } from './workspace';
 
 const DEFAULT_FAWRY_URL = (import.meta.env.VITE_FAWRY_APP_URL as string | undefined) || '';
 
@@ -38,6 +39,14 @@ export async function exchangeIncomingSsoTicket(): Promise<boolean> {
       );
       if (res.data?.expires_at) {
         storeSession(res.data);
+        try {
+          const reqWs = new URLSearchParams(window.location.search).get('workspace')?.trim().toLowerCase();
+          if ((reqWs === 'pg' || reqWs === 'ug') && canAccessWorkspace(reqWs)) {
+            setActiveWorkspace(reqWs);
+          }
+        } catch {
+          // ignore invalid query strings
+        }
         return true;
       }
       return false;
@@ -51,7 +60,16 @@ export async function exchangeIncomingSsoTicket(): Promise<boolean> {
   return _pendingExchange;
 }
 
-export async function switchToFawryApp(studentId?: number | string): Promise<void> {
+export type FawryHandoffTarget =
+  | number
+  | string
+  | {
+      studentId?: number | string;
+      paymentRef?: string;
+      paymentSource?: 'fawry' | 'bm' | string;
+    };
+
+export async function switchToFawryApp(target?: FawryHandoffTarget): Promise<void> {
   const res = await api.post<{ ticket: string; target_url?: string }>('/api/auth/sso/issue', {});
   const ticket = res.data?.ticket;
   const baseUrl = (res.data?.target_url || DEFAULT_FAWRY_URL).trim().replace(/\/+$/, '');
@@ -62,8 +80,18 @@ export async function switchToFawryApp(studentId?: number | string): Promise<voi
     throw new Error('Failed to issue SSO handoff ticket.');
   }
 
-  const hash = studentId
-    ? `#student-master?student=${encodeURIComponent(String(studentId))}&sso=${encodeURIComponent(ticket)}`
-    : `#sso=${encodeURIComponent(ticket)}`;
+  let hash = `#sso=${encodeURIComponent(ticket)}`;
+  if (target && typeof target === 'object') {
+    const paymentRef = String(target.paymentRef || '').trim();
+    const paymentSource = String(target.paymentSource || 'fawry').trim().toLowerCase();
+    if (paymentRef) {
+      const route = paymentSource === 'bm' ? 'foreign-transactions' : 'transactions';
+      hash = `#${route}?ref=${encodeURIComponent(paymentRef)}&sso=${encodeURIComponent(ticket)}`;
+    } else if (target.studentId !== undefined && target.studentId !== null && String(target.studentId).trim()) {
+      hash = `#student-master?student=${encodeURIComponent(String(target.studentId).trim())}&sso=${encodeURIComponent(ticket)}`;
+    }
+  } else if (target !== undefined && target !== null && String(target).trim()) {
+    hash = `#student-master?student=${encodeURIComponent(String(target).trim())}&sso=${encodeURIComponent(ticket)}`;
+  }
   window.location.href = `${baseUrl}/${hash}`;
 }

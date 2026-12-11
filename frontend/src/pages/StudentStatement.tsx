@@ -26,6 +26,8 @@ interface Transaction {
   "Debit": number;
   "Credit": number;
   "Currency": string;
+  "Payment Ref"?: string | null;
+  "Payment Source"?: 'fawry' | 'bm' | null;
 }
 
 interface CurrencyTotals {
@@ -417,7 +419,28 @@ export default function StudentStatement() {
                       {section.rows.map(({ t, balance }, idx) => (
                         <tr key={`${section.currency}-${idx}`}>
                           <td className="numeric">{t.Date}</td>
-                          <td className="numeric"><strong>{t['Ref No']}</strong></td>
+                          <td className="numeric">
+                            <strong>{t['Ref No']}</strong>
+                            {t['Payment Ref'] && hasPaymentsAccess() && (
+                              <button
+                                type="button"
+                                className="soa-receipt-chip"
+                                title={`Open ${t['Payment Source'] === 'bm' ? 'BM deposit' : 'Fawry receipt'} #${t['Payment Ref']} in Student Payments Database`}
+                                onClick={async () => {
+                                  try {
+                                    await switchToFawryApp({
+                                      paymentRef: t['Payment Ref'] || undefined,
+                                      paymentSource: t['Payment Source'] || 'fawry',
+                                    });
+                                  } catch (err: unknown) {
+                                    toast.error(getApiErrorMessage(err, 'Unable to open receipt in Student Payments Database.'));
+                                  }
+                                }}
+                              >
+                                {t['Payment Source'] === 'bm' ? 'BM' : 'Fawry'} #{t['Payment Ref']} <ArrowUpRight size={11} />
+                              </button>
+                            )}
+                          </td>
                           <td>{t.Term} {t.Year}</td>
                           <td><span className="badge badge-neutral"><span className={`kpi-dot ${getTypeDot(t.Type)}`} />{t.Type}</span></td>
                           <td>{t.Description}</td>
