@@ -6,14 +6,15 @@ from fastapi import APIRouter, Depends, Query, Response, HTTPException
 from sqlalchemy.orm import Session
 from sqlalchemy import text, func
 
-from models import get_db, Transaction, Student
+from models import FinancialStatusHistory, PowerCampusHoldState, Student, Transaction, get_current_workspace, get_db
 from api.auth import get_current_user
 from auth_store import has_min_role
 import fawry_bridge
 from linked_payments import filter_by_entry_date, query_links, resolve_links
 from concurrency import in_background
 from export_utils import dataframe_to_compressed_excel
-from security import escape_pdf_text, safe_filename, sanitize_dataframe_for_excel
+from security import safe_filename, sanitize_dataframe_for_excel
+from statement_pdf import create_landscape_pdf
 
 router = APIRouter()
 
@@ -50,158 +51,6 @@ def _group_by_currency(rows, totals):
     order = [tot["currency"] for tot in totals]
     order += sorted(c for c in groups if c not in order)
     return [(cur, groups[cur]) for cur in order if cur in groups]
-
-
-def create_landscape_pdf(student_id, student_name, student_college, rows, totals, student_level=None):
-    from reportlab.lib.pagesizes import letter, landscape
-    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
-    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-    from reportlab.lib import colors
-    from reportlab.lib.enums import TA_RIGHT, TA_CENTER
-
-    buffer = io.BytesIO()
-    doc = SimpleDocTemplate(buffer, pagesize=landscape(letter), rightMargin=30, leftMargin=30, topMargin=30, bottomMargin=40, pageCompression=1)
-    story = []
-    styles = getSampleStyleSheet()
-    NAVY_HEX = "#0d47a1"
-    
-    title_style = ParagraphStyle('DocTitle', parent=styles['Heading1'], fontSize=22, textColor=colors.HexColor(NAVY_HEX), spaceAfter=6)
-    subtitle_style = ParagraphStyle('DocSubtitle', parent=styles['Heading3'], fontSize=11, textColor=colors.HexColor("#555555"), spaceAfter=15)
-    normal_style = ParagraphStyle('DocNormal', parent=styles['Normal'], fontSize=10, leading=14)
-    cell_style = ParagraphStyle('CellText', parent=styles['Normal'], fontSize=9, leading=12)
-    
-    unique_terms = []
-    for t, _ in rows:
-        t_name = f"{t.term} {t.academic_year}"
-        if t_name not in unique_terms:
-            unique_terms.append(t_name)
-    terms_display = " | ".join(unique_terms) if unique_terms else "All Terms"
-    
-    story.append(Paragraph("Finance Department", title_style))
-    story.append(Paragraph("Official Student Statement of Account", subtitle_style))
-    story.append(Spacer(1, 5))
-    
-    info_text = f"""<b>Student Name:</b> {escape_pdf_text(student_name)}<br/>
-<b>Student ID:</b> {student_id}<br/>
-<b>College:</b> {escape_pdf_text(student_college)}{f' ({escape_pdf_text(student_level)})' if student_level else ''}<br/>
-<b>Statement Date:</b> {datetime.date.today().strftime('%d %B %Y')}<br/>
-<b>Included Terms:</b> {escape_pdf_text(terms_display)}"""
-    
-    info_p = Paragraph(info_text, normal_style)
-    story.append(info_p)
-    story.append(Spacer(1, 20))
-    
-    table_data = [["Date", "Reference", "Type", "Description", "Term / Year", "Debit", "Credit"]]
-
-    lbl_base = ParagraphStyle('BalanceLabel', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=10, leading=12, alignment=TA_RIGHT)
-    val_base = ParagraphStyle('BalanceVal', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=10, leading=12, alignment=TA_CENTER)
-    section_style = ParagraphStyle('CurrencySection', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=10, leading=12, textColor=colors.HexColor(NAVY_HEX))
-
-    # One block per currency: its rows, then its totals and balance (never netted across currencies).
-    totals_by_cur = {tot["currency"]: tot for tot in totals}
-    groups = _group_by_currency(rows, totals)
-    mixed = len(groups) > 1
-    tx_rows = []       # table row indexes holding transactions
-    keep_together = [] # (first, last) row ranges a page break must not split
-    summary_rows = []  # (row_index, kind, balance)
-    for cur, group in groups:
-        if mixed:
-            table_data.append([Paragraph(f"{cur} transactions ({len(group)})", section_style), "", "", "", "", "", ""])
-            summary_rows.append((len(table_data) - 1, "section", 0.0))
-        for t, _ in group:
-            tx_date = t.entry_date.strftime("%Y-%m-%d") if hasattr(t.entry_date, 'strftime') else str(t.entry_date)
-            type_p = Paragraph(escape_pdf_text(t.transaction_type), cell_style)
-            desc_p = Paragraph(escape_pdf_text(t.description or ""), cell_style)
-            debit_str = f"{t.debit:,.2f} {cur}" if t.debit > 0 else "—"
-            credit_str = f"{t.credit:,.2f} {cur}" if t.credit > 0 else "—"
-            table_data.append([tx_date, escape_pdf_text(t.reference_no), type_p, desc_p, f"{escape_pdf_text(t.term)} {t.academic_year}", debit_str, credit_str])
-            tx_rows.append(len(table_data) - 1)
-
-        block_tail = len(table_data) - 1  # this currency's last transaction row
-        tot = totals_by_cur.get(cur) or _currency_totals((x.currency, x.debit, x.credit) for x, _ in group)[0]
-        table_data.append(["", "", "", "", f"Totals ({cur}):", f"{tot['total_debit']:,.2f}", f"{tot['total_credit']:,.2f}"])
-        summary_rows.append((len(table_data) - 1, "total", 0.0))
-
-        bal = tot["net_balance"]
-        if bal > 0.005:
-            lbl, val = f"Balance Due ({cur}):", f"{bal:,.2f} {cur}"
-        elif bal < -0.005:
-            lbl, val = f"Credit Balance ({cur}):", f"({abs(bal):,.2f}) {cur}"
-        else:
-            lbl, val = f"Settled ({cur}):", f"0.00 {cur}"
-        color = colors.HexColor("#721c24") if bal > 0.005 else colors.HexColor("#155724")
-        table_data.append([
-            "", "", "", "",
-            Paragraph(lbl, ParagraphStyle(f'bl{cur}', parent=lbl_base, textColor=color)),
-            Paragraph(val, ParagraphStyle(f'bv{cur}', parent=val_base, textColor=color)),
-            "",
-        ])
-        summary_rows.append((len(table_data) - 1, "balance", bal))
-        # Keep the last row, totals and balance of each currency on one page.
-        keep_together.append((block_tail, len(table_data) - 1))
-
-    t = Table(table_data, colWidths=[70, 85, 95, 182, 95, 105, 105], repeatRows=1)
-
-    t_style = [
-        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor(NAVY_HEX)),
-        ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
-        ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
-        ('ALIGN', (5, 0), (6, -1), 'RIGHT'),
-        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
-        ('BOTTOMPADDING', (0, 0), (-1, 0), 8),
-        ('TOPPADDING', (0, 0), (-1, 0), 8),
-        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-        ('GRID', (0, 0), (-1, 0), 0.5, colors.HexColor("#dcdee6")),
-    ]
-
-    for first, last in keep_together:
-        t_style.append(('NOSPLIT', (0, first), (-1, last)))
-
-    for n, idx in enumerate(tx_rows):
-        t_style.append(('GRID', (0, idx), (-1, idx), 0.5, colors.HexColor("#dcdee6")))
-        if n % 2 == 0:
-            t_style.append(('BACKGROUND', (0, idx), (-1, idx), colors.HexColor("#f8f9fa")))
-
-    for r, kind, bal in summary_rows:
-        if kind == "section":
-            t_style.extend([
-                ('SPAN', (0, r), (-1, r)),
-                ('BACKGROUND', (0, r), (-1, r), colors.HexColor("#ebf0fa")),
-                ('LINEABOVE', (0, r), (-1, r), 1.2, colors.HexColor(NAVY_HEX)),
-                ('TOPPADDING', (0, r), (-1, r), 7),
-                ('BOTTOMPADDING', (0, r), (-1, r), 7),
-            ])
-        elif kind == "total":
-            t_style.extend([
-                ('ALIGN', (4, r), (4, r), 'RIGHT'),
-                ('BACKGROUND', (4, r), (-1, r), colors.HexColor("#ebf0fa")),
-                ('FONTNAME', (4, r), (-1, r), 'Helvetica-Bold'),
-                ('BOX', (4, r), (-1, r), 1, colors.HexColor(NAVY_HEX)),
-            ])
-        else:
-            bg = colors.HexColor("#f8d7da") if bal > 0.005 else colors.HexColor("#d4edda")
-            fg = colors.HexColor("#721c24") if bal > 0.005 else colors.HexColor("#155724")
-            t_style.extend([
-                ('SPAN', (5, r), (6, r)),
-                ('BACKGROUND', (4, r), (-1, r), bg),
-                ('BOX', (4, r), (-1, r), 1.2, fg),
-                ('TOPPADDING', (4, r), (-1, r), 7),
-                ('BOTTOMPADDING', (4, r), (-1, r), 7),
-            ])
-
-    t.setStyle(TableStyle(t_style))
-    story.append(t)
-    
-    def add_footer(canvas, doc):
-        canvas.saveState()
-        canvas.setFont('Helvetica-Bold', 10)
-        canvas.setFillColor(colors.HexColor(NAVY_HEX))
-        canvas.drawCentredString(doc.pagesize[0]/2, 20, "Finance Department | Accounts Receivable Team")
-        canvas.restoreState()
-
-    doc.build(story, onFirstPage=add_footer, onLaterPages=add_footer)
-    buffer.seek(0)
-    return buffer.getvalue()
 
 
 def _build_statement_base_query(
@@ -401,8 +250,30 @@ def download_statement_pdf(
     student_name = merged_first["name"]
     student_college = merged_first["college"] or "---"
     student_level = merged_first.get("level")
-    
-    pdf_bytes = create_landscape_pdf(sid, student_name, student_college, rows, totals, student_level=student_level)
+
+    pc_hold = db.get(PowerCampusHoldState, sid)
+    is_held = bool(pc_hold and pc_hold.is_held)
+    if not is_held:
+        latest_fin = (
+            db.query(FinancialStatusHistory)
+            .filter(FinancialStatusHistory.student_id == sid)
+            .order_by(FinancialStatusHistory.id.desc())
+            .first()
+        )
+        is_held = bool(latest_fin and latest_fin.status == "Financial Hold")
+
+    pdf_bytes = create_landscape_pdf(
+        sid,
+        student_name,
+        student_college,
+        rows,
+        totals,
+        student_level=student_level,
+        student_meta=merged_first,
+        workspace=get_current_workspace(),
+        is_held=is_held,
+        date_range=(start_date, end_date),
+    )
     
     pdf_fname = safe_filename(f"SOA_{sid}.pdf", "SOA.pdf")
     return Response(
