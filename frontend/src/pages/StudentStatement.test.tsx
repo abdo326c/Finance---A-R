@@ -75,4 +75,36 @@ describe('StudentStatement search', () => {
     expect(screen.getByText('Tuition for 261000002')).toBeInTheDocument();
     expect(screen.queryByText('Tuition for 261000001')).not.toBeInTheDocument();
   });
+
+  it('displays the student glimpse bar with name, college, and email', async () => {
+    apiGet.mockImplementation(async (url: string) => (
+      url === '/api/statement/search'
+        ? {
+            data: {
+              ...statementResponse('261002969').data,
+              student: {
+                id: 261002969,
+                name: 'Ian Muriithi Mwenda',
+                college: 'MOT',
+                level: 'PG',
+                program: 'Management of Technology',
+                email: 'i.muriithi@nu.edu.eg',
+                mobile: null,
+                nationality: 'Kenyan',
+                is_sponsored: false,
+                sponsor_name: null,
+                is_held: false,
+              },
+            },
+          }
+        : { data: [] }
+    ));
+
+    renderWithProviders(<StudentStatement />, { route: '/statement' });
+    await typeStudent('261002969');
+
+    expect(screen.getByText('Ian Muriithi Mwenda')).toBeInTheDocument();
+    expect(screen.getByText(/MOT \(PG\) · Management of Technology/)).toBeInTheDocument();
+    expect(screen.getByText('i.muriithi@nu.edu.eg')).toBeInTheDocument();
+  });
 });
