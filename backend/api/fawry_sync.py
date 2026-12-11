@@ -21,6 +21,7 @@ from linked_payments import (
 from concurrency import in_background
 from models import (
     PaymentLink,
+    Student,
     SystemConfig,
     Transaction,
     get_configured_workspaces,
@@ -31,6 +32,13 @@ from models import (
     note_transaction_years,
     open_workspace_session,
     write_audit,
+)
+from workspace_guard import (
+    find_students_in_other_workspace,
+    infer_explicit_program_level,
+    is_strict_workspace_mode,
+    other_workspace,
+    workspace_expected_level,
 )
 
 logger = logging.getLogger(__name__)
@@ -174,6 +182,46 @@ def get_fawry_sync_status(current_user=Depends(get_current_user)):
     }
 
 
+def _classify_students_by_module(
+    db: Session,
+    student_ids: set[int],
+    fawry_dir: dict,
+) -> tuple[dict[int, str], str]:
+    """Classify each student ID for Live Sync filtering:
+    'current' | 'both' | 'other' | 'unregistered'."""
+    sib = other_workspace()
+    if not is_strict_workspace_mode() or not student_ids:
+        return {sid: "current" for sid in student_ids}, sib
+
+    ids = sorted(student_ids)
+    current_ids: set[int] = set()
+    for i in range(0, len(ids), 500):
+        current_ids.update(
+            r[0] for r in db.query(Student.id).filter(Student.id.in_(ids[i:i + 500])).all()
+        )
+    current_bind = None
+    try:
+        current_bind = db.get_bind()
+    except Exception:
+        pass
+    other_map = find_students_in_other_workspace(ids, current_bind=current_bind)
+    other_level = workspace_expected_level(sib)
+
+    out: dict[int, str] = {}
+    for sid in ids:
+        in_curr = sid in current_ids
+        in_other = sid in other_map
+        if in_curr:
+            out[sid] = "both" if in_other else "current"
+        elif in_other:
+            out[sid] = "other"
+        else:
+            fs = fawry_dir.get(sid)
+            prog_lvl = infer_explicit_program_level(getattr(fs, "program", None)) if fs else None
+            out[sid] = "other" if prog_lvl == other_level else "unregistered"
+    return out, sib
+
+
 class FawryPreviewFilters(BaseModel):
     # "fawry" = Fawry payments; "bm" = Banque Misr USD deposits (always tuition).
     source: Literal["fawry", "bm"] = "fawry"
@@ -182,6 +230,7 @@ class FawryPreviewFilters(BaseModel):
     settled_only: bool = True
     mapping: str = "Tuition"
     limit: int = Field(500, ge=1, le=2000)
+    include_other_module: bool = False
     # Exact matches; pasted lists may be separated by newlines, commas or spaces.
     reference_numbers: list[str] = Field(default_factory=list, max_length=2000)
     student_ids: list[str] = Field(default_factory=list, max_length=2000)
@@ -200,11 +249,17 @@ def preview_fawry_payments(
     settled_only: bool = True,
     mapping: str = "Tuition",
     limit: int = Query(500, ge=1, le=2000),
+    include_other_module: bool = False,
     current_user=Depends(require_editor),
     db: Session = Depends(get_db),
 ):
     return _preview(db, FawryPreviewFilters(
-        start_date=start_date, end_date=end_date, settled_only=settled_only, mapping=mapping, limit=limit,
+        start_date=start_date,
+        end_date=end_date,
+        settled_only=settled_only,
+        mapping=mapping,
+        limit=limit,
+        include_other_module=include_other_module,
     ))
 
 
@@ -270,6 +325,10 @@ def _preview(db: Session, f: FawryPreviewFilters) -> dict:
     legacy_refs = _legacy_blocked_refs(db, fawry_rows)
     already_synced_refs: list[str] = []
     migrated_refs: list[str] = []
+    module_status_map, sib_ws = _classify_students_by_module(db, preview_sids, fawry_dir)
+    sib_code = sib_ws.upper()
+    hidden_other_module_count = 0
+
     # One Fawry payment (reference) can hold several items, each its own row. It is
     # listed once, with the total of its items, because it is linked as one payment.
     items_by_ref = group_fawry_rows(items_future.result()) if items_future else {}
@@ -293,7 +352,14 @@ def _preview(db: Session, f: FawryPreviewFilters) -> dict:
         if amount <= 0:
             continue
 
+        mod_status = module_status_map.get(sid, "unregistered")
+        if mod_status == "other":
+            hidden_other_module_count += 1
+            if not f.include_other_module:
+                continue
+
         fs = fawry_dir.get(sid)
+        is_other = mod_status == "other"
         pending.append({
             "reference_number": ref,
             "student_id": sid,
@@ -315,9 +381,12 @@ def _preview(db: Session, f: FawryPreviewFilters) -> dict:
             "is_settled": bool(row.get("is_settled")),
             "erp_batch_number": row.get("erp_batch_number"),
             "currency": "EGP",
-            "postable": True,
+            "module_status": mod_status,
+            "postable": not is_other,
+            "block_reason": f"{sib_code} student — switch to {sib_code}" if is_other else None,
         })
-        total_pending_amount += amount
+        if not is_other:
+            total_pending_amount += amount
 
     return {
         "connected": True,
@@ -325,6 +394,8 @@ def _preview(db: Session, f: FawryPreviewFilters) -> dict:
         "currency": "EGP",
         "pending": pending,
         "already_synced_count": already_synced_count,
+        "hidden_other_module_count": hidden_other_module_count,
+        "other_workspace": sib_ws,
         "total_pending_amount": round(total_pending_amount, 2),
         # For pasted reference lists: which were already linked, and which did not
         # match (not in Fawry, not valid/paid, or excluded by the other filters).
@@ -384,6 +455,9 @@ def _preview_bm(db: Session, f: FawryPreviewFilters) -> dict:
     legacy = _legacy_blocked_refs(db, rows)
     sids = {int(str(r.get("student_id")).strip()) for r in rows if str(r.get("student_id") or "").strip().isdigit()}
     directory = fawry_bridge.get_students_by_ids(sids) if sids else {}
+    module_status_map, sib_ws = _classify_students_by_module(db, sids, directory)
+    sib_code = sib_ws.upper()
+    hidden_other_module_count = 0
 
     pending, already, migrated = [], [], []
     totals: dict[str, float] = {}
@@ -400,12 +474,20 @@ def _preview_bm(db: Session, f: FawryPreviewFilters) -> dict:
             continue
         sid_str = str(row.get("student_id") or "").strip()
         sid = int(sid_str) if sid_str.isdigit() else None
+        mod_status = module_status_map.get(sid, "unregistered") if sid is not None else "unregistered"
+        if mod_status == "other":
+            hidden_other_module_count += 1
+            if not f.include_other_module:
+                continue
         fs = directory.get(sid) if sid is not None else None
         reason = _bm_block_reason(row)
+        if not reason and mod_status == "other":
+            reason = f"{sib_code} student — switch to {sib_code}"
         amount = round(float(row.get("amount") or 0.0), 2)
         currency = fawry_bridge.bm_deposit_currency(row)
         if reason:
-            unmatched_count += 1
+            if mod_status != "other":
+                unmatched_count += 1
         else:
             totals[currency] = round(totals.get(currency, 0.0) + amount, 2)
         name = (fs.full_name if fs and fs.full_name else "") or str(
@@ -426,6 +508,7 @@ def _preview_bm(db: Session, f: FawryPreviewFilters) -> dict:
             "items": [],
             "is_settled": True,
             "erp_batch_number": row.get("erp_batch_number"),
+            "module_status": mod_status,
             "postable": reason is None,
             "block_reason": reason,
         })
@@ -438,6 +521,8 @@ def _preview_bm(db: Session, f: FawryPreviewFilters) -> dict:
         "currency": currencies[0] if len(currencies) == 1 else "mixed",
         "pending": pending,
         "already_synced_count": len(already),
+        "hidden_other_module_count": hidden_other_module_count,
+        "other_workspace": sib_ws,
         "total_pending_amount": round(sum(totals.values()), 2),
         "total_pending_by_currency": totals,
         "unmatched_student_count": unmatched_count,
@@ -454,11 +539,20 @@ def _post_bm(db: Session, term: str, year: int, refs: list[str], username: str) 
     rows = fawry_bridge.fetch_bm_deposits_by_refs(refs, valid_only=True)
     by_ref = {str(r.get("reference_number") or "").strip(): r for r in rows}
     blocked = _bm_posted_refs(db, list(by_ref)) | _legacy_blocked_refs(db, rows)
+    post_sids = {int(str(r.get("student_id")).strip()) for r in rows if str(r.get("student_id") or "").strip().isdigit()}
+    post_dir = fawry_bridge.get_students_by_ids(post_sids) if post_sids else {}
+    mod_map, sib_ws = _classify_students_by_module(db, post_sids, post_dir)
 
     to_post = []
     skipped_count = len(set(refs) - by_ref.keys())
+    skipped_other = 0
     for ref, row in by_ref.items():
         if ref in blocked or _bm_block_reason(row):
+            skipped_count += 1
+            continue
+        sid_int = int(str(row.get("student_id")).strip())
+        if mod_map.get(sid_int) == "other":
+            skipped_other += 1
             skipped_count += 1
             continue
         amount = round(float(row.get("amount") or 0.0), 2)
@@ -469,10 +563,14 @@ def _post_bm(db: Session, term: str, year: int, refs: list[str], username: str) 
         if amount <= 0 or not currency:
             skipped_count += 1
             continue
-        to_post.append((ref, int(str(row.get("student_id")).strip()), amount, currency,
-                        _parse_fawry_date(row.get("payment_date"))))
+        to_post.append((ref, sid_int, amount, currency, _parse_fawry_date(row.get("payment_date"))))
 
     if not to_post:
+        if skipped_other > 0:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Selected deposit(s) belong to {sib_ws.upper()} students and cannot be posted in {workspace_expected_level()}.",
+            )
         return {"posted_count": 0, "skipped_count": skipped_count, "batch_id": None,
                 "total_amount": 0.0, "totals_by_currency": {}, "source": "bm"}
 
@@ -550,8 +648,17 @@ def post_fawry_payments(
     # One Fawry payment (reference) can hold several items, each its own row. It is
     # linked once, for the total of its items.
     by_ref = group_fawry_rows(fawry_rows)
+    post_sids = {
+        int(str(item_rows[0].get("student_id") or "").strip())
+        for item_rows in by_ref.values()
+        if str(item_rows[0].get("student_id") or "").strip().isdigit()
+    }
+    post_dir = fawry_bridge.get_students_by_ids(post_sids) if post_sids else {}
+    mod_map, sib_ws = _classify_students_by_module(db, post_sids, post_dir)
+
     to_post = []
     skipped_count = len(set(refs) - by_ref.keys())
+    skipped_other = 0
     for ref, item_rows in by_ref.items():
         row = item_rows[0]
         if ref in posted_refs:
@@ -561,13 +668,23 @@ def post_fawry_payments(
         if not sid_str.isdigit():
             skipped_count += 1
             continue
+        sid_int = int(sid_str)
+        if mod_map.get(sid_int) == "other":
+            skipped_other += 1
+            skipped_count += 1
+            continue
         amount = fawry_reference_amount(item_rows)
         if amount <= 0:
             skipped_count += 1
             continue
-        to_post.append((item_rows, ref, int(sid_str), amount, _parse_fawry_date(row.get("payment_date"))))
+        to_post.append((item_rows, ref, sid_int, amount, _parse_fawry_date(row.get("payment_date"))))
 
     if not to_post:
+        if skipped_other > 0:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Selected payment(s) belong to {sib_ws.upper()} students and cannot be posted in {workspace_expected_level()}.",
+            )
         return {
             "posted_count": 0,
             "skipped_count": skipped_count,

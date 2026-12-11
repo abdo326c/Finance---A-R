@@ -80,5 +80,15 @@ export function resolveAllowedWorkspace(
   return 'pg';
 }
 
+export function canAccessWorkspace(ws: WorkspaceId): boolean {
+  try {
+    const raw = localStorage.getItem(ws === 'ug' ? 'ug_role' : 'pg_role');
+    if (!raw) return true;
+    return raw.trim().toLowerCase() !== 'none';
+  } catch {
+    return true;
+  }
+}
+
 // Apply immediately on module load to avoid any initial theme flash
 applyWorkspaceAttribute(getActiveWorkspace());

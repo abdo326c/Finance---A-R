@@ -1,12 +1,13 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { useSearchParams } from 'react-router-dom';
-import { Send, UserCheck, AlertTriangle, ShieldCheck, Info, Receipt, CreditCard, RefreshCw, X } from 'lucide-react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Send, UserCheck, AlertTriangle, ShieldCheck, Info, Receipt, CreditCard, RefreshCw, X, ArrowRight } from 'lucide-react';
 import './Operations.css';
 import { api } from '../utils/api';
 import { useLookups } from '../context/useLookups';
 import { useToast } from '../context/useToast';
 import { isEditorOrAdmin } from '../utils/auth';
 import { getApiErrorMessage } from '../utils/apiError';
+import { canAccessWorkspace, setActiveWorkspace, type WorkspaceId } from '../utils/workspace';
 import StudentAutocomplete from '../components/StudentAutocomplete';
 import PageHeader from '../components/PageHeader';
 
@@ -28,6 +29,9 @@ interface StudentPreview {
   academic_year_label?: string;
   existing_hours?: number;
   scholarships: PreviewScholarship[];
+  in_current_workspace?: boolean;
+  wrong_workspace?: boolean;
+  other_workspace?: WorkspaceId | null;
 }
 
 const TX_TYPES = ["Payment Receipt", "Invoice", "Credit Hours Adjustment", "Other Fees", "General Adjustment"];
@@ -36,7 +40,8 @@ const CURRENCY_PICK_TYPES = ["Payment Receipt", "Other Fees", "General Adjustmen
 
 export default function Operations() {
   const [searchParams] = useSearchParams();
-  const { lookups } = useLookups();
+  const navigate = useNavigate();
+  const { lookups, refreshLookups } = useLookups();
   const { toast } = useToast();
   const canEdit = isEditorOrAdmin();
 
@@ -208,6 +213,40 @@ export default function Operations() {
         <div className="ops-empty">
           <Info size={20} />
           <span>Enter a registered Student ID to trigger the interactive cost preview.</span>
+        </div>
+      );
+    }
+    if (preview.wrong_workspace && preview.other_workspace) {
+      const targetWs = preview.other_workspace;
+      const targetCode = targetWs.toUpperCase();
+      const canSwitch = canAccessWorkspace(targetWs);
+      return (
+        <div className="alert alert-warning animate-fade-in" style={{ marginBottom: 0 }}>
+          <div className="alert-body" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '10px' }}>
+            <div className="row-gap">
+              <AlertTriangle size={18} />
+              <span>
+                <strong>{preview.name} ({preview.id})</strong> is registered in the <strong>{targetCode}</strong> module ({preview.college || '—'} &middot; {preview.program || '—'}). Transactions for this student cannot be posted here.
+              </span>
+            </div>
+            {canSwitch ? (
+              <button
+                type="button"
+                className="btn-primary btn-sm"
+                onClick={() => {
+                  setActiveWorkspace(targetWs);
+                  void refreshLookups();
+                  navigate(`/operations?sid=${encodeURIComponent(String(preview.id))}`, { replace: true });
+                }}
+              >
+                <ArrowRight size={14} /> Switch to {targetCode} &amp; Open Student
+              </button>
+            ) : (
+              <span className="text-muted" style={{ fontSize: '0.82rem' }}>
+                Your account does not have access to the {targetCode} module.
+              </span>
+            )}
+          </div>
         </div>
       );
     }
@@ -481,9 +520,13 @@ export default function Operations() {
               </div>
             </div>
 
-            <button type="submit" className="btn-primary btn-block" disabled={submitting || !canEdit}>
+            <button type="submit" className="btn-primary btn-block" disabled={submitting || !canEdit || Boolean(preview?.wrong_workspace)}>
               {submitting ? <span className="spinner-small" /> : <Send size={16} />}
-              {canEdit ? 'Process Transaction' : 'Read-Only Access'}
+              {preview?.wrong_workspace && preview.other_workspace
+                ? `Wrong Module — Registered in ${preview.other_workspace.toUpperCase()}`
+                : canEdit
+                ? 'Process Transaction'
+                : 'Read-Only Access'}
             </button>
           </form>
         </section>

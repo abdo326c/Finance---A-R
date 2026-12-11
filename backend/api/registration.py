@@ -14,13 +14,21 @@ import fawry_bridge
 from config import VALID_COLLEGES, VALID_LEVELS, get_config_value
 from helpers import clean_excel_str, infer_admit_year_from_student_id, infer_student_level, map_college_code, normalize_student_level
 from security import read_upload_bounded
+from workspace_guard import (
+    build_rejection_payload,
+    find_students_in_other_workspace,
+    infer_explicit_program_level,
+    is_strict_workspace_mode,
+    validate_registration_for_workspace,
+    workspace_expected_level,
+)
 
 router = APIRouter()
 
 class RegisterStudentRequest(BaseModel):
     id: int
     name: Optional[str] = None
-    level: Optional[str] = "UG"
+    level: Optional[str] = None
     arabic_name: Optional[str] = None
     college: Optional[str] = None
     program: Optional[str] = None
@@ -118,13 +126,22 @@ def register_student(req: RegisterStudentRequest, current_user = Depends(require
         raise HTTPException(status_code=400, detail="Price per credit hour cannot be negative")
 
     valid_levels = get_db_config_list(db, "VALID_LEVELS", VALID_LEVELS)
-    norm_level = None
-    if req.level is not None and str(req.level).strip() != "":
-        norm_level = normalize_student_level(req.level)
+    strict = is_strict_workspace_mode()
+    raw_level = req.level if (req.level is not None and str(req.level).strip() != "") else None
+    if raw_level is not None:
+        norm_level = normalize_student_level(raw_level)
         if not norm_level or norm_level not in valid_levels:
             raise HTTPException(status_code=400, detail=f"Invalid student level. Must be one of: {', '.join(valid_levels)}")
+    elif strict:
+        norm_level = workspace_expected_level()
     else:
-        norm_level = infer_student_level(None, program=req.program)
+        norm_level = infer_student_level(None, program=req.program) or "UG"
+
+    if strict:
+        mismatch = validate_registration_for_workspace(norm_level, req.program)
+        if mismatch:
+            raise HTTPException(status_code=400, detail=mismatch)
+
     existing = db.get(Student, req.id)
     if existing:
         raise HTTPException(
@@ -143,6 +160,13 @@ def register_student(req: RegisterStudentRequest, current_user = Depends(require
     if has_master:
         master_student = fawry_bridge.get_student(req.id, force_refresh=True)
         if master_student:
+            if strict:
+                mismatch = validate_registration_for_workspace(
+                    norm_level,
+                    req.program or master_student.program,
+                )
+                if mismatch:
+                    raise HTTPException(status_code=400, detail=mismatch)
             # Already in Student Payments Database: link Finance A/R billing only without overwriting master
             effective_level = norm_level or infer_student_level(None, program=master_student.program)
             new_student = Student(
@@ -288,6 +312,50 @@ def bulk_register(file: UploadFile = File(...), current_user = Depends(require_e
         existing_ar_ids.update(r[0] for r in db.query(Student.id).filter(Student.id.in_(file_ids[i:i + 500])).all())
     use_fawry_master = fawry_bridge.has_student_master_table()
     fawry_dir = fawry_bridge.get_students_by_ids(file_ids, fresh=True) if use_fawry_master else {}
+    strict = is_strict_workspace_mode()
+
+    if strict and len(df) > 0:
+        expected_lvl = workspace_expected_level()
+        in_other_map = find_students_in_other_workspace(file_ids)
+        module_rejected: list[dict] = []
+        for _, row in df.iterrows():
+            raw_id = row.get("Student ID") if "Student ID" in df.columns else row.get("ID")
+            sid_pre = _parse_int_id(raw_id)
+            if sid_pre is None:
+                continue
+            raw_lvl_pre = clean_excel_str(row.get("Level"))
+            prog_pre = clean_excel_str(row.get("Program"))
+            master_prog_pre = fawry_dir[sid_pre].program if (use_fawry_master and sid_pre in fawry_dir) else None
+            name_pre = clean_excel_str(row.get("Full Name", row.get("Name"))) or (
+                fawry_dir[sid_pre].full_name if (use_fawry_master and sid_pre in fawry_dir) else ""
+            )
+            reason_pre = validate_registration_for_workspace(raw_lvl_pre, prog_pre or master_prog_pre)
+            if not reason_pre and sid_pre in in_other_map and raw_lvl_pre is None:
+                sib_info = in_other_map[sid_pre]
+                sib_code = str(sib_info["workspace"]).upper()
+                reason_pre = (
+                    f"Student {sid_pre} is already registered in {sib_code} and row has blank Level. "
+                    f"Set Level='{expected_lvl}' explicitly if enrolling a graduate into {expected_lvl}."
+                )
+            elif not reason_pre and raw_lvl_pre is None:
+                prog_lvl = infer_explicit_program_level(prog_pre or master_prog_pre)
+                if prog_lvl and prog_lvl != expected_lvl:
+                    reason_pre = f"Program '{prog_pre or master_prog_pre}' belongs to {prog_lvl}, not {expected_lvl}."
+            if reason_pre:
+                module_rejected.append({
+                    "student_id": sid_pre,
+                    "name": name_pre,
+                    "reason": reason_pre,
+                    "other_workspace": ("pg" if expected_lvl == "UG" else "ug") if (sid_pre in in_other_map or raw_lvl_pre) else None,
+                })
+        if module_rejected:
+            raise HTTPException(
+                status_code=400,
+                detail=build_rejection_payload(
+                    f"Upload rejected: {len(module_rejected)} row(s) do not belong to the {expected_lvl} module. Nothing was registered.",
+                    module_rejected,
+                ),
+            )
     # New students go into Fawry's student master in one batch after the loop.
     pending_master: list[tuple[dict, Student, dict]] = []
 
@@ -374,8 +442,11 @@ def bulk_register(file: UploadFile = File(...), current_user = Depends(require_e
 
         in_master = use_fawry_master and (sid in fawry_dir)
         if level is None:
-            master_prog = fawry_dir[sid].program if in_master else None
-            level = infer_student_level(None, program=prog_val or master_prog)
+            if strict:
+                level = workspace_expected_level()
+            else:
+                master_prog = fawry_dir[sid].program if in_master else None
+                level = infer_student_level(None, program=prog_val or master_prog)
 
         if in_master:
             # Already in Student Payments Database: Name & College are optional and master row is never overwritten

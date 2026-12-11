@@ -29,6 +29,13 @@ from security import read_upload_bounded, safe_filename
 from api import bulk_ledger, bulk_scholarships, bulk_students
 from api.bulk_common import BulkContext, TEMPLATES
 from api.bulk_powercampus import router as _powercampus_router
+from workspace_guard import (
+    build_rejection_payload,
+    check_students_for_workspace,
+    is_strict_workspace_mode,
+    validate_registration_for_workspace,
+    workspace_expected_level,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +136,53 @@ def process_bulk_upload(
             break
             
     fawry_dir = fawry_bridge.get_student_directory()
+    strict = is_strict_workspace_mode()
+
+    if strict and student_ids_in_file:
+        row_violations: list[dict] = []
+        id_col_name = next((c for c in ("ID", "id", "Student ID", "student id") if c in df_raw.columns), None)
+        lvl_col_name = next((c for c in ("Level", "level", "Academic Level") if c in df_raw.columns), None)
+        prog_col_name = next((c for c in ("Program", "program") if c in df_raw.columns), None)
+        if id_col_name and (lvl_col_name or prog_col_name):
+            for _, row in df_raw.iterrows():
+                raw_sid = row.get(id_col_name)
+                if pd.isna(raw_sid):
+                    continue
+                try:
+                    sid_val = int(float(raw_sid))
+                except (ValueError, TypeError):
+                    continue
+                raw_lvl = None if not lvl_col_name or pd.isna(row.get(lvl_col_name)) else str(row.get(lvl_col_name)).strip()
+                raw_prog = None if not prog_col_name or pd.isna(row.get(prog_col_name)) else str(row.get(prog_col_name)).strip()
+                reason = validate_registration_for_workspace(raw_lvl, raw_prog)
+                if reason:
+                    fs = fawry_dir.get(sid_val)
+                    row_violations.append({
+                        "student_id": sid_val,
+                        "name": getattr(fs, "full_name", None) or f"Student {sid_val}",
+                        "other_workspace": None,
+                        "reason": reason,
+                    })
+
+        ws_violations = check_students_for_workspace(db, student_ids_in_file, fawry_dir)
+        seen_keys: set[tuple] = set()
+        all_violations: list[dict] = []
+        for v in row_violations + ws_violations:
+            key = (v["student_id"], v["reason"])
+            if key not in seen_keys:
+                seen_keys.add(key)
+                all_violations.append(v)
+
+        if all_violations:
+            expected_lvl = workspace_expected_level()
+            raise HTTPException(
+                status_code=400,
+                detail=build_rejection_payload(
+                    f"Upload rejected: {len(all_violations)} student(s) cannot be processed in the {expected_lvl} module. Nothing was posted.",
+                    all_violations,
+                ),
+            )
+
     if student_ids_in_file:
         # Chunk the IN clause (500 per batch for SQLite/Turso bind-limit safety)
         all_students = {}
@@ -139,16 +193,20 @@ def process_bulk_upload(
             for s in db.query(Student).filter(Student.id.in_(chunk)).all():
                 all_students[s.id] = s.price_per_hr
                 student_objs[s.id] = s
-        missing_fawry_stub_rows = [
-            {
-                "id": int(sid),
-                "level": infer_student_level(None, program=fawry_dir[int(sid)].program),
-                "price_per_hr": 0.0,
-                "admit_year": infer_admit_year_from_student_id(int(sid)),
-            }
-            for sid in student_ids_in_file
-            if int(sid) not in all_students and int(sid) in fawry_dir
-        ]
+        missing_fawry_stub_rows = (
+            []
+            if strict
+            else [
+                {
+                    "id": int(sid),
+                    "level": infer_student_level(None, program=fawry_dir[int(sid)].program),
+                    "price_per_hr": 0.0,
+                    "admit_year": infer_admit_year_from_student_id(int(sid)),
+                }
+                for sid in student_ids_in_file
+                if int(sid) not in all_students and int(sid) in fawry_dir
+            ]
+        )
         if missing_fawry_stub_rows:
             bulk_insert_student_stubs(db, missing_fawry_stub_rows)
             for row_d in missing_fawry_stub_rows:

@@ -6,7 +6,8 @@ import { api, BULK_TIMEOUT_MS } from '../utils/api';
 import { useLookups } from '../context/useLookups';
 import { useToast } from '../context/useToast';
 import { downloadRowsAsExcel } from '../utils/exportExcel';
-import { getApiErrorMessage } from '../utils/apiError';
+import { getApiErrorMessage, getApiRejectedRows } from '../utils/apiError';
+import { getActiveWorkspace } from '../utils/workspace';
 import PageHeader from '../components/PageHeader';
 
 export default function Registration() {
@@ -72,10 +73,11 @@ function inferAdmitYearFromStudentId(rawId: string): string | null {
 
 function ManualEntryTab({ colleges, defaultAdmitYear, showFlash }: { colleges: string[], defaultAdmitYear: number, showFlash: (m: string, t: 'success'|'error') => void }) {
   const navigate = useNavigate();
+  const expectedLevel = getActiveWorkspace() === 'ug' ? 'UG' : 'PG';
   const [formData, setFormData] = useState({
     id: '',
     name: '',
-    level: 'UG',
+    level: expectedLevel,
     arabic_name: '',
     college: '',
     program: '',
@@ -217,7 +219,7 @@ function ManualEntryTab({ colleges, defaultAdmitYear, showFlash }: { colleges: s
       admitEditedRef.current = false;
       setLookupResult(null);
       setFormData({
-        id: '', name: '', level: 'UG', arabic_name: '', college: '', program: '', price_per_hr: '', use_custom_rate: false,
+        id: '', name: '', level: expectedLevel, arabic_name: '', college: '', program: '', price_per_hr: '', use_custom_rate: false,
         email: '', personal_email: '', mobile: '', national_id: '', nationality: 'Egyptian', birth_date: '',
         admit_year: String(defaultAdmitYear || new Date().getFullYear()), guardian_name: '', guardian_mobile: ''
       });
@@ -298,8 +300,8 @@ function ManualEntryTab({ colleges, defaultAdmitYear, showFlash }: { colleges: s
           />
         </div>
         <div className="form-group">
-          <label>Academic Level *</label>
-          <select name="level" required value={formData.level} onChange={handleChange}>
+          <label>Academic Level * ({expectedLevel} Module)</label>
+          <select name="level" required value={expectedLevel} disabled className="reg-readonly-input" title={`This workspace accepts ${expectedLevel} students only`}>
             <option value="UG">UG — Undergraduate</option>
             <option value="PG">PG — Postgraduate</option>
           </select>
@@ -423,6 +425,7 @@ const BULK_REG_TYPES = [
 ];
 
 function BulkUploadTab({ showFlash }: { showFlash: (m: string, t: 'success'|'error') => void }) {
+  const expectedLevel = getActiveWorkspace() === 'ug' ? 'UG' : 'PG';
   const [bType, setBType] = useState(BULK_REG_TYPES[0]);
   const [file, setFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -434,11 +437,11 @@ function BulkUploadTab({ showFlash }: { showFlash: (m: string, t: 'success'|'err
         [
           {
             ID: 26100123,
-            Level: 'UG',
+            Level: expectedLevel,
             Name: 'Ahmed Ali',
             'Arabic Name': 'أحمد علي',
             College: 'ENG',
-            Program: 'Computer Eng',
+            Program: expectedLevel === 'UG' ? 'Computer Eng' : 'MBA',
             'Price Per Hr': 4600,
             Email: 'ahmed@nu.edu.eg',
             'Personal Email': 'ahmed.personal@gmail.com',
@@ -506,6 +509,8 @@ function BulkUploadTab({ showFlash }: { showFlash: (m: string, t: 'success'|'err
       setFile(null);
     } catch (err: unknown) {
       showFlash(getApiErrorMessage(err, 'Upload failed'), 'error');
+      const rejected = getApiRejectedRows(err);
+      if (rejected.length > 0) setFailedRows(rejected);
     } finally {
       setUploading(false);
     }
@@ -586,9 +591,9 @@ function BulkUploadTab({ showFlash }: { showFlash: (m: string, t: 'success'|'err
               <tbody>
                 {failedRows.map((r, i) => (
                   <tr key={i}>
-                    <td>{String(r.ID ?? r['Student ID'] ?? '')}</td>
-                    <td>{String(r.Name ?? '')}</td>
-                    <td className="text-danger">{String(r["Error Reason"] ?? '')}</td>
+                    <td>{String(r.ID ?? r['Student ID'] ?? r.student_id ?? '')}</td>
+                    <td>{String(r.Name ?? r.name ?? '')}</td>
+                    <td className="text-danger">{String(r["Error Reason"] ?? r.reason ?? '')}</td>
                   </tr>
                 ))}
               </tbody>

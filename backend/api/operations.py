@@ -20,6 +20,13 @@ from helpers import (
 )
 from api.auth import get_current_user, require_editor
 import fawry_bridge
+from models import get_current_workspace
+from workspace_guard import (
+    check_students_for_workspace,
+    find_students_in_other_workspace,
+    is_strict_workspace_mode,
+    other_workspace,
+)
 
 ALLOWED_ACTIONS = {
     "Payment Receipt",
@@ -68,6 +75,33 @@ def preview_student(
 ):
     local_student = db.get(Student, student_id)
     fawry_student = fawry_bridge.get_student(student_id)
+    if not local_student and is_strict_workspace_mode():
+        current_bind = None
+        try:
+            current_bind = db.get_bind()
+        except Exception:
+            pass
+        other_map = find_students_in_other_workspace([student_id], current_bind=current_bind)
+        if student_id in other_map:
+            sib = other_map[student_id]
+            return {
+                "id": student_id,
+                "name": (fawry_student.full_name if fawry_student else "") or sib["name"] or f"Student {student_id}",
+                "level": sib["level"],
+                "college": (fawry_student.college if fawry_student else "") or sib["college"] or "",
+                "program": (fawry_student.program if fawry_student else "") or sib["program"] or "",
+                "price_per_hr": 0.0,
+                "rate_currency": "EGP",
+                "rate_source": "wrong_module",
+                "academic_year_label": None,
+                "student_stored_rate": 0.0,
+                "use_custom_rate": False,
+                "existing_hours": 0.0,
+                "scholarships": [],
+                "in_current_workspace": False,
+                "wrong_workspace": True,
+                "other_workspace": sib["workspace"],
+            }
     if not local_student and not fawry_student:
         raise HTTPException(status_code=404, detail="Student not found")
 
@@ -135,7 +169,10 @@ def preview_student(
         "student_stored_rate": merged["price_per_hr"] or 0.0,
         "use_custom_rate": bool(getattr(local_student, "use_custom_rate", False)) if local_student else False,
         "existing_hours": existing_hours,
-        "scholarships": scholarships
+        "scholarships": scholarships,
+        "in_current_workspace": local_student is not None,
+        "wrong_workspace": False,
+        "other_workspace": None,
     }
 
 def _check_amounts(req: "TransactionRequest") -> None:
@@ -178,7 +215,16 @@ def process_transaction(
 
     fawry_bridge.assert_periods_unlocked([req.date])
 
-    student = fawry_bridge.ensure_ar_student_stub(db, req.student_id)
+    if is_strict_workspace_mode():
+        local_check = db.get(Student, req.student_id)
+        fs_check = fawry_bridge.get_student(req.student_id)
+        fawry_map = {req.student_id: fs_check} if fs_check else {}
+        violations = check_students_for_workspace(db, [req.student_id], fawry_map)
+        if violations:
+            raise HTTPException(status_code=400, detail=violations[0]["reason"])
+        student = local_check
+    else:
+        student = fawry_bridge.ensure_ar_student_stub(db, req.student_id)
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
 
