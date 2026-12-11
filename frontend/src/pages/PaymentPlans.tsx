@@ -274,7 +274,21 @@ export default function PaymentPlans() {
   const [draft, setDraft] = useState<Omit<PaymentPlanConfig, 'id'>>(() =>
     emptyDraftPlan(lookups.active_term || 'Fall', lookups.active_academic_year || '2026/2027')
   );
+  const [newDraftOverrides, setNewDraftOverrides] = useState<{
+    name?: string;
+    term?: string;
+    academic_year?: string;
+  }>({});
   const [savingPlan, setSavingPlan] = useState(false);
+
+  const isCreatingPlan = editingPlanId === 'new' || editingPlanId === null;
+  const defaultTerm = lookups.active_term || 'Fall';
+  const defaultAy = lookups.active_academic_year || '2026/2027';
+  const effectiveTerm = isCreatingPlan ? (newDraftOverrides.term ?? defaultTerm) : draft.term;
+  const effectiveAy = isCreatingPlan ? (newDraftOverrides.academic_year ?? defaultAy) : draft.academic_year;
+  const effectiveName = isCreatingPlan
+    ? (newDraftOverrides.name ?? `${effectiveTerm} ${effectiveAy} Payment Plan`)
+    : draft.name;
 
   // Override modal state
   const [overrideStudent, setOverrideStudent] = useState<StudentTrackerRow | null>(null);
@@ -304,14 +318,18 @@ export default function PaymentPlans() {
         setTracker(null);
         setTab('setup');
         setEditingPlanId('new');
+        setNewDraftOverrides({});
         setDraft(emptyDraftPlan(lookups.active_term || 'Fall', lookups.active_academic_year || '2026/2027'));
       } else {
+        const activePeriodMatch = list.find(
+          (p) => p.term === lookups.active_term && p.academic_year === lookups.active_academic_year
+        );
         const targetId =
           preferPlanId && list.some((p) => p.id === preferPlanId)
             ? preferPlanId
             : selectedPlanId && list.some((p) => p.id === selectedPlanId)
               ? selectedPlanId
-              : list[0].id;
+              : (activePeriodMatch?.id ?? list[0].id);
         setSelectedPlanId(targetId);
       }
     } catch (err) {
@@ -371,6 +389,7 @@ export default function PaymentPlans() {
   // Actions
   const handleStartNewPlan = () => {
     setEditingPlanId('new');
+    setNewDraftOverrides({});
     setDraft(emptyDraftPlan(lookups.active_term || 'Fall', lookups.active_academic_year || '2026/2027'));
     setTab('setup');
   };
@@ -385,6 +404,9 @@ export default function PaymentPlans() {
     try {
       const payload = {
         ...draft,
+        name: effectiveName,
+        term: effectiveTerm,
+        academic_year: effectiveAy,
         installments: draft.installments.map((i, idx) => ({
           seq: idx + 1,
           label: i.label.trim() || `Installment ${idx + 1}`,
@@ -614,7 +636,7 @@ export default function PaymentPlans() {
   const kpis = tracker?.kpis;
 
   return (
-    <div className="pp-page">
+    <div className="page-container pp-page">
       <PageHeader
         title="Payment Plans & Financial Holds"
         subtitle="Configure semester installment schedules (net tuition), assess late & hold fees, and manage PowerCampus financial hold alarms."
@@ -787,6 +809,7 @@ export default function PaymentPlans() {
               setDraft(draftFromPlan(activePlan));
             } else {
               setEditingPlanId('new');
+              setNewDraftOverrides({});
               setDraft(emptyDraftPlan(lookups.active_term || 'Fall', lookups.active_academic_year || '2026/2027'));
             }
             setTab('setup');
@@ -1231,10 +1254,15 @@ export default function PaymentPlans() {
               <label htmlFor="pp-name">Plan Name</label>
               <input
                 id="pp-name"
+                type="text"
                 className="form-control"
-                value={draft.name}
+                value={effectiveName}
                 disabled={!canManage}
-                onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (isCreatingPlan) setNewDraftOverrides((prev) => ({ ...prev, name: val }));
+                  else setDraft({ ...draft, name: val });
+                }}
               />
             </div>
 
@@ -1243,9 +1271,13 @@ export default function PaymentPlans() {
               <select
                 id="pp-term"
                 className="form-control"
-                value={draft.term}
+                value={effectiveTerm}
                 disabled={!canManage}
-                onChange={(e) => setDraft({ ...draft, term: e.target.value })}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (isCreatingPlan) setNewDraftOverrides((prev) => ({ ...prev, term: val }));
+                  else setDraft({ ...draft, term: val });
+                }}
               >
                 {(lookups.terms.length ? lookups.terms : ['Fall', 'Spring', 'Summer']).map((t) => (
                   <option key={t} value={t}>{t}</option>
@@ -1258,13 +1290,17 @@ export default function PaymentPlans() {
               <select
                 id="pp-ay"
                 className="form-control"
-                value={draft.academic_year}
+                value={effectiveAy}
                 disabled={!canManage}
-                onChange={(e) => setDraft({ ...draft, academic_year: e.target.value })}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (isCreatingPlan) setNewDraftOverrides((prev) => ({ ...prev, academic_year: val }));
+                  else setDraft({ ...draft, academic_year: val });
+                }}
               >
                 {Array.from(
                   new Set(
-                    [draft.academic_year, lookups.active_academic_year, ...(lookups.years || []).map(toAyLabel)].filter(Boolean)
+                    [effectiveAy, lookups.active_academic_year, ...(lookups.years || []).map(toAyLabel)].filter(Boolean)
                   )
                 ).map((y) => (
                   <option key={y} value={y}>{y}</option>
@@ -1462,10 +1498,19 @@ export default function PaymentPlans() {
             </div>
 
             <div className="pp-inst-editor">
+              <div className="pp-inst-row pp-inst-header">
+                <span>#</span>
+                <span>Installment Label</span>
+                <span>Split %</span>
+                <span>Due Date</span>
+                <span>Grace Days</span>
+                <span />
+              </div>
               {draft.installments.map((inst, idx) => (
                 <div className="pp-inst-row" key={idx}>
                   <span style={{ fontWeight: 700, fontSize: '0.82rem', color: 'var(--text-muted)' }}>#{idx + 1}</span>
                   <input
+                    type="text"
                     className="form-control"
                     placeholder="Label"
                     value={inst.label}
@@ -1623,10 +1668,19 @@ export default function PaymentPlans() {
                     Add Custom Installment
                   </button>
                 </div>
+                <div className="pp-inst-row pp-inst-header">
+                  <span>#</span>
+                  <span>Installment Label</span>
+                  <span>Split %</span>
+                  <span>Due Date</span>
+                  <span>Grace Days</span>
+                  <span />
+                </div>
                 {ovCustomSchedule.map((ci, idx) => (
                   <div className="pp-inst-row" key={idx}>
                     <span style={{ fontWeight: 700, fontSize: '0.8rem', color: 'var(--text-muted)' }}>#{idx + 1}</span>
                     <input
+                      type="text"
                       className="form-control"
                       value={ci.label}
                       onChange={(e) => {
@@ -1703,6 +1757,7 @@ export default function PaymentPlans() {
               <label htmlFor="ov-notes">Approval Notes</label>
               <input
                 id="ov-notes"
+                type="text"
                 className="form-control"
                 placeholder="Reason / dean or finance approval reference..."
                 value={ovNotes}
