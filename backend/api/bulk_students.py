@@ -122,18 +122,26 @@ def handle_update_student_master_data(ctx: BulkContext) -> None:
             raw_arabic = clean_excel_str(_get_cell(row, ("arabic_name",)))
             if raw_arabic is not None:
                 local_fields["arabic_name"] = raw_arabic
+                if has_master:
+                    master_fields["arabic_name"] = raw_arabic
 
             raw_personal_email = clean_excel_str(_get_cell(row, ("personal_email",)))
             if raw_personal_email is not None:
                 local_fields["personal_email"] = raw_personal_email
+                if has_master:
+                    master_fields["personal_email"] = raw_personal_email
 
             raw_guardian = clean_excel_str(_get_cell(row, ("guardian_name",)))
             if raw_guardian is not None:
                 local_fields["guardian_name"] = raw_guardian
+                if has_master:
+                    master_fields["guardian_name"] = raw_guardian
 
             raw_guardian_mob = _clean_mobile(_get_cell(row, ("guardian_mobile",)))
             if raw_guardian_mob is not None:
                 local_fields["guardian_mobile"] = raw_guardian_mob
+                if has_master:
+                    master_fields["guardian_mobile"] = raw_guardian_mob
 
             raw_admit = clean_excel_str(_get_cell(row, ("admit_year",)))
             if raw_admit is not None:

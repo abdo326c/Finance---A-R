@@ -383,6 +383,7 @@ export default function FawryLiveSync() {
             ` (${totals || '0'}) as batch ${res.data.batch_id}.`
         );
         window.dispatchEvent(new Event('ar-payment-plan-alarms-refresh'));
+        window.dispatchEvent(new Event('ar-payments-inbox-refresh'));
       }
       void loadStatusAndPreview();
     } catch (err: unknown) {

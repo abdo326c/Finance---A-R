@@ -3,15 +3,35 @@ import datetime
 import logging
 from typing import Optional, Union
 import pandas as pd
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import Response
+from jose import JWTError, jwt
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 
-from models import get_db, Student, StudentStatus, StudentScholarship, ScholarshipType, Transaction, FinancialStatusHistory, write_audit, get_static_lookups
-from api.auth import get_current_user, require_editor
+from models import (
+    get_db,
+    get_current_workspace,
+    is_workspace_configured,
+    open_workspace_session,
+    workspace_context,
+    Student,
+    StudentStatus,
+    StudentScholarship,
+    ScholarshipType,
+    Transaction,
+    FinancialStatusHistory,
+    PowerCampusHoldState,
+    PaymentLink,
+    round_money,
+    write_audit,
+    get_static_lookups,
+)
+from auth_store import AuthUser, get_auth_store, role_level
+from api.auth import ALGORITHM, get_current_user, get_sso_secret, require_editor
 from api.lookups import get_db_config_list
+from api.payment_plans import get_student_next_installment
 from config import VALID_COLLEGES
 import fawry_bridge
 from concurrency import in_background
@@ -28,6 +48,9 @@ from helpers import (
     normalize_student_level,
 )
 from security import escape_pdf_text, safe_filename, sanitize_dataframe_for_excel
+from workspace_guard import is_strict_workspace_mode, other_workspace, workspace_expected_level
+
+BRIDGE_360_PURPOSE = "fawry-bridge-360"
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +146,148 @@ def get_student_profile(student_id: int, current_user = Depends(get_current_user
         "scholarships": [{"term": ss.term, "year": ss.academic_year, "name": st.name, "percentage": ss.percentage, "is_active": ss.is_active} for ss, st in sch_rows]
     }
 
+
+def _authorize_student_360(request: Request) -> AuthUser:
+    bridge_token = request.headers.get("x-fawry-bridge-token", "").strip()
+    if bridge_token:
+        try:
+            payload = jwt.decode(bridge_token, get_sso_secret(), algorithms=[ALGORITHM])
+            if payload.get("purpose") != BRIDGE_360_PURPOSE:
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid bridge token purpose.")
+            email = str(payload.get("email") or "").strip().lower()
+            uid = str(payload.get("sub") or "").strip()
+            tv = int(payload.get("tv", -1))
+            if not email:
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid bridge token identity.")
+        except (JWTError, ValueError, TypeError):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired bridge token.")
+
+        store = get_auth_store()
+        login = store.get_login_for_session(email)
+        if not login or (uid and str(login.id) != uid) or tv != int(login.token_version or 0):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Bridge session is no longer valid.")
+
+        user = store.resolve_auth_user(login)
+        if not user.is_active or role_level(user.ar_role) == 0:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your account does not have Finance A/R access.")
+        return user
+
+    auth_hdr = request.headers.get("authorization", "").strip()
+    bearer = auth_hdr.split(None, 1)[1].strip() if auth_hdr.lower().startswith("bearer ") and len(auth_hdr.split(None, 1)) > 1 else None
+    return get_current_user(request, token=bearer)
+
+
+def _collect_workspace_360(ws: str, student_id: int, fawry_student) -> dict:
+    with workspace_context(ws, explicit=True):
+        with open_workspace_session(ws) as sess:
+            local_student = sess.get(Student, student_id)
+            merged = fawry_bridge.merge_student_view(
+                student_id,
+                local_student,
+                {student_id: fawry_student} if fawry_student else {},
+            )
+
+            latest_status = (
+                sess.query(StudentStatus)
+                .filter_by(student_id=student_id)
+                .order_by(StudentStatus.academic_year.desc(), StudentStatus.id.desc())
+                .first()
+            )
+            latest_fin = (
+                sess.query(FinancialStatusHistory)
+                .filter_by(student_id=student_id)
+                .order_by(FinancialStatusHistory.created_at.desc(), FinancialStatusHistory.id.desc())
+                .first()
+            )
+            pc_hold = sess.get(PowerCampusHoldState, student_id)
+
+            tx_aggs = (
+                sess.query(
+                    Transaction.currency,
+                    func.count(Transaction.id),
+                    func.coalesce(func.sum(Transaction.debit - Transaction.credit), 0.0),
+                )
+                .filter(Transaction.student_id == student_id)
+                .group_by(Transaction.currency)
+                .all()
+            )
+            tx_count = sum(int(cnt or 0) for _, cnt, _ in tx_aggs)
+            balances: dict[str, float] = {}
+            for cur, _cnt, bal in tx_aggs:
+                code = str(cur or "EGP").strip().upper() or "EGP"
+                balances[code] = balances.get(code, 0.0) + float(bal or 0.0)
+
+            link_count = sess.query(func.count(PaymentLink.id)).filter(PaymentLink.student_id == student_id).scalar() or 0
+            if link_count:
+                try:
+                    for lp in get_linked_payments(sess, student_ids=[student_id]):
+                        code = str(lp.currency or "EGP").strip().upper() or "EGP"
+                        balances[code] = balances.get(code, 0.0) + float(lp.debit or 0.0) - float(lp.credit or 0.0)
+                except Exception as exc:
+                    logger.warning("Linked payments lookup skipped in student-360 (%s): %s", ws, exc)
+
+            has_activity = bool(local_student or tx_count or link_count or pc_hold or latest_status or latest_fin)
+            eff_level = (
+                infer_student_level(local_student.level if local_student else None, program=merged.get("program"))
+                or ws.upper()
+            )
+            fin_status = latest_fin.status if latest_fin else "Good Standing"
+            is_hold = bool((pc_hold and pc_hold.is_held) or fin_status == "Financial Hold")
+            if pc_hold and pc_hold.is_held and fin_status != "Financial Hold":
+                fin_status = "Financial Hold"
+
+            rate_cur = tuition_currency_for_nationality(
+                (local_student.nationality if local_student else None) or merged.get("nationality")
+            )
+            next_installment = get_student_next_installment(sess, student_id, currency=rate_cur) if has_activity else None
+
+            formatted_balances = [
+                {"currency": cur, "balance": round_money(val)}
+                for cur, val in sorted(balances.items())
+            ]
+            if not formatted_balances and has_activity:
+                formatted_balances = [{"currency": rate_cur, "balance": 0.0}]
+
+            return {
+                "found_in_ar": has_activity,
+                "_score": (2 if (tx_count or link_count) else (1 if has_activity else 0)),
+                "student_id": student_id,
+                "workspace": ws,
+                "module_level": eff_level,
+                "academic_status": latest_status.status if latest_status else ("Active" if has_activity else None),
+                "financial_status": fin_status if has_activity else None,
+                "is_financial_hold": is_hold,
+                "hold_reason": pc_hold.hold_reason if (pc_hold and pc_hold.is_held) else None,
+                "is_sponsored": bool(merged.get("is_sponsored")),
+                "sponsor_name": merged.get("sponsor_name") if merged.get("is_sponsored") else None,
+                "balances": formatted_balances,
+                "next_installment": next_installment,
+                "statement_path": f"/statement?sid={student_id}&workspace={ws}",
+            }
+
+
+@router.get("/student-360/{student_id}")
+def get_student_360(student_id: int, request: Request):
+    user = _authorize_student_360(request)
+    primary_ws = get_current_workspace()
+    sib_ws = other_workspace(primary_ws)
+
+    def _can_ws(ws: str) -> bool:
+        if not is_workspace_configured(ws):
+            return False
+        ws_role = user.pg_role if ws == "pg" else user.ug_role
+        return role_level(ws_role) > 0
+
+    candidates = [ws for ws in (primary_ws, sib_ws) if _can_ws(ws)]
+    if not candidates:
+        raise HTTPException(status_code=403, detail="Your account does not have access to PG or UG A/R modules.")
+
+    fawry_student = fawry_bridge.get_student(student_id)
+    snapshots = [_collect_workspace_360(ws, student_id, fawry_student) for ws in candidates]
+    best = max(snapshots, key=lambda snap: (snap["_score"], 1 if snap["workspace"] == primary_ws else 0))
+    best.pop("_score", None)
+    return best
+
 @router.put("/profile/{student_id}")
 def update_student_profile(student_id: int, data: MasterDataUpdate, current_user = Depends(require_editor), db: Session = Depends(get_db)):
     student = fawry_bridge.ensure_ar_student_stub(db, student_id)
@@ -171,6 +336,10 @@ def update_student_profile(student_id: int, data: MasterDataUpdate, current_user
             email=data.email,
             mobile=data.mobile,
             source="Finance A/R",
+            arabic_name=student.arabic_name,
+            personal_email=student.personal_email,
+            guardian_name=student.guardian_name,
+            guardian_mobile=student.guardian_mobile,
         )
         # Keep identity fields deduplicated out of Finance A/R DB
         student.name = None
@@ -324,7 +493,20 @@ def issue_clearance(student_id: int, current_user = Depends(get_current_user), d
 def export_all_students(current_user = Depends(get_current_user), db: Session = Depends(get_db)):
     local_by_id = {s.id: s for s in db.query(Student).all()}
     fawry_dir = fawry_bridge.get_student_directory()
+    strict = is_strict_workspace_mode()
+    expected_lvl = workspace_expected_level() if strict else None
     all_ids = sorted(set(local_by_id.keys()) | set(fawry_dir.keys()))
+    if strict and expected_lvl:
+        filtered_ids = []
+        for sid in all_ids:
+            if sid in local_by_id:
+                filtered_ids.append(sid)
+                continue
+            fs = fawry_dir.get(sid)
+            inferred = infer_student_level(None, program=fs.program if fs else None)
+            if inferred is None or inferred == expected_lvl:
+                filtered_ids.append(sid)
+        all_ids = filtered_ids
     if not all_ids:
         raise HTTPException(status_code=404, detail="No students found")
     rows = []
@@ -339,7 +521,7 @@ def export_all_students(current_user = Depends(get_current_user), db: Session = 
             "College": m["college"],
             "Program": m["program"],
             "Email": m["email"],
-            "Personal Email": local_s.personal_email if local_s else None,
+            "Personal Email": m["personal_email"],
             "Mobile": m["mobile"],
             "National ID": m["national_id"],
             "Guardian Name": m["guardian_name"],

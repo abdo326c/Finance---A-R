@@ -115,6 +115,10 @@ async def add_security_headers(request: Request, call_next):
     )
     if request.url.path.startswith("/api/"):
         response.headers.setdefault("Cache-Control", "no-store")
+        response.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+    proto = str(request.headers.get("x-forwarded-proto", "")).split(",")[0].strip().lower()
+    if request.url.scheme == "https" or proto == "https":
+        response.headers.setdefault("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
     return response
 
 

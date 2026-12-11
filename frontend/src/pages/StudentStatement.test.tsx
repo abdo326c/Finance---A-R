@@ -8,8 +8,16 @@ vi.mock('../utils/api', () => ({
   BULK_TIMEOUT_MS: 1000,
 }));
 
+vi.mock('../utils/sso', () => ({
+  switchToFawryApp: vi.fn(),
+  exchangeIncomingSsoTicket: vi.fn(),
+  extractSsoTicketFromHash: vi.fn(),
+}));
+
 const { api } = await import('../utils/api');
+const { switchToFawryApp } = await import('../utils/sso');
 const apiGet = vi.mocked(api.get);
+const ssoSwitch = vi.mocked(switchToFawryApp);
 
 type Params = { params?: Record<string, string>; signal?: AbortSignal };
 
@@ -106,5 +114,59 @@ describe('StudentStatement search', () => {
     expect(screen.getByText('Ian Muriithi Mwenda')).toBeInTheDocument();
     expect(screen.getByText(/MOT \(PG\) · Management of Technology/)).toBeInTheDocument();
     expect(screen.getByText('i.muriithi@nu.edu.eg')).toBeInTheDocument();
+  });
+
+  it('opens Fawry and BM receipt drill-down links via SSO handoff', async () => {
+    localStorage.setItem('payments_role', 'viewer');
+    ssoSwitch.mockResolvedValue(undefined);
+    apiGet.mockImplementation(async (url: string) =>
+      url === '/api/statement/search'
+        ? {
+            data: {
+              transactions: [
+                {
+                  Date: '2026-09-01',
+                  'Ref No': 'PAY-001001',
+                  'Payment Ref': 'FWR-900',
+                  'Payment Source': 'fawry',
+                  Term: 'Fall',
+                  Year: 2026,
+                  Type: 'Payment Receipt',
+                  Description: 'Fawry tuition receipt',
+                  Debit: 0,
+                  Credit: 5000,
+                  Currency: 'EGP',
+                  'Student ID': 261002969,
+                },
+                {
+                  Date: '2026-09-02',
+                  'Ref No': 'PAY-001002',
+                  'Payment Ref': 'BM-700',
+                  'Payment Source': 'bm',
+                  Term: 'Fall',
+                  Year: 2026,
+                  Type: 'Payment Receipt',
+                  Description: 'BM tuition deposit',
+                  Debit: 0,
+                  Credit: 300,
+                  Currency: 'USD',
+                  'Student ID': 261002969,
+                },
+              ],
+              currency_totals: [],
+            },
+          }
+        : { data: [] }
+    );
+
+    renderWithProviders(<StudentStatement />, { route: '/statement' });
+    await typeStudent('261002969');
+
+    const fawryBtn = screen.getByRole('button', { name: /Fawry #FWR-900/i });
+    const bmBtn = screen.getByRole('button', { name: /BM #BM-700/i });
+    fireEvent.click(fawryBtn);
+    expect(ssoSwitch).toHaveBeenCalledWith({ paymentRef: 'FWR-900', paymentSource: 'fawry' });
+    fireEvent.click(bmBtn);
+    expect(ssoSwitch).toHaveBeenCalledWith({ paymentRef: 'BM-700', paymentSource: 'bm' });
   });
 });

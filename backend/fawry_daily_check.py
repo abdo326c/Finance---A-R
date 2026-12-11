@@ -37,20 +37,28 @@ CHECK_MAPPING = "Tuition"
 
 
 def _fetch_window(start: date, end: date, mapping: str) -> list[dict[str, Any]]:
-    """Every settled, valid, paid Fawry item row dated start..end (no row limit)."""
-    sql = """
-        SELECT reference_number, payment_date, student_id, total_amount, item_price
-        FROM transactions
+    """Every settled, valid, paid Fawry item row (active + archive) dated start..end (no row limit)."""
+    where_sql = """
         WHERE COALESCE(id_status, '') = 'Valid'
           AND UPPER(COALESCE(payment_status, 'PAID')) = 'PAID'
           AND COALESCE(is_settled, 0) = 1
           AND LOWER(TRIM(COALESCE(mapping, ''))) = LOWER(?)
-          AND substr(payment_date, 1, 10) >= ?
-          AND substr(payment_date, 1, 10) <= ?
+          AND payment_date >= ?
+          AND payment_date <= ?
         ORDER BY payment_date, id
     """
+    args = [mapping, start.isoformat(), f"{end.isoformat()}\uffff"]
+    store = get_auth_store()
+    stmts: list[tuple[str, Optional[list[Any]]]] = [
+        (f"SELECT id, reference_number, payment_date, student_id, total_amount, item_price FROM transactions {where_sql}", args)
+    ]
+    if fawry_bridge.has_transactions_archive_table():
+        stmts.append((f"SELECT id, reference_number, payment_date, student_id, total_amount, item_price FROM transactions_archive {where_sql}", args))
     try:
-        return get_auth_store()._backend.query(sql, [mapping, start.isoformat(), end.isoformat()])
+        res_sets = store.query_many(stmts)
+        if len(res_sets) == 1:
+            return res_sets[0]
+        return fawry_bridge._dedupe_fawry_rows([*res_sets[0], *res_sets[1]])
     except Exception as exc:
         if _is_missing_table_error(exc):
             return []
@@ -64,12 +72,12 @@ def _fetch_bm_window(start: date, end: date) -> list[dict[str, Any]]:
         SELECT reference_number, {date_expr} AS payment_date, amount, currency, student_id, id_status
         FROM foreign_transactions
         WHERE COALESCE(amount, 0) > 0
-          AND substr({date_expr}, 1, 10) >= ?
-          AND substr({date_expr}, 1, 10) <= ?
+          AND {date_expr} >= ?
+          AND {date_expr} <= ?
         ORDER BY {date_expr}, id
     """
     try:
-        return get_auth_store()._backend.query(sql, [start.isoformat(), end.isoformat()])
+        return get_auth_store()._backend.query(sql, [start.isoformat(), f"{end.isoformat()}\uffff"])
     except Exception as exc:
         if _is_missing_table_error(exc):
             return []

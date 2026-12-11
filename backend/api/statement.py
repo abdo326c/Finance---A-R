@@ -215,8 +215,28 @@ def search_statement(
 
     results = []
     is_staff = has_min_role(current_user.role, "operator")
+    bm_prefix_len = len(fawry_bridge.BM_REF_PREFIX)
     for t, s in rows:
         merged = fawry_bridge.merge_student_view(t.student_id, s, fawry_dir)
+        payment_ref = None
+        payment_source = None
+        raw_fawry = str(getattr(t, "fawry_ref", "") or "").strip() if getattr(t, "is_linked", False) else ""
+        if raw_fawry:
+            if fawry_bridge.is_bm_ref(raw_fawry):
+                payment_source = "bm"
+                payment_ref = raw_fawry[bm_prefix_len:].strip()
+            else:
+                payment_source = "fawry"
+                payment_ref = raw_fawry
+        else:
+            pc_rcpt = str(getattr(t, "pc_receipt_number", "") or "").strip()
+            if pc_rcpt.upper().startswith("FAWRY:"):
+                payment_source = "fawry"
+                payment_ref = pc_rcpt.split(":", 1)[1].strip()
+            elif fawry_bridge.is_bm_ref(pc_rcpt):
+                payment_source = "bm"
+                payment_ref = pc_rcpt[bm_prefix_len:].strip()
+
         row = {
             "Student ID": merged["id"], "Name": merged["name"], "Level": merged.get("level"), "College": merged["college"],
             "Is Sponsored": merged["is_sponsored"], "Sponsor Name": merged["sponsor_name"], 
@@ -226,6 +246,9 @@ def search_statement(
             "Type": t.transaction_type, "Description": t.description,
             "Debit": t.debit, "Credit": t.credit, "Currency": (t.currency or "EGP").upper(),
         }
+        if payment_ref:
+            row["Payment Ref"] = payment_ref
+            row["Payment Source"] = payment_source
         if is_staff:
             row["Internal Note"] = t.internal_note
         results.append(row)

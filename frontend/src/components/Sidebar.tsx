@@ -59,6 +59,7 @@ export default function Sidebar({
 }) {
   const [workspace, setWorkspace] = useState<WorkspaceId>(() => getActiveWorkspace());
   const [alarmCounts, setAlarmCounts] = useState<{ apply: number; remove: number }>({ apply: 0, remove: 0 });
+  const [inboxCount, setInboxCount] = useState<number>(0);
   useEffect(() => {
     const onWsChange = () => setWorkspace(getActiveWorkspace());
     window.addEventListener(WORKSPACE_CHANGE_EVENT, onWsChange);
@@ -87,6 +88,24 @@ export default function Sidebar({
   const canWrite = isEditorOrAdmin();
   const canViewBatches = isAccountantOrAdmin();
   const adminUser = isAdmin();
+  useEffect(() => {
+    if (!canWrite) return;
+    let active = true;
+    const loadInbox = () => {
+      Promise.resolve(api.get<{ total_count?: number }>('/api/fawry-sync/inbox-summary'))
+        .then((res) => {
+          if (!active || !res?.data) return;
+          setInboxCount(Number(res.data.total_count || 0));
+        })
+        .catch(() => {});
+    };
+    loadInbox();
+    window.addEventListener('ar-payments-inbox-refresh', loadInbox);
+    return () => {
+      active = false;
+      window.removeEventListener('ar-payments-inbox-refresh', loadInbox);
+    };
+  }, [workspace, canWrite]);
   const { pathname } = useLocation();
   const [closedGroups, setClosedGroups] = useState<Set<string>>(readClosedGroups);
 
@@ -159,6 +178,14 @@ export default function Sidebar({
       >
         <Icon size={16} />
         <span className="nav-label-text">{item.label}</span>
+        {item.to === '/bulk' && canWrite && inboxCount > 0 && (
+          <span
+            className="nav-alarm-badge is-warning"
+            title={`${inboxCount} unposted Fawry / BM payment(s) ready in Live Sync`}
+          >
+            {inboxCount}
+          </span>
+        )}
         {item.to === '/payment-plans' && (alarmCounts.apply > 0 || alarmCounts.remove > 0) && (
           <span
             className={`nav-alarm-badge ${alarmCounts.apply > 0 ? 'is-danger' : 'is-success'}`}

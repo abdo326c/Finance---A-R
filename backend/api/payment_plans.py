@@ -1390,3 +1390,149 @@ def apply_eligible_fees(
     write_audit(db, current_user.username, "APPLY_PAYMENT_PLAN_FEES", f"plan={plan.id},batch={batch_id}", f"{len(items)} fees posted")
     db.commit()
     return {"status": "applied", "batch_id": batch_id, "count": len(items)}
+
+
+def get_student_next_installment(
+    db: Session,
+    student_id: int,
+    currency: str = "EGP",
+    as_of: Optional[date] = None,
+) -> Optional[dict[str, Any]]:
+    """Lightweight single-student installment summary from the active PaymentPlan."""
+    eval_date = as_of or date.today()
+    active_plans = db.query(PaymentPlan).filter(PaymentPlan.is_active.is_(True)).all()
+    if not active_plans:
+        return None
+
+    active_plans.sort(key=lambda p: (_plan_rank(p.term, p.academic_year), int(p.id or 0)), reverse=True)
+    cur = str(currency or "EGP").strip().upper() or "EGP"
+
+    for plan in active_plans:
+        try:
+            tx_year = academic_year_label_to_tx_year(plan.academic_year, plan.term)
+        except ValueError:
+            continue
+        if tx_year is None:
+            continue
+
+        sql = text(f"""
+            SELECT
+                UPPER(COALESCE(NULLIF(TRIM(t.currency), ''), 'EGP')) AS cur,
+                COALESCE(SUM(CASE WHEN t.transaction_type IN ({_TUITION_SQL_SET}) THEN t.debit - t.credit ELSE 0 END), 0.0) AS gross_tuition,
+                COALESCE(SUM(CASE WHEN t.transaction_type IN ({_DISCOUNT_SQL_SET}) THEN t.credit - t.debit ELSE 0 END), 0.0) AS discounts,
+                COALESCE(SUM(CASE WHEN t.transaction_type IN ({_OTHER_FEE_SQL_SET}) AND (t.batch_id IS NULL OR t.batch_id NOT LIKE 'PP-FEE-%') THEN t.debit - t.credit ELSE 0 END), 0.0) AS other_fees,
+                COALESCE(SUM(CASE WHEN t.transaction_type IN ({_PAYMENT_SQL_SET}) THEN t.credit - t.debit ELSE 0 END), 0.0) AS ledger_payments
+            FROM transactions t
+            WHERE t.student_id = :sid AND t.term = :term AND t.academic_year = :tx_year
+            GROUP BY UPPER(COALESCE(NULLIF(TRIM(t.currency), ''), 'EGP'))
+        """)
+        agg_rows = with_db_retry(
+            lambda q=sql, ty=tx_year, p=plan: db.execute(q, {"sid": student_id, "term": p.term, "tx_year": ty}).mappings().all()
+        )
+        by_cur = {str(r["cur"] or "EGP").upper(): dict(r) for r in agg_rows}
+
+        linked = _resolve_linked_payments_safe(db, terms=[plan.term], years=[tx_year])
+        linked_for_sid = [lp for lp in linked if int(lp.student_id) == int(student_id)]
+        linked_by_cur: dict[str, float] = {}
+        for lp in linked_for_sid:
+            lp_cur = str(lp.currency or "EGP").upper()
+            linked_by_cur[lp_cur] = linked_by_cur.get(lp_cur, 0.0) + (float(lp.credit or 0.0) - float(lp.debit or 0.0))
+
+        eff_cur = cur
+        if eff_cur not in by_cur and eff_cur not in linked_by_cur:
+            if by_cur:
+                eff_cur = next(iter(by_cur))
+            elif linked_by_cur:
+                eff_cur = next(iter(linked_by_cur))
+
+        agg = by_cur.get(eff_cur, {})
+        gross_tuition = round_money(agg.get("gross_tuition", 0.0))
+        discounts = round_money(agg.get("discounts", 0.0))
+        net_tuition = round_money(max(0.0, gross_tuition - discounts))
+        if net_tuition <= 0.01:
+            continue
+
+        other_fees = round_money(agg.get("other_fees", 0.0))
+        total_payments = round_money(agg.get("ledger_payments", 0.0) + linked_by_cur.get(eff_cur, 0.0))
+        tuition_payments = round_money(max(0.0, total_payments - max(0.0, other_fees)))
+
+        base_insts = (
+            db.query(PaymentPlanInstallment)
+            .filter(PaymentPlanInstallment.plan_id == plan.id)
+            .order_by(PaymentPlanInstallment.seq.asc())
+            .all()
+        )
+        override = (
+            db.query(StudentPaymentOverride)
+            .filter(StudentPaymentOverride.plan_id == plan.id, StudentPaymentOverride.student_id == student_id)
+            .first()
+        )
+        schedule = _parse_override_schedule(base_insts, override)
+        if not schedule:
+            continue
+
+        tol = float(plan.tolerance_usd if eff_cur == "USD" else plan.tolerance_egp)
+        alloc_pool = 0.0
+        pay_pool = tuition_payments
+        total_overdue = 0.0
+        first_unpaid: Optional[dict[str, Any]] = None
+        last_inst: Optional[dict[str, Any]] = None
+
+        for idx, item in enumerate(schedule):
+            if idx == len(schedule) - 1:
+                target = round_money(max(0.0, net_tuition - alloc_pool))
+            else:
+                target = round_money(net_tuition * (float(item["percentage"]) / 100.0))
+                alloc_pool = round_money(alloc_pool + target)
+            paid_amt = round_money(min(pay_pool, target))
+            pay_pool = round_money(max(0.0, pay_pool - paid_amt))
+            remaining_amt = round_money(max(0.0, target - paid_amt))
+            eff_deadline = item["due_date"] + timedelta(days=int(item["grace_days"]))
+
+            if target <= 0.01 or remaining_amt <= tol:
+                inst_status = "paid"
+            elif eval_date <= item["due_date"]:
+                inst_status = "partial" if paid_amt > 0.01 else "upcoming"
+            elif eval_date <= eff_deadline:
+                inst_status = "grace"
+            else:
+                inst_status = "overdue"
+                total_overdue = round_money(total_overdue + remaining_amt)
+
+            inst_payload = {
+                "seq": int(item["seq"]),
+                "label": item["label"],
+                "due_date": item["due_date"].isoformat(),
+                "effective_deadline": eff_deadline.isoformat(),
+                "target": target,
+                "paid": paid_amt,
+                "remaining": remaining_amt,
+                "status": inst_status,
+            }
+            last_inst = inst_payload
+            if inst_status != "paid" and first_unpaid is None:
+                first_unpaid = inst_payload
+
+        chosen = first_unpaid or last_inst
+        if not chosen:
+            return None
+
+        return {
+            "plan_id": plan.id,
+            "plan_name": plan.name,
+            "term": plan.term,
+            "academic_year": plan.academic_year,
+            "currency": eff_cur,
+            "status": chosen["status"],
+            "installment_label": chosen["label"],
+            "due_date": chosen["due_date"],
+            "effective_deadline": chosen["effective_deadline"],
+            "target": chosen["target"],
+            "paid": chosen["paid"],
+            "remaining": chosen["remaining"],
+            "total_overdue": total_overdue,
+            "net_tuition": net_tuition,
+            "tuition_paid": tuition_payments,
+        }
+
+    return None

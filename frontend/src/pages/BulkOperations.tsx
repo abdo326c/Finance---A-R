@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { UploadCloud, Download, AlertTriangle, CheckCircle, FileSpreadsheet, Server, Calendar, Info, RefreshCw } from 'lucide-react';
 import './BulkOperations.css';
 import PowerCampusSync from '../components/PowerCampusSync';
@@ -46,7 +47,13 @@ export default function BulkOperations() {
   const [result, setResult] = useState<BulkResult | null>(null);
   const [rejectedRows, setRejectedRows] = useState<Array<Record<string, unknown>>>([]);
   const [errorMsg, setErrorMsg] = useState('');
-  const [activeTab, setActiveTab] = useState<'standard' | 'power-campus' | 'fawry-sync'>('standard');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawTab = searchParams.get('tab');
+  const activeTab: 'standard' | 'power-campus' | 'fawry-sync' =
+    rawTab === 'fawry-sync' || rawTab === 'power-campus' ? rawTab : 'standard';
+  const setActiveTab = (next: 'standard' | 'power-campus' | 'fawry-sync') => {
+    setSearchParams({ tab: next }, { replace: true });
+  };
 
   const handleDownloadTemplate = async () => {
     try {

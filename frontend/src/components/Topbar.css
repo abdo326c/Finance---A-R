@@ -214,6 +214,29 @@
   border-color: var(--primary);
 }
 
+.inbox-summary-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.36rem;
+  height: 34px;
+  padding: 0 0.7rem;
+  border-radius: 8px;
+  background: var(--warning-bg, rgba(245, 158, 11, 0.14));
+  border: 1px solid var(--warning-border, rgba(245, 158, 11, 0.35));
+  color: var(--warning, #d97706);
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.inbox-summary-pill:hover {
+  filter: brightness(1.06);
+  border-color: var(--warning, #d97706);
+}
+
 .active-period-popover {
   right: 140px;
 }

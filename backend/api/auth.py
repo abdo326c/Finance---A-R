@@ -113,7 +113,7 @@ if not SECRET_KEY:
         "Add it to your deployment environment variables before starting."
     )
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 8  # 8 hours for production
+ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", str(60 * 12)))  # 12h unified with Payments app
 SSO_PURPOSE = "nu-finance-sso-handoff"
 SSO_TTL_SECONDS = 45
 
