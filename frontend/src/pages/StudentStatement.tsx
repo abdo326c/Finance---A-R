@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import axios from 'axios';
-import { useSearchParams } from 'react-router-dom';
-import { ArrowUpRight, Search, Download, FileText } from 'lucide-react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { ArrowUpRight, Search, Download, FileText, Mail, Phone, Globe, GraduationCap, ShieldAlert, Award } from 'lucide-react';
 import './StudentStatement.css';
 import { api } from '../utils/api';
 import { useLookups } from '../context/useLookups';
@@ -35,6 +35,20 @@ interface CurrencyTotals {
   net_balance: number;
 }
 
+interface StudentGlimpse {
+  id: number;
+  name: string;
+  college: string | null;
+  level: string | null;
+  program: string | null;
+  email: string | null;
+  mobile: string | null;
+  nationality: string | null;
+  is_sponsored: boolean;
+  sponsor_name: string | null;
+  is_held: boolean;
+}
+
 type BalanceTone = 'due' | 'credit' | 'settled';
 
 // Auto-search only once the box holds a whole student ID (6+ digits). Partial IDs and
@@ -53,6 +67,7 @@ export default function StudentStatement() {
   const [loading, setLoading] = useState(false);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [currencyTotals, setCurrencyTotals] = useState<CurrencyTotals[]>([]);
+  const [student, setStudent] = useState<StudentGlimpse | null>(null);
   const [hasSearched, setHasSearched] = useState(false);
 
   // Form State
@@ -95,10 +110,12 @@ export default function StudentStatement() {
 
       setTransactions(response.data.transactions);
       setCurrencyTotals(response.data.currency_totals || []);
+      setStudent(response.data.student || null);
     } catch (error: unknown) {
       if (axios.isCancel(error) || controller.signal.aborted) return;
       console.error("Error fetching statement", error);
       setTransactions([]);
+      setStudent(null);
       toast.error(getApiErrorMessage(error, 'Failed to load statement transactions.'));
     } finally {
       if (searchAbortRef.current === controller) setLoading(false);
@@ -114,6 +131,7 @@ export default function StudentStatement() {
         setLoading(false);
         setTransactions([]);
         setCurrencyTotals([]);
+        setStudent(null);
       }
     }, 400);
     return () => clearTimeout(delayDebounceFn);
@@ -226,6 +244,57 @@ export default function StudentStatement() {
             </button>
           </div>
         </form>
+
+        {sid && student && (
+          <div className="soa-student-bar animate-fade-in">
+            <div className="soa-student-main">
+              <div className="soa-student-identity">
+                <span className="soa-student-name">{student.name}</span>
+                <span className="badge badge-neutral numeric">{student.id}</span>
+                {(student.college || student.level) && (
+                  <span className="soa-student-tag">
+                    <GraduationCap size={13} />
+                    {student.college || '—'}
+                    {student.level ? ` (${student.level})` : ''}
+                    {student.program ? ` · ${student.program}` : ''}
+                  </span>
+                )}
+                {student.is_sponsored && (
+                  <span className="badge badge-info">
+                    <Award size={12} /> {student.sponsor_name || 'Sponsored'}
+                  </span>
+                )}
+                {student.is_held && (
+                  <span className="badge badge-danger">
+                    <ShieldAlert size={12} /> Financial Hold
+                  </span>
+                )}
+              </div>
+              <Link to={`/explorer?sid=${student.id}`} className="btn-secondary btn-sm soa-profile-link">
+                <ArrowUpRight size={13} /> Full Profile
+              </Link>
+            </div>
+            {(student.email || student.mobile || student.nationality) && (
+              <div className="soa-student-meta">
+                {student.email && (
+                  <span className="soa-meta-item">
+                    <Mail size={13} /> {student.email}
+                  </span>
+                )}
+                {student.mobile && (
+                  <span className="soa-meta-item numeric">
+                    <Phone size={13} /> {student.mobile}
+                  </span>
+                )}
+                {student.nationality && (
+                  <span className="soa-meta-item">
+                    <Globe size={13} /> {student.nationality}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {hasSearched && !loading && transactions.length === 0 && (
           <div className="empty-state" style={{ border: 'none', borderRadius: 0 }}>

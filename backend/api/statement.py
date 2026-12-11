@@ -82,6 +82,19 @@ def _build_statement_base_query(
 _MAX_ROWS = 5000
 
 
+def _is_student_held(db: Session, sid: int) -> bool:
+    pc_hold = db.get(PowerCampusHoldState, sid)
+    if pc_hold and pc_hold.is_held:
+        return True
+    latest_fin = (
+        db.query(FinancialStatusHistory)
+        .filter(FinancialStatusHistory.student_id == sid)
+        .order_by(FinancialStatusHistory.id.desc())
+        .first()
+    )
+    return bool(latest_fin and latest_fin.status == "Financial Hold")
+
+
 def _start_linked_payments(db, sid=None, sys=None, bank=None, start_date=None, end_date=None, terms=None, years=None):
     """Look up the payment_links rows now (A/R DB) and read the matching live Fawry
     payments on a worker thread. Returns a future of [LinkedPayment], or None when
@@ -217,12 +230,40 @@ def search_statement(
             row["Internal Note"] = t.internal_note
         results.append(row)
 
+    student_info = None
+    if sid is not None:
+        local_st = rows[0][1] if rows else db.get(Student, sid)
+        if rows:
+            merged_student = fawry_bridge.merge_student_view(sid, local_st, fawry_dir)
+            has_student = bool(local_st or sid in fawry_dir)
+        else:
+            fs = fawry_bridge.get_student(sid)
+            merged_student = fawry_bridge.merge_student_view(
+                sid, local_st, {sid: fs} if fs else {}
+            )
+            has_student = bool(local_st or fs)
+        if has_student:
+            student_info = {
+                "id": merged_student["id"],
+                "name": merged_student["name"],
+                "college": merged_student.get("college"),
+                "level": merged_student.get("level"),
+                "program": merged_student.get("program"),
+                "email": merged_student.get("email"),
+                "mobile": merged_student.get("mobile"),
+                "nationality": merged_student.get("nationality"),
+                "is_sponsored": bool(merged_student.get("is_sponsored")),
+                "sponsor_name": merged_student.get("sponsor_name"),
+                "is_held": _is_student_held(db, sid),
+            }
+
     return {
         "transactions": results,
         "truncated": total_count > _MAX_ROWS,
         "total_count": total_count,
         # One entry per currency present; balances are never netted across currencies.
         "currency_totals": currency_totals,
+        "student": student_info,
     }
 
 
@@ -251,16 +292,7 @@ def download_statement_pdf(
     student_college = merged_first["college"] or "---"
     student_level = merged_first.get("level")
 
-    pc_hold = db.get(PowerCampusHoldState, sid)
-    is_held = bool(pc_hold and pc_hold.is_held)
-    if not is_held:
-        latest_fin = (
-            db.query(FinancialStatusHistory)
-            .filter(FinancialStatusHistory.student_id == sid)
-            .order_by(FinancialStatusHistory.id.desc())
-            .first()
-        )
-        is_held = bool(latest_fin and latest_fin.status == "Financial Hold")
+    pc_is_held = _is_student_held(db, sid)
 
     pdf_bytes = create_landscape_pdf(
         sid,
@@ -271,7 +303,7 @@ def download_statement_pdf(
         student_level=student_level,
         student_meta=merged_first,
         workspace=get_current_workspace(),
-        is_held=is_held,
+        is_held=pc_is_held,
         date_range=(start_date, end_date),
     )
     
