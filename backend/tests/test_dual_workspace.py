@@ -1,12 +1,16 @@
 import asyncio
 import gzip
+import io
 import json
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import urlencode
+
+import pandas as pd
 
 # Ensure isolated temp SQLite DBs if this file runs first
 if "models" not in sys.modules:
@@ -127,6 +131,23 @@ class _AsgiClient:
         hdrs = dict(headers or {})
         hdrs.setdefault("Content-Type", "application/json")
         return self.request("PUT", path, headers=hdrs, body=json.dumps(json_body or {}).encode("utf-8"))
+
+    def post_multipart(self, path: str, fields: dict[str, str], filename: str, file_bytes: bytes, headers=None):
+        boundary = "----DualWsTestBoundary7e12a9"
+        parts: list[bytes] = []
+        for k, v in fields.items():
+            parts.append(
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n".encode("utf-8")
+            )
+        parts.append(
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n"
+            f"Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\r\n\r\n".encode("utf-8")
+            + file_bytes
+            + f"\r\n--{boundary}--\r\n".encode("utf-8")
+        )
+        hdrs = dict(headers or {})
+        hdrs["Content-Type"] = f"multipart/form-data; boundary={boundary}"
+        return self.request("POST", path, headers=hdrs, body=b"".join(parts))
 
 
 class DualWorkspaceTests(unittest.TestCase):
@@ -385,6 +406,203 @@ class DualWorkspaceTests(unittest.TestCase):
         # From PG, BM ref linked in UG is reported as already posted
         with workspace_context("pg"), open_workspace_session("pg") as pg_db:
             self.assertIn("BM-XWS-002", _bm_posted_refs(pg_db, ["BM-XWS-002"]))
+
+    @staticmethod
+    def _xlsx_bytes(rows: list[dict]) -> bytes:
+        buf = io.BytesIO()
+        pd.DataFrame(rows).to_excel(buf, index=False)
+        return buf.getvalue()
+
+    def test_06_registration_and_program_module_guards(self):
+        # Registering UG student inside PG must fail
+        r_lvl = self.client.post(
+            "/api/registration/",
+            json_body={
+                "id": 8802001,
+                "name": "Wrong Level In PG",
+                "level": "UG",
+                "college": "ENG",
+                "program": "BSc Engineering",
+            },
+            headers=self._hdr("pg"),
+        )
+        self.assertEqual(r_lvl.status_code, 400)
+
+        # Even if level is PG, an unmistakable UG program in PG must fail
+        r_prog = self.client.post(
+            "/api/registration/",
+            json_body={
+                "id": 8802002,
+                "name": "Wrong Program In PG",
+                "level": "PG",
+                "college": "ENG",
+                "program": "BSc Computer Science",
+            },
+            headers=self._hdr("pg"),
+        )
+        self.assertEqual(r_prog.status_code, 400)
+
+        # Registering MBA inside UG must fail
+        r_ug_mba = self.client.post(
+            "/api/registration/",
+            json_body={
+                "id": 8802003,
+                "name": "MBA In UG",
+                "level": "UG",
+                "college": "BBA",
+                "program": "MBA Finance",
+            },
+            headers=self._hdr("ug"),
+        )
+        self.assertEqual(r_ug_mba.status_code, 400)
+
+        # Bulk registration rejects the ENTIRE file if even one row belongs to the other module
+        xlsx = self._xlsx_bytes([
+            {"ID": 8802010, "Level": "PG", "Name": "Valid PG", "College": "BBA", "Program": "MBA"},
+            {"ID": 8802011, "Level": "UG", "Name": "Wrong UG Row", "College": "ENG", "Program": "Computer Eng"},
+        ])
+        r_bulk = self.client.post_multipart(
+            "/api/registration/bulk",
+            fields={},
+            filename="reg.xlsx",
+            file_bytes=xlsx,
+            headers=self._hdr("pg"),
+        )
+        self.assertEqual(r_bulk.status_code, 400)
+        detail = r_bulk.json()["detail"]
+        self.assertEqual(detail["rejected_count"], 1)
+        self.assertEqual(detail["rejected_rows"][0]["ID"], 8802011)
+        with open_workspace_session("pg") as pg_db:
+            self.assertIsNone(pg_db.get(Student, 8802010))
+            self.assertIsNone(pg_db.get(Student, 8802011))
+
+    def test_07_operations_preview_redirect_and_block(self):
+        # 8803001 registered ONLY in UG
+        with open_workspace_session("ug") as ug_db:
+            if not ug_db.get(Student, 8803001):
+                ug_db.add(Student(id=8803001, name="Only UG Student", level="UG", college="ENG", nationality="Egyptian", admit_year=2025))
+                ug_db.commit()
+
+        prev = self.client.get("/api/operations/preview/8803001?term=Spring&year=2026", headers=self._hdr("pg"))
+        self.assertEqual(prev.status_code, 200)
+        pdata = prev.json()
+        self.assertTrue(pdata["wrong_workspace"])
+        self.assertEqual(pdata["other_workspace"], "ug")
+        self.assertFalse(pdata["in_current_workspace"])
+
+        tx = self.client.post(
+            "/api/operations/transaction",
+            json_body={
+                "action_type": "Payment Receipt",
+                "student_id": 8803001,
+                "date": "2026-03-01",
+                "term": "Spring",
+                "year": 2026,
+                "amount_paid": 1000.0,
+                "bank_name": "CIB",
+                "bank_ref": "REF-WRONG-MOD",
+            },
+            headers=self._hdr("pg"),
+        )
+        self.assertEqual(tx.status_code, 400)
+        self.assertIn("UG", tx.json()["detail"])
+
+    def test_08_bulk_upload_whole_file_rejection_report(self):
+        with open_workspace_session("pg") as pg_db:
+            if not pg_db.get(Student, 8804001):
+                pg_db.add(Student(id=8804001, name="PG Good Student", level="PG", college="ENG", nationality="Egyptian"))
+                pg_db.commit()
+        with open_workspace_session("ug") as ug_db:
+            if not ug_db.get(Student, 8804002):
+                ug_db.add(Student(id=8804002, name="UG Wrong Student", level="UG", college="ENG", nationality="Egyptian", admit_year=2025))
+                ug_db.commit()
+
+        from models import Transaction
+
+        xlsx = self._xlsx_bytes([
+            {"ID": 8804001, "Amount": 1500, "Date": "2026-03-05", "Bank": "CIB", "Ref": "OK-1", "Term": "Spring", "Year": 2026},
+            {"ID": 8804002, "Amount": 2500, "Date": "2026-03-05", "Bank": "CIB", "Ref": "BAD-2", "Term": "Spring", "Year": 2026},
+        ])
+        r = self.client.post_multipart(
+            "/api/bulk/upload",
+            fields={"b_type": "Bulk Payments", "use_active_period": "true"},
+            filename="pay.xlsx",
+            file_bytes=xlsx,
+            headers=self._hdr("pg"),
+        )
+        self.assertEqual(r.status_code, 400)
+        detail = r.json()["detail"]
+        self.assertEqual(detail["rejected_count"], 1)
+        self.assertEqual(detail["rejected_rows"][0]["ID"], 8804002)
+        self.assertEqual(detail["rejected_rows"][0]["Other Module"], "UG")
+        with open_workspace_session("pg") as pg_db:
+            self.assertEqual(pg_db.query(Transaction).filter_by(student_id=8804001).count(), 0)
+
+    def test_09_fawry_live_sync_hides_and_locks_other_module(self):
+        fake_rows = [
+            {
+                "reference_number": "FAW-PG-100",
+                "student_id": 8801001,  # Exists in PG (and UG -> "both", so allowed)
+                "payment_date": "2026-03-10",
+                "total_amount": 5000.0,
+                "item_price": 5000.0,
+                "bank": "Fawry",
+                "item_name": "Tuition",
+                "mapping": "Tuition",
+                "is_settled": 1,
+                "erp_batch_number": None,
+            },
+            {
+                "reference_number": "FAW-UG-ONLY-200",
+                "student_id": 8803001,  # Only in UG -> hidden from PG by default
+                "payment_date": "2026-03-10",
+                "total_amount": 7000.0,
+                "item_price": 7000.0,
+                "bank": "Fawry",
+                "item_name": "Tuition",
+                "mapping": "Tuition",
+                "is_settled": 1,
+                "erp_batch_number": None,
+            },
+        ]
+        with patch("fawry_bridge.is_fawry_connected", return_value=True), \
+             patch("fawry_bridge.fetch_fawry_payments", return_value=fake_rows), \
+             patch("fawry_bridge.fetch_fawry_payments_by_refs", side_effect=lambda refs: [r for r in fake_rows if r["reference_number"] in set(refs)]), \
+             patch("fawry_bridge.get_students_by_ids", return_value={}):
+
+            # Hidden by default
+            r_def = self.client.post("/api/fawry-sync/preview", json_body={"source": "fawry"}, headers=self._hdr("pg"))
+            self.assertEqual(r_def.status_code, 200)
+            d_def = r_def.json()
+            self.assertEqual(d_def["hidden_other_module_count"], 1)
+            self.assertEqual([p["reference_number"] for p in d_def["pending"]], ["FAW-PG-100"])
+
+            # Toggle shows it locked
+            r_inc = self.client.post(
+                "/api/fawry-sync/preview",
+                json_body={"source": "fawry", "include_other_module": True},
+                headers=self._hdr("pg"),
+            )
+            self.assertEqual(r_inc.status_code, 200)
+            by_ref = {p["reference_number"]: p for p in r_inc.json()["pending"]}
+            self.assertFalse(by_ref["FAW-UG-ONLY-200"]["postable"])
+            self.assertEqual(by_ref["FAW-UG-ONLY-200"]["module_status"], "other")
+
+            # Posting the other-module payment into PG is rejected
+            r_post = self.client.post(
+                "/api/fawry-sync/post",
+                json_body={"source": "fawry", "term": "Spring", "year": 2026, "reference_numbers": ["FAW-UG-ONLY-200"]},
+                headers=self._hdr("pg"),
+            )
+            self.assertEqual(r_post.status_code, 400)
+
+    def test_10_search_annotates_other_workspace_for_redirect(self):
+        r = self.client.get("/api/lookups/students/search?q=8803001", headers=self._hdr("pg"))
+        self.assertEqual(r.status_code, 200)
+        hits = {row["id"]: row for row in r.json()}
+        self.assertIn(8803001, hits)
+        self.assertFalse(hits[8803001]["in_current_workspace"])
+        self.assertEqual(hits[8803001]["other_workspace"], "ug")
 
 
 if __name__ == "__main__":

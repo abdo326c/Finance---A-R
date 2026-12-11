@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Search } from 'lucide-react';
 import { api } from '../utils/api';
+import { useLookups } from '../context/useLookups';
+import { canAccessWorkspace, setActiveWorkspace, type WorkspaceId } from '../utils/workspace';
 import './StudentAutocomplete.css';
 
 export interface StudentOption {
@@ -9,6 +12,8 @@ export interface StudentOption {
   level?: string | null;
   college?: string | null;
   email: string;
+  in_current_workspace?: boolean;
+  other_workspace?: WorkspaceId | null;
 }
 
 interface StudentAutocompleteProps {
@@ -30,6 +35,9 @@ export default function StudentAutocomplete({
   id,
   className = '',
 }: StudentAutocompleteProps) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { refreshLookups } = useLookups();
   const [results, setResults] = useState<StudentOption[]>([]);
   const [open, setOpen] = useState(false);
   const [searching, setSearching] = useState(false);
@@ -86,8 +94,14 @@ export default function StudentAutocomplete({
 
   const handleSelect = (student: StudentOption) => {
     skipNextFetchRef.current = true;
-    onChange(String(student.id));
     setOpen(false);
+    if (student.other_workspace && canAccessWorkspace(student.other_workspace)) {
+      setActiveWorkspace(student.other_workspace);
+      void refreshLookups();
+      navigate(`${location.pathname}?sid=${encodeURIComponent(String(student.id))}`, { replace: true });
+      return;
+    }
+    onChange(String(student.id));
     onSelect?.(student);
   };
 
@@ -125,22 +139,39 @@ export default function StudentAutocomplete({
 
       {open && value.trim().length >= 2 && results.length > 0 && (
         <div className="student-ac-dropdown" role="listbox">
-          {results.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              className="student-ac-item"
-              onClick={() => handleSelect(s)}
-            >
-              <span className="student-ac-main" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                <span>{s.id} — {s.name}</span>
-                {s.level && (
-                  <span className={`badge ${s.level === 'PG' ? 'badge-warning' : 'badge-info'}`}>{s.level}</span>
-                )}
-              </span>
-              <span className="student-ac-sub">{s.email}</span>
-            </button>
-          ))}
+          {results.map((s) => {
+            const targetWs = s.other_workspace;
+            const allowedSwitch = targetWs ? canAccessWorkspace(targetWs) : true;
+            return (
+              <button
+                key={s.id}
+                type="button"
+                className="student-ac-item"
+                disabled={Boolean(targetWs && !allowedSwitch)}
+                onClick={() => handleSelect(s)}
+                title={
+                  targetWs
+                    ? allowedSwitch
+                      ? `Registered in ${targetWs.toUpperCase()} — click to switch to ${targetWs.toUpperCase()} and open student`
+                      : `Registered in ${targetWs.toUpperCase()} only (you do not have ${targetWs.toUpperCase()} access)`
+                    : undefined
+                }
+              >
+                <span className="student-ac-main" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  <span>{s.id} — {s.name}</span>
+                  {s.level && (
+                    <span className={`badge ${s.level === 'PG' ? 'badge-warning' : 'badge-info'}`}>{s.level}</span>
+                  )}
+                  {targetWs && (
+                    <span className="badge badge-warning">
+                      {allowedSwitch ? `Switch to ${targetWs.toUpperCase()} →` : `${targetWs.toUpperCase()} Only`}
+                    </span>
+                  )}
+                </span>
+                <span className="student-ac-sub">{s.email}</span>
+              </button>
+            );
+          })}
         </div>
       )}
     </div>

@@ -103,7 +103,7 @@ async def add_security_headers(request: Request, call_next):
     if cleaned_ws and cleaned_ws not in ("pg", "ug"):
         return JSONResponse(status_code=400, content={"detail": f"Invalid X-AR-Workspace '{raw_ws}'. Expected 'pg' or 'ug'."})
     ws = cleaned_ws or "pg"
-    with workspace_context(ws):
+    with workspace_context(ws, explicit=bool(cleaned_ws)):
         response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")

@@ -1,5 +1,5 @@
 import axios, { type AxiosRequestConfig } from 'axios';
-import { getActiveWorkspace } from './workspace';
+import { getActiveWorkspace, WORKSPACE_CHANGE_EVENT } from './workspace';
 
 /**
  * The app calls the API on its own origin: Vercel proxies /api to Cloud Run
@@ -43,6 +43,12 @@ const inflightGets = new Map<string, Promise<unknown>>();
 export function clearApiCache(): void {
   getCache.clear();
   inflightGets.clear();
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener(WORKSPACE_CHANGE_EVENT, () => {
+    clearApiCache();
+  });
 }
 
 function buildCacheKey(url: string, config?: AxiosRequestConfig): string {

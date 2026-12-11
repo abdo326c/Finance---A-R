@@ -69,6 +69,7 @@ class Money(TypeDecorator):
 VALID_WORKSPACES = ("pg", "ug")
 DEFAULT_WORKSPACE = "pg"
 _CURRENT_WORKSPACE: ContextVar[str] = ContextVar("ar_workspace", default=DEFAULT_WORKSPACE)
+_WORKSPACE_EXPLICIT: ContextVar[bool] = ContextVar("ar_workspace_explicit", default=False)
 
 
 def normalize_workspace(raw: Optional[str]) -> str:
@@ -80,12 +81,18 @@ def get_current_workspace() -> str:
     return normalize_workspace(_CURRENT_WORKSPACE.get())
 
 
+def get_workspace_explicit() -> bool:
+    return bool(_WORKSPACE_EXPLICIT.get())
+
+
 @contextmanager
-def workspace_context(workspace: str):
+def workspace_context(workspace: str, explicit: bool = False):
     token = _CURRENT_WORKSPACE.set(normalize_workspace(workspace))
+    exp_token = _WORKSPACE_EXPLICIT.set(bool(explicit))
     try:
         yield get_current_workspace()
     finally:
+        _WORKSPACE_EXPLICIT.reset(exp_token)
         _CURRENT_WORKSPACE.reset(token)
 
 

@@ -35,6 +35,12 @@ from models import (
     write_audit,
 )
 from security import read_upload_bounded, with_db_retry
+from workspace_guard import (
+    infer_explicit_program_level,
+    is_strict_workspace_mode,
+    other_workspace,
+    workspace_expected_level,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -350,7 +356,73 @@ def search_students(q: str, current_user=Depends(get_current_user), db: Session 
                 "email": merged["email"] or f"student{s.id}@nu.edu.eg",
             }
 
-    return list(by_id.values())[:20]
+    if not is_strict_workspace_mode():
+        return list(by_id.values())[:20]
+
+    # Annotate results for smart cross-module redirect and include matches from the other DB
+    sib = other_workspace()
+    sib_code = workspace_expected_level(sib)
+    sib_students: dict[int, Student] = {}
+    current_bind = None
+    try:
+        current_bind = db.get_bind()
+    except Exception:
+        pass
+    if sib in get_configured_workspaces() and get_engine(sib) is not current_bind:
+        try:
+            with open_workspace_session(sib) as sib_db:
+                sib_q = sib_db.query(Student).filter(
+                    or_(
+                        cast(Student.id, String).ilike(f"%{q}%"),
+                        Student.name.ilike(f"%{q}%"),
+                        Student.arabic_name.ilike(f"%{q}%"),
+                        Student.email.ilike(f"%{q}%"),
+                        Student.personal_email.ilike(f"%{q}%"),
+                    )
+                ).limit(10).all()
+                for ss in sib_q:
+                    sib_students[ss.id] = ss
+                all_fawry_ids = list(fawry_by_id.keys())
+                missing_sib_ids = [sid for sid in all_fawry_ids if sid not in sib_students]
+                if missing_sib_ids:
+                    for ss in sib_db.query(Student).filter(Student.id.in_(missing_sib_ids)).all():
+                        sib_students[ss.id] = ss
+        except Exception:
+            sib_students = {}
+
+    extra_sib_fawry = (
+        fawry_bridge.get_students_by_ids([sid for sid in sib_students if sid not in by_id and sid not in fawry_by_id])
+        if sib_students
+        else {}
+    )
+    for sid_s, sib_s in sib_students.items():
+        if sid_s not in by_id:
+            merged_sib = fawry_bridge.merge_student_view(sid_s, sib_s, extra_sib_fawry)
+            by_id[sid_s] = {
+                "id": sid_s,
+                "name": merged_sib["name"],
+                "level": merged_sib.get("level") or sib_code,
+                "college": merged_sib["college"],
+                "email": merged_sib["email"] or f"student{sid_s}@nu.edu.eg",
+            }
+
+    annotated: list[dict] = []
+    for sid_k, item in by_id.items():
+        in_curr = sid_k in local_by_id
+        in_sib = sid_k in sib_students
+        fs_obj = fawry_by_id.get(sid_k) or extra_fawry.get(sid_k) or extra_sib_fawry.get(sid_k)
+        prog_lvl = infer_explicit_program_level(getattr(fs_obj, "program", None)) if fs_obj else None
+
+        if not in_curr and (in_sib or prog_lvl == sib_code):
+            item["in_current_workspace"] = False
+            item["other_workspace"] = sib
+        else:
+            item["in_current_workspace"] = in_curr
+            item["other_workspace"] = None
+        annotated.append(item)
+
+    annotated.sort(key=lambda x: (0 if x.get("in_current_workspace") else (2 if x.get("other_workspace") else 1), str(x.get("id"))))
+    return annotated[:20]
 
 
 @router.get("/scholarship_mappings")

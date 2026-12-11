@@ -20,7 +20,7 @@ import { useTheme } from '../context/useTheme';
 import { useToast } from '../context/useToast';
 import { useLookups } from '../context/useLookups';
 import { COOKIE_SESSION_HEADERS, formatRoleLabel, getAvailableWorkspaces, getUserRole, hasPaymentsAccess, isAdmin as checkIsAdmin, isEditorOrAdmin, logoutSession, storeSession, type SessionResponse } from '../utils/auth';
-import { getActiveWorkspace, setActiveWorkspace, WORKSPACE_CHANGE_EVENT, WORKSPACE_META, type WorkspaceId } from '../utils/workspace';
+import { canAccessWorkspace, getActiveWorkspace, setActiveWorkspace, WORKSPACE_CHANGE_EVENT, WORKSPACE_META, type WorkspaceId } from '../utils/workspace';
 import { switchToFawryApp } from '../utils/sso';
 import { api, clearApiCache } from '../utils/api';
 import { getApiErrorMessage } from '../utils/apiError';
@@ -32,6 +32,7 @@ interface StudentResult {
   level?: string | null;
   college?: string | null;
   email: string;
+  other_workspace?: WorkspaceId | null;
 }
 
 interface RouteMeta {
@@ -211,6 +212,14 @@ export default function Topbar({
 
   const go = (to: string) => {
     closePalette();
+    navigate(to);
+  };
+
+  const goOtherModule = (targetWs: WorkspaceId, to: string) => {
+    closePalette();
+    setActiveWorkspace(targetWs);
+    clearApiCache();
+    void refreshLookups();
     navigate(to);
   };
 
@@ -572,26 +581,47 @@ export default function Topbar({
                         <div className="cmd-student-meta">
                           <span className="cmd-student-id">{s.id}</span>
                           <div>
-                            <div className="cmd-student-name" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                            <div className="cmd-student-name" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                               <span>{s.name}</span>
                               {s.level && (
                                 <span className={`badge ${s.level === 'PG' ? 'badge-warning' : 'badge-info'}`}>{s.level}</span>
+                              )}
+                              {s.other_workspace && (
+                                <span className="badge badge-warning">In {s.other_workspace.toUpperCase()} Module</span>
                               )}
                             </div>
                             <div className="cmd-student-email">{s.email}</div>
                           </div>
                         </div>
                         <div className="cmd-student-actions">
-                          <button type="button" className="cmd-chip" onClick={() => go(`/statement?sid=${s.id}`)}>
-                            <FileText size={13} /> Statement
-                          </button>
-                          <button type="button" className="cmd-chip" onClick={() => go(`/scholarships?sid=${s.id}`)}>
-                            <Award size={13} /> Scholarships
-                          </button>
-                          {canWrite && (
-                            <button type="button" className="cmd-chip cmd-chip-primary" onClick={() => go(`/operations?sid=${s.id}`)}>
-                              <Calculator size={13} /> Post Tx
-                            </button>
+                          {s.other_workspace ? (
+                            canAccessWorkspace(s.other_workspace) ? (
+                              <button
+                                type="button"
+                                className="cmd-chip cmd-chip-primary"
+                                onClick={() => goOtherModule(s.other_workspace!, `/explorer?sid=${s.id}`)}
+                              >
+                                <ArrowRight size={13} /> Switch to {s.other_workspace.toUpperCase()} &amp; Open
+                              </button>
+                            ) : (
+                              <span className="text-muted" style={{ fontSize: '0.75rem' }}>
+                                No {s.other_workspace.toUpperCase()} access
+                              </span>
+                            )
+                          ) : (
+                            <>
+                              <button type="button" className="cmd-chip" onClick={() => go(`/statement?sid=${s.id}`)}>
+                                <FileText size={13} /> Statement
+                              </button>
+                              <button type="button" className="cmd-chip" onClick={() => go(`/scholarships?sid=${s.id}`)}>
+                                <Award size={13} /> Scholarships
+                              </button>
+                              {canWrite && (
+                                <button type="button" className="cmd-chip cmd-chip-primary" onClick={() => go(`/operations?sid=${s.id}`)}>
+                                  <Calculator size={13} /> Post Tx
+                                </button>
+                              )}
+                            </>
                           )}
                         </div>
                       </div>

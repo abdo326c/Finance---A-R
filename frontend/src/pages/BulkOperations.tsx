@@ -7,7 +7,7 @@ import { api, BULK_TIMEOUT_MS } from '../utils/api';
 import { useToast } from '../context/useToast';
 import { useLookups } from '../context/useLookups';
 import { downloadRowsAsExcel } from '../utils/exportExcel';
-import { getApiErrorMessage } from '../utils/apiError';
+import { getApiErrorMessage, getApiRejectedRows } from '../utils/apiError';
 import PageHeader from '../components/PageHeader';
 
 interface BulkResult {
@@ -44,6 +44,7 @@ export default function BulkOperations() {
   const [useActivePeriod, setUseActivePeriod] = useState(true);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<BulkResult | null>(null);
+  const [rejectedRows, setRejectedRows] = useState<Array<Record<string, unknown>>>([]);
   const [errorMsg, setErrorMsg] = useState('');
   const [activeTab, setActiveTab] = useState<'standard' | 'power-campus' | 'fawry-sync'>('standard');
 
@@ -72,6 +73,7 @@ export default function BulkOperations() {
     setLoading(true);
     setErrorMsg('');
     setResult(null);
+    setRejectedRows([]);
 
     const formData = new FormData();
     formData.append('b_type', bType);
@@ -92,6 +94,7 @@ export default function BulkOperations() {
     } catch (err: unknown) {
       const msg = getApiErrorMessage(err, 'An error occurred during upload.');
       setErrorMsg(msg);
+      setRejectedRows(getApiRejectedRows(err));
       toast.error(msg);
     } finally {
       setLoading(false);
@@ -248,6 +251,47 @@ export default function BulkOperations() {
                 <div className="alert-body">
                   <AlertTriangle size={18} />
                   <span>{errorMsg}</span>
+                </div>
+              </div>
+            )}
+
+            {rejectedRows.length > 0 && (
+              <div className="stack-md">
+                <div className="row-between">
+                  <h4 className="card-title text-danger" style={{ margin: 0 }}>
+                    <AlertTriangle size={17} /> Upload Rejected — Module Mismatch Report ({rejectedRows.length})
+                  </h4>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    onClick={() => downloadRowsAsExcel(rejectedRows, `Rejected_${bType.replace(/ /g, '_')}.xlsx`)}
+                  >
+                    <Download size={14} /> Download Rejection Report (.xlsx)
+                  </button>
+                </div>
+                <div className="table-wrapper">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>ID</th>
+                        <th>Name</th>
+                        <th>Error Reason</th>
+                        {rejectedRows.some(r => r['Other Module']) && <th>Other Module</th>}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rejectedRows.map((row, idx) => (
+                        <tr key={idx}>
+                          <td>{String(row.ID ?? row['Student ID'] ?? row.student_id ?? '')}</td>
+                          <td>{String(row.Name ?? row.name ?? '')}</td>
+                          <td className="text-danger" style={{ fontWeight: 600 }}>{String(row['Error Reason'] ?? row.reason ?? '')}</td>
+                          {rejectedRows.some(r => r['Other Module']) && (
+                            <td>{String(row['Other Module'] ?? '—')}</td>
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               </div>
             )}

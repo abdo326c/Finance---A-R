@@ -42,6 +42,7 @@ interface PendingPayment {
   /** False for BM deposits that can't be posted yet (see block_reason). */
   postable?: boolean;
   block_reason?: string | null;
+  module_status?: 'current' | 'both' | 'other' | 'unregistered';
   description?: string;
 }
 
@@ -139,6 +140,9 @@ export default function FawryLiveSync() {
   const [totalPendingAmount, setTotalPendingAmount] = useState(0);
   const [previewCurrency, setPreviewCurrency] = useState('EGP');
   const [unmatchedStudentCount, setUnmatchedStudentCount] = useState(0);
+  const [showOtherModule, setShowOtherModule] = useState(false);
+  const [hiddenOtherModuleCount, setHiddenOtherModuleCount] = useState(0);
+  const [otherWorkspace, setOtherWorkspace] = useState<string>('ug');
   const [selectedRefs, setSelectedRefs] = useState<Set<string>>(new Set());
 
   // Text filters are edited in `draft` and only sent when applied (Apply / Enter).
@@ -188,6 +192,7 @@ export default function FawryLiveSync() {
         source,
         settled_only: settledOnly,
         mapping,
+        include_other_module: showOtherModule,
         start_date: queryStartDate || null,
         end_date: queryEndDate || null,
         limit: applied.limit,
@@ -206,6 +211,8 @@ export default function FawryLiveSync() {
         connected: boolean;
         pending: PendingPayment[];
         already_synced_count: number;
+        hidden_other_module_count?: number;
+        other_workspace?: string;
         total_pending_amount: number;
         already_synced_refs?: string[];
         unmatched_refs?: string[];
@@ -227,6 +234,8 @@ export default function FawryLiveSync() {
       const rows = prevRes.data.pending || [];
       setPending(rows);
       setAlreadySyncedCount(prevRes.data.already_synced_count || 0);
+      setHiddenOtherModuleCount(prevRes.data.hidden_other_module_count || 0);
+      if (prevRes.data.other_workspace) setOtherWorkspace(prevRes.data.other_workspace);
       setTotalPendingAmount(prevRes.data.total_pending_amount || 0);
       setSelectedRefs(new Set(rows.filter(isPostable).map(r => r.reference_number)));
       setMigratedCount(prevRes.data.migrated_count || 0);
@@ -243,7 +252,7 @@ export default function FawryLiveSync() {
     } finally {
       if (loadAbortRef.current === controller) setLoadingPreview(false);
     }
-  }, [applied, queryEndDate, mapping, settledOnly, queryStartDate, source, toast]);
+  }, [applied, queryEndDate, mapping, settledOnly, showOtherModule, queryStartDate, source, toast]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -625,6 +634,16 @@ export default function FawryLiveSync() {
             <span className="badge badge-neutral">
               Pending Total: {money(totalPendingAmount)}{amountCurrency ? ` ${amountCurrency}` : ''}
             </span>
+            {(hiddenOtherModuleCount > 0 || showOtherModule) && (
+              <label className="checkbox-label" style={{ fontSize: '0.82rem', marginLeft: '4px' }}>
+                <input
+                  type="checkbox"
+                  checked={showOtherModule}
+                  onChange={e => setShowOtherModule(e.target.checked)}
+                />
+                Show {otherWorkspace.toUpperCase()}-only payments ({hiddenOtherModuleCount}, locked)
+              </label>
+            )}
           </div>
 
           <button
@@ -692,6 +711,11 @@ export default function FawryLiveSync() {
                     <td className="numeric">{p.payment_date || '—'}</td>
                     <td className="numeric">
                       {p.student_id ?? '—'}
+                      {p.module_status === 'both' && (
+                        <span className="badge badge-info fls-items-badge" title="Student is enrolled in both UG & PG — verify target module before posting">
+                          Both UG &amp; PG
+                        </span>
+                      )}
                       {p.block_reason && <span className="badge badge-warning fls-items-badge">{p.block_reason}</span>}
                     </td>
                     <td>{p.student_name}</td>
