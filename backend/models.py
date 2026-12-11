@@ -687,6 +687,88 @@ class TuitionPricePolicy(Base):
     updated_at    = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
 
+class PaymentPlan(Base):
+    __tablename__ = "payment_plans"
+    id                      = Column(Integer, primary_key=True, autoincrement=True)
+    name                    = Column(String, nullable=False)
+    term                    = Column(String, nullable=False)
+    academic_year           = Column(String, nullable=False)
+    is_active               = Column(Boolean, default=True, nullable=False)
+    tolerance_egp           = Column(Money, default=50.0, nullable=False)
+    tolerance_usd           = Column(Money, default=5.0, nullable=False)
+    late_fee_enabled        = Column(Boolean, default=False, nullable=False)
+    late_fee_type           = Column(String, default="fixed", nullable=False)   # "fixed" | "percent"
+    late_fee_amount_egp     = Column(Money, default=0.0, nullable=False)
+    late_fee_amount_usd     = Column(Money, default=0.0, nullable=False)
+    late_fee_percent        = Column(Float, default=0.0, nullable=False)
+    hold_enabled            = Column(Boolean, default=False, nullable=False)
+    hold_fee_enabled        = Column(Boolean, default=False, nullable=False)
+    hold_fee_amount_egp     = Column(Money, default=0.0, nullable=False)
+    hold_fee_amount_usd     = Column(Money, default=0.0, nullable=False)
+    exclude_sponsored       = Column(Boolean, default=True, nullable=False)
+    include_prior_arrears   = Column(Boolean, default=True, nullable=False)
+    notes                   = Column(String, nullable=True)
+    created_by              = Column(String, nullable=True)
+    created_at              = Column(DateTime, server_default=func.now())
+    updated_by              = Column(String, nullable=True)
+    updated_at              = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
+class PaymentPlanInstallment(Base):
+    __tablename__ = "payment_plan_installments"
+    id            = Column(Integer, primary_key=True, autoincrement=True)
+    plan_id       = Column(Integer, ForeignKey("payment_plans.id", ondelete="CASCADE"), nullable=False)
+    seq           = Column(Integer, nullable=False)
+    label         = Column(String, nullable=False)
+    percentage    = Column(Float, nullable=False)
+    due_date      = Column(Date, nullable=False)
+    grace_days    = Column(Integer, default=0, nullable=False)
+
+
+class StudentPaymentOverride(Base):
+    __tablename__ = "student_payment_overrides"
+    id                   = Column(Integer, primary_key=True, autoincrement=True)
+    plan_id              = Column(Integer, ForeignKey("payment_plans.id", ondelete="CASCADE"), nullable=False)
+    student_id           = Column(Integer, nullable=False)
+    installment_seq      = Column(Integer, nullable=True)   # NULL => applies to all installments / whole semester
+    custom_due_date      = Column(Date, nullable=True)
+    exempt_late_fee      = Column(Boolean, default=False, nullable=False)
+    exempt_hold          = Column(Boolean, default=False, nullable=False)
+    custom_schedule_json = Column(String, nullable=True)    # Optional JSON [{seq, label, percentage, due_date, grace_days}]
+    notes                = Column(String, nullable=True)
+    created_by           = Column(String, nullable=True)
+    created_at           = Column(DateTime, server_default=func.now())
+    updated_by           = Column(String, nullable=True)
+    updated_at           = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
+class PowerCampusHoldState(Base):
+    __tablename__ = "powercampus_hold_states"
+    student_id         = Column(Integer, primary_key=True)
+    is_held            = Column(Boolean, default=False, nullable=False)
+    hold_reason        = Column(String, nullable=True)
+    last_plan_id       = Column(Integer, nullable=True)
+    confirmed_by       = Column(String, nullable=True)
+    confirmed_at       = Column(DateTime, nullable=True)
+    released_by        = Column(String, nullable=True)
+    released_at        = Column(DateTime, nullable=True)
+
+
+class PaymentPlanFeeLog(Base):
+    __tablename__ = "payment_plan_fee_logs"
+    id              = Column(Integer, primary_key=True, autoincrement=True)
+    plan_id         = Column(Integer, ForeignKey("payment_plans.id", ondelete="CASCADE"), nullable=False)
+    student_id      = Column(Integer, nullable=False)
+    installment_seq = Column(Integer, nullable=False)
+    fee_kind        = Column(String, nullable=False)   # "late_fee" | "hold_fee"
+    amount          = Column(Money, nullable=False)
+    currency        = Column(String, default="EGP", nullable=False)
+    batch_id        = Column(String, nullable=False)
+    transaction_id  = Column(Integer, nullable=True)
+    applied_by      = Column(String, nullable=True)
+    applied_at      = Column(DateTime, server_default=func.now())
+
+
 # ── Indexes (performance) ─────────────────────
 Index("ix_tx_student",  Transaction.student_id)
 Index("ix_tx_batch",    Transaction.batch_id)
@@ -715,6 +797,11 @@ Index("ix_audit_created_at",    AuditLog.created_at)
 Index("ix_audit_user_action",   AuditLog.username, AuditLog.action)
 Index("ux_tuition_policy_yr_col_lvl_coh", TuitionPricePolicy.academic_year, TuitionPricePolicy.college, TuitionPricePolicy.level, TuitionPricePolicy.cohort, unique=True)
 Index("ix_tuition_policy_yr", TuitionPricePolicy.academic_year)
+Index("ux_payment_plan_term_yr", PaymentPlan.term, PaymentPlan.academic_year, unique=True)
+Index("ix_pp_inst_plan", PaymentPlanInstallment.plan_id, PaymentPlanInstallment.seq)
+Index("ux_student_override_plan_sid", StudentPaymentOverride.plan_id, StudentPaymentOverride.student_id, unique=True)
+Index("ux_pp_fee_unique", PaymentPlanFeeLog.plan_id, PaymentPlanFeeLog.student_id, PaymentPlanFeeLog.installment_seq, PaymentPlanFeeLog.fee_kind, unique=True)
+Index("ix_pp_fee_batch", PaymentPlanFeeLog.batch_id)
 
 
 # ── Schema migrations & init ──────────────────

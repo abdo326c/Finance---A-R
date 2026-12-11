@@ -21,10 +21,11 @@ import {
   Wallet,
 } from 'lucide-react';
 import './Dashboard.css';
-import { cachedGet } from '../utils/api';
+import { api, cachedGet } from '../utils/api';
 import { useLookups } from '../context/useLookups';
 import { useToast } from '../context/useToast';
 import { getApiErrorMessage } from '../utils/apiError';
+import { WORKSPACE_CHANGE_EVENT } from '../utils/workspace';
 import PageHeader from '../components/PageHeader';
 
 interface StandingBucket {
@@ -170,6 +171,33 @@ export default function Dashboard() {
   const { toast } = useToast();
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [ppAlarms, setPpAlarms] = useState<{ apply_hold_count: number; remove_hold_count: number }>({
+    apply_hold_count: 0,
+    remove_hold_count: 0,
+  });
+
+  useEffect(() => {
+    let active = true;
+    const loadAlarms = () => {
+      Promise.resolve(api.get<{ apply_hold_count?: number; remove_hold_count?: number }>('/api/payment-plans/alarms/summary'))
+        .then((res) => {
+          if (!active || !res?.data) return;
+          setPpAlarms({
+            apply_hold_count: Number(res.data.apply_hold_count || 0),
+            remove_hold_count: Number(res.data.remove_hold_count || 0),
+          });
+        })
+        .catch(() => {});
+    };
+    loadAlarms();
+    window.addEventListener('ar-payment-plan-alarms-refresh', loadAlarms);
+    window.addEventListener(WORKSPACE_CHANGE_EVENT, loadAlarms);
+    return () => {
+      active = false;
+      window.removeEventListener('ar-payment-plan-alarms-refresh', loadAlarms);
+      window.removeEventListener(WORKSPACE_CHANGE_EVENT, loadAlarms);
+    };
+  }, []);
 
   const defaultTerm = lookups.active_term || 'All Terms';
   const defaultYear = lookups.active_tx_year ? String(lookups.active_tx_year) : 'All Years';
@@ -427,6 +455,34 @@ export default function Dashboard() {
         </div>
       ) : data ? (
         <div className="dash-stack">
+          {(ppAlarms.apply_hold_count > 0 || ppAlarms.remove_hold_count > 0) && (
+            <div
+              className="card"
+              style={{
+                padding: '0.72rem 1rem',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '0.75rem',
+                flexWrap: 'wrap',
+                borderColor: ppAlarms.apply_hold_count > 0 ? 'var(--danger-border)' : 'var(--success-border)',
+                background: ppAlarms.apply_hold_count > 0 ? 'var(--danger-bg)' : 'var(--success-bg)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', fontSize: '0.84rem' }}>
+                <CalendarClock size={17} />
+                <span>
+                  <strong>PowerCampus Hold Action Required:</strong>{' '}
+                  {ppAlarms.apply_hold_count > 0 && `${ppAlarms.apply_hold_count} student(s) overdue — Apply Hold`}
+                  {ppAlarms.apply_hold_count > 0 && ppAlarms.remove_hold_count > 0 && ' · '}
+                  {ppAlarms.remove_hold_count > 0 && `${ppAlarms.remove_hold_count} student(s) paid — Remove Hold`}
+                </span>
+              </div>
+              <Link to="/payment-plans" className="btn btn-primary btn-sm">
+                Open PowerCampus Queue
+              </Link>
+            </div>
+          )}
           {/* 1. Executive KPI Strip */}
           <div className="dash-kpi-strip">
             <div className="stat-card dash-kpi-card">

@@ -6,7 +6,7 @@ from fastapi.responses import Response
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
-from models import get_db, Transaction, DeletedBatchLog, PaymentLink, write_audit, Student, StudentScholarship
+from models import get_db, Transaction, DeletedBatchLog, PaymentLink, PaymentPlanFeeLog, write_audit, Student, StudentScholarship
 from linked_payments import LINKED_PAYMENT_TYPE, get_linked_payments, query_links, resolve_links
 from api.auth import require_accountant, require_admin
 import fawry_bridge
@@ -164,6 +164,8 @@ def delete_batch(
         db.query(Transaction).filter(Transaction.batch_id == batch_id).delete()
         # Unlinks the Fawry payments; the payments themselves stay in Fawry.
         db.query(PaymentLink).filter(PaymentLink.batch_id == batch_id).delete()
+        # Clear any Payment Plan fee dedup records tied to this batch so reversed fees can be re-evaluated if needed
+        db.query(PaymentPlanFeeLog).filter(PaymentPlanFeeLog.batch_id == batch_id).delete()
         
         # Safely deactivate any student scholarships that were created/activated by this batch
         db.query(StudentScholarship).filter(
