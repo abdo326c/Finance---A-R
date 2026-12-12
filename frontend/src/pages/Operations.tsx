@@ -1,12 +1,13 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Send, UserCheck, AlertTriangle, ShieldCheck, Info, Receipt, CreditCard, RefreshCw, X, ArrowRight } from 'lucide-react';
+import { Send, UserCheck, AlertTriangle, ShieldCheck, Info, Receipt, CreditCard, RefreshCw, X, ArrowRight, Paperclip } from 'lucide-react';
 import './Operations.css';
 import { api } from '../utils/api';
 import { useLookups } from '../context/useLookups';
 import { useToast } from '../context/useToast';
 import { isEditorOrAdmin } from '../utils/auth';
 import { getApiErrorMessage } from '../utils/apiError';
+import { ATTACHMENT_ACCEPT, formatAttachmentBytes, uploadStudentAttachment, validateAttachmentFile } from '../utils/attachments';
 import { canAccessWorkspace, setActiveWorkspace, type WorkspaceId } from '../utils/workspace';
 import StudentAutocomplete from '../components/StudentAutocomplete';
 import PageHeader from '../components/PageHeader';
@@ -37,6 +38,12 @@ interface StudentPreview {
 const TX_TYPES = ["Payment Receipt", "Invoice", "Credit Hours Adjustment", "Other Fees", "General Adjustment"];
 // Entry types whose currency the user picks; tuition-derived entries follow the student's tuition currency.
 const CURRENCY_PICK_TYPES = ["Payment Receipt", "Other Fees", "General Adjustment"];
+
+function attachmentCategoryForAction(action: string): string {
+  if (action === 'Invoice' || action === 'Credit Hours Adjustment') return 'Invoice';
+  if (action === 'Payment Receipt') return 'Payment Receipt';
+  return 'Other';
+}
 
 export default function Operations() {
   const [searchParams] = useSearchParams();
@@ -74,6 +81,8 @@ export default function Operations() {
   
   const [internalNote, setInternalNote] = useState('');
   const [currency, setCurrency] = useState<'EGP' | 'USD'>('EGP');
+  const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
+  const attachmentInputRef = useRef<HTMLInputElement | null>(null);
   
   // Preview
   const [preview, setPreview] = useState<StudentPreview | null>(null);
@@ -172,16 +181,36 @@ export default function Operations() {
         currency: CURRENCY_PICK_TYPES.includes(action) ? currency : undefined,
       };
       
-      const res = await api.post('/api/operations/transaction', payload);
-      
-      toast.success(res.data.message);
-      setFlashMsg({ type: 'success', text: res.data.message });
+      const res = await api.post<{ message: string; reference_no?: string | null }>('/api/operations/transaction', payload);
+
+      if (attachmentFile) {
+        try {
+          await uploadStudentAttachment({
+            studentId,
+            file: attachmentFile,
+            category: attachmentCategoryForAction(action),
+            referenceNo: res.data?.reference_no,
+            notes: description.trim() || internalNote.trim() || `${action} — ${term} ${year}`,
+          });
+          toast.success(`${res.data.message} (Attachment saved)`);
+          setFlashMsg({ type: 'success', text: `${res.data.message} (Attachment saved)` });
+        } catch (attErr: unknown) {
+          toast.success(res.data.message);
+          toast.warning(`Transaction posted, but attachment upload failed: ${getApiErrorMessage(attErr, 'Upload error')}`);
+          setFlashMsg({ type: 'success', text: res.data.message });
+        }
+      } else {
+        toast.success(res.data.message);
+        setFlashMsg({ type: 'success', text: res.data.message });
+      }
       setAmountPaid('');
       setRegHours('');
       setHoursDelta('');
       setDebit('');
       setCredit('');
       setFeeAmount('');
+      setAttachmentFile(null);
+      if (attachmentInputRef.current) attachmentInputRef.current.value = '';
       
     } catch (err: unknown) {
       const msg = getApiErrorMessage(err, "An error occurred while posting the transaction.");
@@ -517,6 +546,54 @@ export default function Operations() {
               <div className="form-group">
                 <label>Internal Note (Optional)</label>
                 <input type="text" value={internalNote} onChange={e => setInternalNote(e.target.value)} placeholder="Will not be printed on student statements" />
+              </div>
+
+              <div className="form-group">
+                <label htmlFor="ops-attachment-file">Supporting Document / Attachment (Optional)</label>
+                <div className="row-gap" style={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                  <input
+                    ref={attachmentInputRef}
+                    id="ops-attachment-file"
+                    type="file"
+                    accept={ATTACHMENT_ACCEPT}
+                    style={{ display: 'none' }}
+                    onChange={(e) => {
+                      const picked = e.target.files?.[0];
+                      if (!picked) return;
+                      const err = validateAttachmentFile(picked);
+                      if (err) {
+                        toast.warning(err);
+                        e.target.value = '';
+                        return;
+                      }
+                      setAttachmentFile(picked);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    onClick={() => attachmentInputRef.current?.click()}
+                  >
+                    <Paperclip size={14} /> {attachmentFile ? 'Change Document' : 'Attach PDF / Image'}
+                  </button>
+                  {attachmentFile && (
+                    <span className="row-gap" style={{ gap: '6px', fontSize: '0.84rem' }}>
+                      <strong>{attachmentFile.name}</strong>
+                      <span className="text-muted numeric">({formatAttachmentBytes(attachmentFile.size)})</span>
+                      <button
+                        type="button"
+                        className="btn-icon"
+                        title="Remove attachment"
+                        onClick={() => {
+                          setAttachmentFile(null);
+                          if (attachmentInputRef.current) attachmentInputRef.current.value = '';
+                        }}
+                      >
+                        <X size={14} />
+                      </button>
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
 

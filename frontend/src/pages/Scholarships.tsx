@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import axios from 'axios';
 import { useSearchParams } from 'react-router-dom';
-import { GraduationCap, Search, Plus, RefreshCw, Download, AlertTriangle, Info, Save, XCircle, Upload, Copy } from 'lucide-react';
+import { GraduationCap, Search, Plus, RefreshCw, Download, AlertTriangle, Info, Save, XCircle, Upload, Copy, Paperclip, X } from 'lucide-react';
 import './Scholarships.css';
 import { api } from '../utils/api';
 import { useLookups } from '../context/useLookups';
@@ -9,6 +9,7 @@ import { useToast } from '../context/useToast';
 import { isEditorOrAdmin } from '../utils/auth';
 import { downloadRowsAsExcel } from '../utils/exportExcel';
 import { getApiErrorMessage } from '../utils/apiError';
+import { ATTACHMENT_ACCEPT, formatAttachmentBytes, uploadStudentAttachment, validateAttachmentFile } from '../utils/attachments';
 import StudentAutocomplete from '../components/StudentAutocomplete';
 import PageHeader from '../components/PageHeader';
 
@@ -317,6 +318,8 @@ function AssignTab({ lookups, initialSid = '', showFlash }: TabProps) {
   const [percentage, setPercentage] = useState<number>(0);
   const [note, setNote] = useState('');
   const [siblingId, setSiblingId] = useState('');
+  const [memoFile, setMemoFile] = useState<File | null>(null);
+  const memoInputRef = useRef<HTMLInputElement | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const schTypes = lookups?.scholarships ? Object.keys(lookups.scholarships) : [];
@@ -327,7 +330,7 @@ function AssignTab({ lookups, initialSid = '', showFlash }: TabProps) {
 
     setSubmitting(true);
     try {
-      await api.post('/api/scholarships', {
+      const res = await api.post<{ message: string; reference_no?: string | null }>('/api/scholarships', {
         student_id: Number(studentId),
         scholarship_type_id: lookups.scholarships[schType],
         percentage: Number(percentage),
@@ -336,11 +339,29 @@ function AssignTab({ lookups, initialSid = '', showFlash }: TabProps) {
         internal_note: note,
         sibling_id: siblingId ? Number(siblingId) : null
       });
-      showFlash('Scholarship assigned successfully!', 'success');
+      if (memoFile) {
+        const memoNote = `${schType} (${percentage}%) — ${term} ${year}${note.trim() ? ` · ${note.trim()}` : ''}`;
+        try {
+          await uploadStudentAttachment({
+            studentId,
+            file: memoFile,
+            category: 'Scholarship',
+            referenceNo: res.data?.reference_no,
+            notes: memoNote,
+          });
+          showFlash('Scholarship assigned and memo attached!', 'success');
+        } catch (attErr: unknown) {
+          showFlash(`Scholarship assigned, but memo upload failed: ${getApiErrorMessage(attErr, 'Upload error')}`, 'error');
+        }
+      } else {
+        showFlash('Scholarship assigned successfully!', 'success');
+      }
       setStudentId('');
       setPercentage(0);
       setNote('');
       setSiblingId('');
+      setMemoFile(null);
+      if (memoInputRef.current) memoInputRef.current.value = '';
     } catch (err: unknown) {
       showFlash(getApiErrorMessage(err, 'Failed to assign scholarship'), 'error');
     } finally {
@@ -392,6 +413,54 @@ function AssignTab({ lookups, initialSid = '', showFlash }: TabProps) {
         <div className="form-group">
           <label>Internal Note (Hidden from PDF)</label>
           <input type="text" placeholder="e.g. Approved by Dean on May 2026" value={note} onChange={e => setNote(e.target.value)} />
+        </div>
+
+        <div className="form-group">
+          <label htmlFor="sch-memo-file">Scholarship Memo / Attachment (Optional)</label>
+          <div className="row-gap" style={{ alignItems: 'center', flexWrap: 'wrap' }}>
+            <input
+              ref={memoInputRef}
+              id="sch-memo-file"
+              type="file"
+              accept={ATTACHMENT_ACCEPT}
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const picked = e.target.files?.[0];
+                if (!picked) return;
+                const err = validateAttachmentFile(picked);
+                if (err) {
+                  showFlash(err, 'error');
+                  e.target.value = '';
+                  return;
+                }
+                setMemoFile(picked);
+              }}
+            />
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={() => memoInputRef.current?.click()}
+            >
+              <Paperclip size={14} /> {memoFile ? 'Change Memo' : 'Attach Memo (PDF / Image)'}
+            </button>
+            {memoFile && (
+              <span className="row-gap" style={{ gap: '6px', fontSize: '0.84rem' }}>
+                <strong>{memoFile.name}</strong>
+                <span className="text-muted numeric">({formatAttachmentBytes(memoFile.size)})</span>
+                <button
+                  type="button"
+                  className="btn-icon"
+                  title="Remove attachment"
+                  onClick={() => {
+                    setMemoFile(null);
+                    if (memoInputRef.current) memoInputRef.current.value = '';
+                  }}
+                >
+                  <X size={14} />
+                </button>
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="form-actions">

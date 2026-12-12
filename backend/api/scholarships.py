@@ -121,6 +121,7 @@ def add_scholarship(req: AddScholarshipRequest, current_user = Depends(require_e
         academic_year=req.academic_year
     ).scalar()
     
+    retro_ref = None
     if still_active:
         seq = next_ref_block(db, 1)
         r_tx = get_retroactive_scholarship_tx(
@@ -131,11 +132,16 @@ def add_scholarship(req: AddScholarshipRequest, current_user = Depends(require_e
         if r_tx:
             fawry_bridge.assert_periods_unlocked([r_tx.entry_date])
             db.add(r_tx)
+            retro_ref = r_tx.reference_no
             
     write_audit(db, current_user.username, "ADD_SCHOLARSHIP", f"student_id={req.student_id}", f"{st_type.name} {req.percentage}% {req.term} {req.academic_year}")
     db.commit()
     
-    return {"message": "Scholarship added successfully"}
+    return {
+        "message": "Scholarship added successfully",
+        "reference_no": retro_ref,
+        "scholarship_name": st_type.name,
+    }
 
 @router.put("/{sch_id}")
 def update_scholarship(sch_id: int, req: UpdateScholarshipRequest, current_user = Depends(require_editor), db: Session = Depends(get_db)):

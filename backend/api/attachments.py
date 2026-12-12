@@ -24,6 +24,7 @@ router = APIRouter()
 MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 10 MB
 
 ALLOWED_CATEGORIES = (
+    "Profile Document",
     "Invoice",
     "Payment Receipt",
     "Scholarship",
@@ -86,7 +87,7 @@ def list_student_attachments(
 async def upload_student_attachment(
     student_id: int,
     file: UploadFile = File(...),
-    category: str = Form("Other"),
+    category: str = Form("Profile Document"),
     reference_no: Optional[str] = Form(None),
     notes: Optional[str] = Form(None),
     current_user=Depends(require_editor),
@@ -98,7 +99,7 @@ async def upload_student_attachment(
             detail="Cloudflare R2 attachment storage is not configured on this server.",
         )
 
-    clean_category = str(category or "Other").strip() or "Other"
+    clean_category = str(category or "Profile Document").strip() or "Profile Document"
     if clean_category not in _ALLOWED_CATEGORY_SET:
         raise HTTPException(
             status_code=400,

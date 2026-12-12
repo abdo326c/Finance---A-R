@@ -10,8 +10,14 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { api, BULK_TIMEOUT_MS } from '../utils/api';
+import { api } from '../utils/api';
 import { getApiErrorMessage } from '../utils/apiError';
+import {
+  ATTACHMENT_ACCEPT,
+  formatAttachmentBytes,
+  uploadStudentAttachment,
+  validateAttachmentFile,
+} from '../utils/attachments';
 import { useToast } from '../context/useToast';
 import './StudentAttachments.css';
 
@@ -28,10 +34,6 @@ export interface StudentAttachmentItem {
   created_at: string | null;
 }
 
-interface StudentAttachmentUploadResponse extends StudentAttachmentItem {
-  original_size_bytes?: number;
-}
-
 interface AttachmentListResponse {
   configured: boolean;
   items: StudentAttachmentItem[];
@@ -45,23 +47,14 @@ interface StudentAttachmentsProps {
 }
 
 const CATEGORIES = [
+  'Profile Document',
+  'Scholarship',
   'Invoice',
   'Payment Receipt',
-  'Scholarship',
   'Clearance',
   'ID / Document',
   'Other',
 ] as const;
-
-const MAX_FILE_BYTES = 10 * 1024 * 1024;
-const ALLOWED_EXT_RE = /\.(pdf|jpe?g|png|webp)$/i;
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
 
 function formatDate(raw: string | null): string {
   if (!raw) return '—';
@@ -82,8 +75,6 @@ export default function StudentAttachments({ studentId, canEdit, onCountChange }
 
   // Upload form state
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [category, setCategory] = useState<string>('Invoice');
-  const [referenceNo, setReferenceNo] = useState('');
   const [notes, setNotes] = useState('');
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -122,7 +113,6 @@ export default function StudentAttachments({ studentId, canEdit, onCountChange }
   useEffect(() => {
     setFilterCategory('All');
     setSelectedFile(null);
-    setReferenceNo('');
     setNotes('');
     void loadAttachments();
   }, [studentId, loadAttachments]);
@@ -139,16 +129,9 @@ export default function StudentAttachments({ studentId, canEdit, onCountChange }
 
   const validateAndPickFile = (file: File | undefined | null) => {
     if (!file) return;
-    if (!ALLOWED_EXT_RE.test(file.name)) {
-      toast.warning('Unsupported file type. Please choose a PDF, JPG, PNG, or WebP file.');
-      return;
-    }
-    if (file.size <= 0) {
-      toast.warning('Selected file is empty.');
-      return;
-    }
-    if (file.size > MAX_FILE_BYTES) {
-      toast.warning('File exceeds the 10 MB maximum upload limit.');
+    const err = validateAttachmentFile(file);
+    if (err) {
+      toast.warning(err);
       return;
     }
     setSelectedFile(file);
@@ -160,28 +143,23 @@ export default function StudentAttachments({ studentId, canEdit, onCountChange }
       toast.warning('Please select a file to upload.');
       return;
     }
-    const formData = new FormData();
-    formData.append('file', selectedFile);
-    formData.append('category', category);
-    if (referenceNo.trim()) formData.append('reference_no', referenceNo.trim());
-    if (notes.trim()) formData.append('notes', notes.trim());
 
     try {
       setUploading(true);
-      const res = await api.post<StudentAttachmentUploadResponse>(
-        `/api/attachments/student/${studentId}`,
-        formData,
-        { timeout: BULK_TIMEOUT_MS }
-      );
-      const orig = res.data.original_size_bytes;
-      const saved = res.data.size_bytes;
+      const data = await uploadStudentAttachment({
+        studentId,
+        file: selectedFile,
+        category: 'Profile Document',
+        notes,
+      });
+      const orig = data.original_size_bytes;
+      const saved = data.size_bytes;
       if (orig && saved && orig > saved) {
-        toast.success(`Uploaded ${selectedFile.name} (compressed from ${formatBytes(orig)} to ${formatBytes(saved)})`);
+        toast.success(`Uploaded ${selectedFile.name} (compressed from ${formatAttachmentBytes(orig)} to ${formatAttachmentBytes(saved)})`);
       } else {
         toast.success(`Uploaded ${selectedFile.name}`);
       }
       setSelectedFile(null);
-      setReferenceNo('');
       setNotes('');
       if (fileInputRef.current) fileInputRef.current.value = '';
       await loadAttachments();
@@ -314,7 +292,7 @@ export default function StudentAttachments({ studentId, canEdit, onCountChange }
             <input
               ref={fileInputRef}
               type="file"
-              accept=".pdf,.jpg,.jpeg,.png,.webp"
+              accept={ATTACHMENT_ACCEPT}
               style={{ display: 'none' }}
               onChange={(e) => validateAndPickFile(e.target.files?.[0])}
             />
@@ -322,7 +300,7 @@ export default function StudentAttachments({ studentId, canEdit, onCountChange }
               <div className="att-selected-file">
                 <Paperclip size={16} />
                 <strong>{selectedFile.name}</strong>
-                <span className="text-muted numeric">({formatBytes(selectedFile.size)})</span>
+                <span className="text-muted numeric">({formatAttachmentBytes(selectedFile.size)})</span>
                 <button
                   type="button"
                   className="btn-ghost btn-sm"
@@ -339,44 +317,19 @@ export default function StudentAttachments({ studentId, canEdit, onCountChange }
               <div className="att-dropzone-prompt">
                 <Upload size={18} />
                 <span>
-                  Drag &amp; drop an invoice or receipt here, or <strong>browse files</strong>
+                  Drag &amp; drop a student document here, or <strong>browse files</strong>
                 </span>
               </div>
             )}
           </div>
 
           <div className="att-form-grid">
-            <div className="form-group">
-              <label htmlFor={`att-cat-${studentId}`}>Category</label>
-              <select
-                id={`att-cat-${studentId}`}
-                value={category}
-                onChange={(e) => setCategory(e.target.value)}
-              >
-                {CATEGORIES.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="form-group">
-              <label htmlFor={`att-ref-${studentId}`}>Reference No (Optional)</label>
-              <input
-                id={`att-ref-${studentId}`}
-                type="text"
-                placeholder="e.g. INV-003064 or PAY-012605"
-                value={referenceNo}
-                onChange={(e) => setReferenceNo(e.target.value)}
-                maxLength={64}
-              />
-            </div>
             <div className="form-group att-notes-field">
-              <label htmlFor={`att-notes-${studentId}`}>Notes (Optional)</label>
+              <label htmlFor={`att-notes-${studentId}`}>Document Description / Notes (Optional)</label>
               <input
                 id={`att-notes-${studentId}`}
                 type="text"
-                placeholder="Bank deposit slip, clearance form..."
+                placeholder="e.g. National ID copy, clearance letter, medical excuse..."
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 maxLength={500}
@@ -404,7 +357,7 @@ export default function StudentAttachments({ studentId, canEdit, onCountChange }
             </div>
             <div className="telemetry-metric">
               <span className="telemetry-label">Storage Used</span>
-              <span className="telemetry-value numeric">{formatBytes(totalBytes)}</span>
+              <span className="telemetry-value numeric">{formatAttachmentBytes(totalBytes)}</span>
             </div>
           </div>
           {presentCategories.length > 2 && (
@@ -472,7 +425,7 @@ export default function StudentAttachments({ studentId, canEdit, onCountChange }
                         )}
                       </td>
                       <td className="att-notes-cell">{item.notes || '—'}</td>
-                      <td className="num-col numeric">{formatBytes(item.size_bytes)}</td>
+                      <td className="num-col numeric">{formatAttachmentBytes(item.size_bytes)}</td>
                       <td>
                         <div>{formatDate(item.created_at)}</div>
                         {item.uploaded_by && (

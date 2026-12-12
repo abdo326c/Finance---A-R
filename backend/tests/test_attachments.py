@@ -515,6 +515,20 @@ class StudentAttachmentsTests(unittest.TestCase):
         self.assertEqual(legacy_dl.status_code, 200)
         self.assertEqual(legacy_dl.content, legacy_pdf)
 
+    def test_upload_defaults_to_profile_document_when_category_omitted(self):
+        pdf_bytes = b"%PDF-1.4\n%%EOF\n"
+        up = self.client.post(
+            "/api/attachments/student/18270065",
+            headers=self._headers(self.editor_token),
+            data={"notes": "Medical excuse letter"},
+            files={"file": ("medical_excuse.pdf", pdf_bytes, "application/pdf")},
+        )
+        self.assertEqual(up.status_code, 201, up.text)
+        body = up.json()
+        self.assertEqual(body["category"], "Profile Document")
+        self.assertEqual(body["notes"], "Medical excuse letter")
+        self.assertIsNone(body["reference_no"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -150,4 +150,27 @@ describe('Operations posting form', () => {
     await submit();
     expect(postedPayloads()).toHaveLength(0);
   });
+
+  it('uploads an invoice supporting document with the posted reference_no', async () => {
+    apiPost
+      .mockResolvedValueOnce({ data: { message: 'Posted INV-000123 for Test Student!', reference_no: 'INV-000123' } })
+      .mockResolvedValueOnce({ data: { id: 10, size_bytes: 120 } });
+
+    await setup('Invoice');
+    change('Registered Credit Hours', '6');
+
+    const fileInput = document.getElementById('ops-attachment-file') as HTMLInputElement;
+    const pdfFile = new File(['%PDF-1.4\n%%EOF\n'], 'invoice_memo.pdf', { type: 'application/pdf' });
+    fireEvent.change(fileInput, { target: { files: [pdfFile] } });
+
+    await submit();
+
+    expect(postedPayloads()).toHaveLength(1);
+    const attCall = apiPost.mock.calls.find(([url]) => url === `/api/attachments/student/${SID}`);
+    expect(attCall).toBeDefined();
+    const form = attCall![1] as FormData;
+    expect(form.get('category')).toBe('Invoice');
+    expect(form.get('reference_no')).toBe('INV-000123');
+    expect(form.get('file')).toBe(pdfFile);
+  });
 });

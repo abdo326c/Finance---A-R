@@ -386,4 +386,7 @@ def process_transaction(
         raise HTTPException(status_code=500, detail="Database Integrity Error: Reference Number conflict.")
         
     suffix = f" + {len(extra_txs)} auto-discount(s)" if extra_txs else ""
-    return {"message": f"Posted {new_tx.reference_no} for {student.name}{suffix}!"}
+    return {
+        "message": f"Posted {new_tx.reference_no} for {student.name}{suffix}!",
+        "reference_no": new_tx.reference_no,
+    }
