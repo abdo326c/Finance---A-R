@@ -119,6 +119,7 @@ def create_landscape_pdf(
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.pdfgen import canvas as pdf_canvas
     from reportlab.platypus import (
+        CondPageBreak,
         HRFlowable,
         Paragraph,
         SimpleDocTemplate,
@@ -299,7 +300,7 @@ def create_landscape_pdf(
     module_label = "Postgraduate (PG) Accounts Receivable" if is_pg else "Undergraduate (UG) Accounts Receivable"
     left_hdr = [
         Paragraph("FINANCE DEPARTMENT", kicker_st),
-        Paragraph("Official Student Statement of Account", title_st),
+        Paragraph("Student Statement of Account", title_st),
         Paragraph(f"{module_label}  &middot;  Tuition &amp; Fee Ledger", sub_st),
     ]
 
@@ -542,12 +543,15 @@ def create_landscape_pdf(
             ("LEFTPADDING", (0, 0), (-1, -1), 7),
             ("RIGHTPADDING", (0, 0), (-1, -1), 7),
         ]))
+        story.append(CondPageBreak(65))
         story.append(Paragraph("Semester Summary Breakdown", sec_title_st))
         story.append(Spacer(1, 4))
         story.append(sem_tbl)
         story.append(Spacer(1, 7))
 
     # ── 5. Detailed Transaction Ledger (per-currency sections + running balance) ──
+    min_ledger_h = 140 if (groups and len(groups[0][1]) <= 1) else 115
+    story.append(CondPageBreak(min_ledger_h))
     story.append(Paragraph("Detailed Transaction Ledger", sec_title_st))
     story.append(Spacer(1, 4))
 
@@ -634,8 +638,12 @@ def create_landscape_pdf(
             "", "", "", "", "", "",
             Paragraph(f"<b>{_format_balance_str(bal, cur)}</b>", ParagraphStyle(f"BalR_{cur}", parent=cell_right, fontName="Helvetica-Bold", fontSize=9.2, textColor=colors.HexColor(bal_clr))),
         ])
-        keep_start = sec_idx if len(group) <= 8 else block_tail
-        keep_together.append((keep_start, len(table_data) - 1))
+        closing_idx = len(table_data) - 1
+        if len(group) <= 1:
+            keep_together.append((sec_idx, closing_idx))
+        else:
+            keep_together.append((sec_idx, sec_idx + 1))
+            keep_together.append((block_tail, closing_idx))
 
     ledger_tbl = Table(table_data, colWidths=col_widths, repeatRows=1)
     t_style: list[Any] = [
