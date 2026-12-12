@@ -82,3 +82,20 @@ This guide covers the zero-cost deployment stack for the Finance A/R system usin
 - Requests that use the cookie must also send `X-AR-Client: 1` (the app always does). Another site can't add that header without a CORS preflight, which the API refuses.
 - Bulk uploads, PowerCampus, Fawry Live Sync, recalculation and the registration upload fetch a 10-minute ticket from `/api/auth/direct-ticket` and send it as a Bearer token straight to Cloud Run.
 - Before the first deploy, try it on a Vercel **preview** deployment: sign in, open a few pages, run one bulk upload, and sign out.
+
+---
+
+## Step 4: Student Attachments (Cloudflare R2 — Free 10 GB)
+
+Student profile attachments (invoices, payment receipts, scholarships, clearance forms) are stored as private objects in **Cloudflare R2** (10 GB free storage + \$0 egress), while Turso stores only lightweight metadata rows.
+
+1. In the **Cloudflare Dashboard**, open **R2 Object Storage** and create a **private** bucket (for example, `finance-ar-attachments`).
+2. On the R2 overview page, click **Manage R2 API Tokens** -> **Create API token**:
+   - **Permissions:** `Object Read & Write`
+   - **Specify bucket(s):** Apply only to `finance-ar-attachments`
+   - Copy the **Access Key ID**, **Secret Access Key**, and your Cloudflare **Account ID**.
+3. Add these environment variables to your Cloud Run service (**Edit & deploy new revision**) and local `backend/.env`:
+   - `R2_ACCOUNT_ID` = *(your Cloudflare Account ID)*
+   - `R2_ACCESS_KEY_ID` = *(your R2 Access Key ID)*
+   - `R2_SECRET_ACCESS_KEY` = *(your R2 Secret Access Key)*
+   - `R2_BUCKET_NAME` = `finance-ar-attachments`

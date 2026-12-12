@@ -15,6 +15,7 @@ load_dotenv()
 
 from api import (  # noqa: E402
     admin,
+    attachments,
     auth,
     batches,
     bulk,
@@ -166,6 +167,7 @@ app.include_router(explorer.router, prefix="/api/explorer", tags=["explorer"])
 app.include_router(payment_plans.router, prefix="/api/payment-plans", tags=["payment-plans"])
 app.include_router(fawry_sync.router, prefix="/api/fawry-sync", tags=["fawry-sync"])
 app.include_router(sponsors.router, prefix="/api/sponsors", tags=["sponsors"])
+app.include_router(attachments.router, prefix="/api/attachments", tags=["attachments"])
 
 
 @app.get("/")

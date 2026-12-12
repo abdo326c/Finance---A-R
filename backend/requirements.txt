@@ -16,3 +16,5 @@ python-json-logger
 requests
 slowapi
 sqlalchemy-libsql
+boto3
+Pillow

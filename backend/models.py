@@ -770,6 +770,21 @@ class PaymentPlanFeeLog(Base):
     applied_at      = Column(DateTime, server_default=func.now())
 
 
+class StudentAttachment(Base):
+    __tablename__ = "student_attachments"
+    id                = Column(Integer, primary_key=True, autoincrement=True)
+    student_id        = Column(Integer, nullable=False)
+    category          = Column(String(40), nullable=False, default="Other")
+    reference_no      = Column(String(64), nullable=True)
+    original_filename = Column(String(255), nullable=False)
+    content_type      = Column(String(120), nullable=False)
+    size_bytes        = Column(Integer, nullable=False)
+    storage_key       = Column(String(512), nullable=False, unique=True)
+    notes             = Column(String(500), nullable=True)
+    uploaded_by       = Column(String(120), nullable=True)
+    created_at        = Column(DateTime, server_default=func.now())
+
+
 # ── Indexes (performance) ─────────────────────
 Index("ix_tx_student",  Transaction.student_id)
 Index("ix_tx_batch",    Transaction.batch_id)
@@ -803,6 +818,8 @@ Index("ix_pp_inst_plan", PaymentPlanInstallment.plan_id, PaymentPlanInstallment.
 Index("ux_student_override_plan_sid", StudentPaymentOverride.plan_id, StudentPaymentOverride.student_id, unique=True)
 Index("ux_pp_fee_unique", PaymentPlanFeeLog.plan_id, PaymentPlanFeeLog.student_id, PaymentPlanFeeLog.installment_seq, PaymentPlanFeeLog.fee_kind, unique=True)
 Index("ix_pp_fee_batch", PaymentPlanFeeLog.batch_id)
+Index("ix_attach_student_created", StudentAttachment.student_id, StudentAttachment.created_at)
+Index("ix_attach_student_ref", StudentAttachment.student_id, StudentAttachment.reference_no)
 
 
 # ── Schema migrations & init ──────────────────

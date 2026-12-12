@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import axios from 'axios';
 import { Link, useSearchParams } from 'react-router-dom';
-import { ArrowUpRight, Search, Download, FileText, Mail, Phone, Globe, GraduationCap, ShieldAlert, Award } from 'lucide-react';
+import { ArrowUpRight, Search, Download, FileText, Mail, Phone, Globe, GraduationCap, ShieldAlert, Award, Paperclip } from 'lucide-react';
 import './StudentStatement.css';
 import { api } from '../utils/api';
 import { useLookups } from '../context/useLookups';
@@ -272,9 +272,14 @@ export default function StudentStatement() {
                   </span>
                 )}
               </div>
-              <Link to={`/explorer?sid=${student.id}`} className="btn-secondary btn-sm soa-profile-link">
-                <ArrowUpRight size={13} /> Full Profile
-              </Link>
+              <div className="row-gap">
+                <Link to={`/explorer?sid=${student.id}&tab=attachments`} className="btn-secondary btn-sm soa-profile-link">
+                  <Paperclip size={13} /> Attachments
+                </Link>
+                <Link to={`/explorer?sid=${student.id}`} className="btn-secondary btn-sm soa-profile-link">
+                  <ArrowUpRight size={13} /> Full Profile
+                </Link>
+              </div>
             </div>
             {(student.email || student.mobile || student.nationality) && (
               <div className="soa-student-meta">

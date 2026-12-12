@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowUpRight, Search, Download, FileText, Medal, Edit3, Save, User, Users, GraduationCap, Mail, HeartHandshake, AlertTriangle, Calculator, DollarSign, Unlock, Copy, Check } from 'lucide-react';
+import { ArrowUpRight, Search, Download, FileText, Medal, Edit3, Save, User, Users, GraduationCap, Mail, HeartHandshake, AlertTriangle, Calculator, DollarSign, Unlock, Copy, Check, Paperclip } from 'lucide-react';
 import './StudentExplorer.css';
 import { api } from '../utils/api';
 import { useLookups } from '../context/useLookups';
@@ -9,6 +9,7 @@ import { hasPaymentsAccess, isEditorOrAdmin } from '../utils/auth';
 import { switchToFawryApp } from '../utils/sso';
 import { getApiErrorMessage } from '../utils/apiError';
 import PageHeader from '../components/PageHeader';
+import StudentAttachments from '../components/StudentAttachments';
 
 interface StudentSearchItem {
   id: number;
@@ -94,6 +95,7 @@ export default function StudentExplorer() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const initialSidParam = searchParams.get('sid');
+  const initialTabParam = searchParams.get('tab');
   const { lookups } = useLookups();
   const { toast } = useToast();
   const canEdit = isEditorOrAdmin();
@@ -103,7 +105,11 @@ export default function StudentExplorer() {
   const [isSearching, setIsSearching] = useState(false);
   const [profile, setProfile] = useState<StudentProfileResponse | null>(null);
   
-  const [activeTab, setActiveTab] = useState('profile');
+  const [activeTab, setActiveTab] = useState(() => {
+    const allowed = ['profile', 'history', 'fin_history', 'scholarships', 'attachments'];
+    return initialTabParam && allowed.includes(initialTabParam) ? initialTabParam : 'profile';
+  });
+  const [attachmentCount, setAttachmentCount] = useState<number | null>(null);
   const [editMode, setEditMode] = useState(false);
   
   const [editData, setEditData] = useState<Partial<StudentMasterData>>({});
@@ -146,6 +152,7 @@ export default function StudentExplorer() {
 
   const loadProfile = useCallback(async (id: number) => {
     try {
+      setAttachmentCount(null);
       const res = await api.get<StudentProfileResponse>(`/api/explorer/profile/${id}`);
       setProfile(res.data);
       if (res.data.status_history && res.data.status_history.length > 0) {
@@ -443,6 +450,9 @@ export default function StudentExplorer() {
             <button type="button" className={`tab-btn ${activeTab === 'history' ? 'active' : ''}`} onClick={() => setActiveTab('history')}><FileText size={15} /> Academic History</button>
             <button type="button" className={`tab-btn ${activeTab === 'fin_history' ? 'active' : ''}`} onClick={() => setActiveTab('fin_history')}><AlertTriangle size={15} /> Financial Status</button>
             <button type="button" className={`tab-btn ${activeTab === 'scholarships' ? 'active' : ''}`} onClick={() => setActiveTab('scholarships')}><Medal size={15} /> Scholarships</button>
+            <button type="button" className={`tab-btn ${activeTab === 'attachments' ? 'active' : ''}`} onClick={() => setActiveTab('attachments')}>
+              <Paperclip size={15} /> Attachments{attachmentCount !== null ? ` (${attachmentCount})` : ''}
+            </button>
           </div>
 
           {activeTab === 'profile' && (
@@ -822,6 +832,14 @@ export default function StudentExplorer() {
                 <p className="text-muted" style={{ padding: '20px' }}>No scholarships found for this student.</p>
               )}
             </div>
+          )}
+
+          {activeTab === 'attachments' && (
+            <StudentAttachments
+              studentId={profile.student.id}
+              canEdit={canEdit}
+              onCountChange={setAttachmentCount}
+            />
           )}
         </div>
       )}
