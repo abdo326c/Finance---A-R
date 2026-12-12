@@ -53,13 +53,22 @@ def _cached_s3_client(endpoint: str, access_key: str, secret_key: str):
     import boto3
     from botocore.config import Config
 
+    try:
+        cfg = Config(
+            signature_version="s3v4",
+            request_checksum_calculation="when_required",
+            response_checksum_validation="when_required",
+        )
+    except TypeError:
+        cfg = Config(signature_version="s3v4")
+
     return boto3.client(
         "s3",
         endpoint_url=endpoint,
         aws_access_key_id=access_key,
         aws_secret_access_key=secret_key,
         region_name="auto",
-        config=Config(signature_version="s3v4"),
+        config=cfg,
     )
 
 
