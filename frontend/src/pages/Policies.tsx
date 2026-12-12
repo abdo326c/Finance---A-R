@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { FileText, Download, Trash2, Eye, Upload, DollarSign, AlertTriangle } from 'lucide-react';
 import './Policies.css';
 import { api, BULK_TIMEOUT_MS } from '../utils/api';
+import { DIRECT_UPLOAD_THRESHOLD_BYTES } from '../utils/attachments';
 import { useToast } from '../context/useToast';
 import { useLookups } from '../context/useLookups';
 import { isAdmin as checkIsAdmin } from '../utils/auth';
@@ -122,7 +123,7 @@ export default function Policies() {
 
     try {
       const res = await api.post<PolicyUploadResponse>('/api/policies/upload', formData, {
-        timeout: BULK_TIMEOUT_MS,
+        timeout: uploadFile.size > DIRECT_UPLOAD_THRESHOLD_BYTES ? BULK_TIMEOUT_MS : 60_000,
       });
       const orig = res.data.original_size_bytes;
       const saved = res.data.size_bytes;

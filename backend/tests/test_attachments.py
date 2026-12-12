@@ -529,6 +529,52 @@ class StudentAttachmentsTests(unittest.TestCase):
         self.assertEqual(body["notes"], "Medical excuse letter")
         self.assertIsNone(body["reference_no"])
 
+    def test_endpoint_normalization_strips_bucket_suffix(self):
+        prev = {
+            k: os.environ.get(k)
+            for k in ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET_NAME", "R2_ENDPOINT_URL")
+        }
+        try:
+            os.environ["R2_ACCOUNT_ID"] = ""
+            os.environ["R2_ACCESS_KEY_ID"] = "ak"
+            os.environ["R2_SECRET_ACCESS_KEY"] = "sk"
+            os.environ["R2_BUCKET_NAME"] = "finance-ar-attachments"
+            os.environ["R2_ENDPOINT_URL"] = "https://abc123.r2.cloudflarestorage.com/finance-ar-attachments/"
+            endpoint, _, _, bucket = r2_storage._read_r2_config()
+            self.assertEqual(endpoint, "https://abc123.r2.cloudflarestorage.com")
+            self.assertEqual(bucket, "finance-ar-attachments")
+        finally:
+            for k, v in prev.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def test_r2_storage_error_returns_502_json_instead_of_500(self):
+        def failing_upload(_key: str, _data: bytes, _ct: str) -> None:
+            raise r2_storage.R2StorageError("R2 upload failed (AccessDenied): Access Denied")
+
+        r2_storage.upload_object = failing_upload
+        pdf_bytes = b"%PDF-1.4\n%%EOF\n"
+
+        pol = self.client.post(
+            "/api/policies/upload",
+            headers=self._headers(self.admin_token),
+            data={"title": "Policy", "academic_year": "2026/2027"},
+            files={"file": ("policy.pdf", pdf_bytes, "application/pdf")},
+        )
+        self.assertEqual(pol.status_code, 502)
+        self.assertIn("R2 upload failed", pol.json()["detail"])
+
+        att = self.client.post(
+            "/api/attachments/student/18270066",
+            headers=self._headers(self.editor_token),
+            data={"notes": "Doc"},
+            files={"file": ("doc.pdf", pdf_bytes, "application/pdf")},
+        )
+        self.assertEqual(att.status_code, 502)
+        self.assertIn("R2 upload failed", att.json()["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()

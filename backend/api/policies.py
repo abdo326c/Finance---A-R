@@ -677,6 +677,8 @@ def upload_document(
         r2_storage.upload_object(storage_key, final_bytes, final_ct)
     except r2_storage.R2NotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except r2_storage.R2StorageError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     new_doc = PolicyDocument(
         title=title.strip(),
@@ -733,6 +735,8 @@ def delete_document(doc_id: int, current_user=Depends(require_admin), db: Sessio
             r2_storage.delete_object(doc.storage_key)
         except r2_storage.R2NotConfiguredError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except r2_storage.R2StorageError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     clean_name = doc.file_name
     db.delete(doc)
@@ -755,6 +759,8 @@ def download_document(doc_id: int, current_user=Depends(get_current_user), db: S
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except r2_storage.R2ObjectNotFoundError as exc:
             raise HTTPException(status_code=404, detail="Policy document file missing from storage.") from exc
+        except r2_storage.R2StorageError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
         content_type = doc.content_type or r2_ct or mimetypes.guess_type(clean_name)[0] or "application/octet-stream"
     else:
         payload = doc.file_data

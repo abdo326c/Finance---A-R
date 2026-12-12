@@ -1,8 +1,11 @@
 """Cloudflare R2 (S3-compatible) private object storage helper for student attachments."""
 from __future__ import annotations
 
+import logging
 import os
 from functools import lru_cache
+
+logger = logging.getLogger(__name__)
 
 
 class R2NotConfiguredError(RuntimeError):
@@ -13,14 +16,29 @@ class R2ObjectNotFoundError(FileNotFoundError):
     """Raised when the requested object does not exist in Cloudflare R2."""
 
 
+class R2StorageError(RuntimeError):
+    """Raised when an R2 S3 operation fails."""
+
+
+def _normalize_endpoint(raw: str, bucket: str) -> str:
+    endpoint = raw.strip().rstrip("/")
+    if endpoint and bucket and endpoint.endswith(f"/{bucket}"):
+        endpoint = endpoint[: -len(f"/{bucket}")].rstrip("/")
+    return endpoint
+
+
 def _read_r2_config() -> tuple[str, str, str, str]:
     account_id = os.getenv("R2_ACCOUNT_ID", "").strip()
     access_key = os.getenv("R2_ACCESS_KEY_ID", "").strip()
     secret_key = os.getenv("R2_SECRET_ACCESS_KEY", "").strip()
     bucket = os.getenv("R2_BUCKET_NAME", "").strip()
-    endpoint = os.getenv("R2_ENDPOINT_URL", "").strip()
+    raw_endpoint = os.getenv("R2_ENDPOINT_URL", "").strip()
+    endpoint = _normalize_endpoint(raw_endpoint, bucket)
     if not endpoint and account_id:
-        endpoint = f"https://{account_id}.r2.cloudflarestorage.com"
+        if account_id.startswith(("http://", "https://")):
+            endpoint = _normalize_endpoint(account_id, bucket)
+        else:
+            endpoint = f"https://{account_id}.r2.cloudflarestorage.com"
     return endpoint, access_key, secret_key, bucket
 
 
@@ -63,15 +81,32 @@ def _is_not_found_client_error(exc: Exception) -> bool:
     return err_code in ("NoSuchKey", "404", "NotFound") or http_status == 404
 
 
+def _format_s3_error(op: str, exc: Exception) -> str:
+    resp = getattr(exc, "response", None)
+    if isinstance(resp, dict):
+        err = resp.get("Error") or {}
+        code = str(err.get("Code") or "").strip()
+        msg = str(err.get("Message") or "").strip()
+        if code or msg:
+            return f"R2 {op} failed ({code or 'Error'}): {msg or 'Storage request rejected.'}"
+    return f"R2 {op} failed ({type(exc).__name__}): {exc}"
+
+
 def upload_object(key: str, data: bytes, content_type: str) -> None:
     """Upload raw bytes to Cloudflare R2 under the given object key."""
     client, bucket = _get_client()
-    client.put_object(
-        Bucket=bucket,
-        Key=key,
-        Body=data,
-        ContentType=content_type,
-    )
+    try:
+        client.put_object(
+            Bucket=bucket,
+            Key=key,
+            Body=data,
+            ContentType=content_type,
+        )
+    except R2NotConfiguredError:
+        raise
+    except Exception as exc:
+        logger.warning("R2 upload failed for key=%s: %s", key, exc)
+        raise R2StorageError(_format_s3_error("upload", exc)) from exc
 
 
 def download_object(key: str) -> tuple[bytes, str]:
@@ -79,11 +114,14 @@ def download_object(key: str) -> tuple[bytes, str]:
     client, bucket = _get_client()
     try:
         resp = client.get_object(Bucket=bucket, Key=key)
+        body = resp["Body"].read()
+    except R2NotConfiguredError:
+        raise
     except Exception as exc:
         if _is_not_found_client_error(exc):
             raise R2ObjectNotFoundError(f"Attachment object '{key}' was not found in R2.") from exc
-        raise
-    body = resp["Body"].read()
+        logger.warning("R2 download failed for key=%s: %s", key, exc)
+        raise R2StorageError(_format_s3_error("download", exc)) from exc
     content_type = str(resp.get("ContentType") or "application/octet-stream")
     return body, content_type
 
@@ -93,7 +131,10 @@ def delete_object(key: str) -> None:
     client, bucket = _get_client()
     try:
         client.delete_object(Bucket=bucket, Key=key)
+    except R2NotConfiguredError:
+        raise
     except Exception as exc:
         if _is_not_found_client_error(exc):
             return
-        raise
+        logger.warning("R2 delete failed for key=%s: %s", key, exc)
+        raise R2StorageError(_format_s3_error("delete", exc)) from exc

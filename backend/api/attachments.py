@@ -137,6 +137,8 @@ async def upload_student_attachment(
         r2_storage.upload_object(storage_key, final_bytes, final_ct)
     except r2_storage.R2NotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except r2_storage.R2StorageError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     row = StudentAttachment(
         student_id=student_id,
@@ -190,6 +192,8 @@ def get_attachment_file(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except r2_storage.R2ObjectNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Attachment file missing from storage.") from exc
+    except r2_storage.R2StorageError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     disp = "attachment" if download else "inline"
     fname = safe_filename(row.original_filename or "attachment", fallback="attachment")
@@ -224,6 +228,8 @@ def delete_student_attachment(
         r2_storage.delete_object(row.storage_key)
     except r2_storage.R2NotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except r2_storage.R2StorageError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     sid = row.student_id
     cat = row.category

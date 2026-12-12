@@ -2,6 +2,7 @@ import { api, BULK_TIMEOUT_MS } from './api';
 
 export const ATTACHMENT_ACCEPT = '.pdf,.jpg,.jpeg,.png,.webp';
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+export const DIRECT_UPLOAD_THRESHOLD_BYTES = 4 * 1024 * 1024;
 const ALLOWED_EXT_RE = /\.(pdf|jpe?g|png|webp)$/i;
 
 export interface AttachmentUploadResult {
@@ -45,7 +46,7 @@ export async function uploadStudentAttachment(opts: {
   const res = await api.post<AttachmentUploadResult>(
     `/api/attachments/student/${opts.studentId}`,
     formData,
-    { timeout: BULK_TIMEOUT_MS }
+    { timeout: opts.file.size > DIRECT_UPLOAD_THRESHOLD_BYTES ? BULK_TIMEOUT_MS : 60_000 }
   );
   return res.data;
 }
