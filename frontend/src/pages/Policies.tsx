@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { FileText, Download, Trash2, Eye, Upload, DollarSign } from 'lucide-react';
+import { FileText, Download, Trash2, Eye, Upload, DollarSign, AlertTriangle } from 'lucide-react';
 import './Policies.css';
 import { api, BULK_TIMEOUT_MS } from '../utils/api';
 import { useToast } from '../context/useToast';
@@ -14,8 +14,25 @@ interface PolicyDoc {
   title: string;
   academic_year: string;
   file_name: string;
+  content_type?: string | null;
+  size_bytes?: number | null;
+  storage_backend?: 'r2' | 'db';
   uploaded_by: string;
   uploaded_at: string;
+}
+
+interface PolicyUploadResponse {
+  message: string;
+  id: number;
+  size_bytes?: number;
+  original_size_bytes?: number;
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 
@@ -33,10 +50,25 @@ export default function Policies() {
   const [viewingDoc, setViewingDoc] = useState<PolicyDoc | null>(null);
 
   // Upload state
+  const [r2Configured, setR2Configured] = useState(true);
   const [uploadTitle, setUploadTitle] = useState('');
   const [uploadYear, setUploadYear] = useState('');
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const fetchStatus = async () => {
+      try {
+        const res = await api.get<{ configured: boolean }>('/api/attachments/status');
+        if (active) setR2Configured(res.data.configured);
+      } catch {
+        // Ignore; backend upload endpoint still enforces R2 config
+      }
+    };
+    void fetchStatus();
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -89,11 +121,16 @@ export default function Policies() {
     formData.append('file', uploadFile);
 
     try {
-      await api.post('/api/policies/upload', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' },
+      const res = await api.post<PolicyUploadResponse>('/api/policies/upload', formData, {
         timeout: BULK_TIMEOUT_MS,
       });
-      toast.success('Document uploaded successfully!');
+      const orig = res.data.original_size_bytes;
+      const saved = res.data.size_bytes;
+      if (orig && saved && orig > saved) {
+        toast.success(`Document uploaded (compressed from ${formatBytes(orig)} to ${formatBytes(saved)}).`);
+      } else {
+        toast.success('Document uploaded successfully!');
+      }
       setUploadTitle('');
       setUploadFile(null);
       if (!years.includes(uploadYear)) {
@@ -216,7 +253,10 @@ export default function Policies() {
                   <div key={doc.id} className={`pol-doc-item ${viewingDoc?.id === doc.id ? 'active' : ''}`}>
                     <div className="pol-doc-info" onClick={() => handleView(doc)}>
                       <h4>{doc.title}</h4>
-                      <span>Uploaded {new Date(doc.uploaded_at).toLocaleDateString()}</span>
+                      <span>
+                        Uploaded {new Date(doc.uploaded_at).toLocaleDateString()}
+                        {doc.size_bytes ? ` · ${formatBytes(doc.size_bytes)}` : ''}
+                      </span>
                     </div>
                     <div className="row-gap" style={{ gap: '2px' }}>
                       <button type="button" className="btn-icon" onClick={() => handleDownload(doc)} title="Download">
@@ -239,6 +279,17 @@ export default function Policies() {
               <div className="card-header" style={{ marginBottom: 0 }}>
                 <h3 className="card-title"><Upload size={16} /> Upload New Document</h3>
               </div>
+              {!r2Configured && (
+                <div className="alert alert-warning" style={{ marginBottom: 0 }}>
+                  <div className="alert-body">
+                    <AlertTriangle size={16} />
+                    <div>
+                      <strong>Cloudflare R2 Not Configured</strong>
+                      <div>Set R2 credentials in backend environment variables to enable policy uploads.</div>
+                    </div>
+                  </div>
+                </div>
+              )}
               <form onSubmit={handleUpload} className="stack-md">
                 <div className="form-group">
                   <label>Document Title</label>
@@ -272,9 +323,10 @@ export default function Policies() {
                     />
                     <Upload size={18} />
                     <span className="dropzone-title">{uploadFile ? uploadFile.name : 'Choose PDF file'}</span>
+                    <span className="text-muted" style={{ fontSize: '0.74rem' }}>Max 10 MB · Auto-compressed</span>
                   </label>
                 </div>
-                <button type="submit" className="btn-primary btn-block" disabled={uploading}>
+                <button type="submit" className="btn-primary btn-block" disabled={uploading || !r2Configured}>
                   {uploading ? <span className="spinner-small" /> : <Upload size={16} />}
                   Upload Document
                 </button>

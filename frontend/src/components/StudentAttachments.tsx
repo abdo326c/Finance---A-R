@@ -28,6 +28,10 @@ export interface StudentAttachmentItem {
   created_at: string | null;
 }
 
+interface StudentAttachmentUploadResponse extends StudentAttachmentItem {
+  original_size_bytes?: number;
+}
+
 interface AttachmentListResponse {
   configured: boolean;
   items: StudentAttachmentItem[];
@@ -164,10 +168,18 @@ export default function StudentAttachments({ studentId, canEdit, onCountChange }
 
     try {
       setUploading(true);
-      await api.post(`/api/attachments/student/${studentId}`, formData, {
-        timeout: BULK_TIMEOUT_MS,
-      });
-      toast.success(`Uploaded ${selectedFile.name}`);
+      const res = await api.post<StudentAttachmentUploadResponse>(
+        `/api/attachments/student/${studentId}`,
+        formData,
+        { timeout: BULK_TIMEOUT_MS }
+      );
+      const orig = res.data.original_size_bytes;
+      const saved = res.data.size_bytes;
+      if (orig && saved && orig > saved) {
+        toast.success(`Uploaded ${selectedFile.name} (compressed from ${formatBytes(orig)} to ${formatBytes(saved)})`);
+      } else {
+        toast.success(`Uploaded ${selectedFile.name}`);
+      }
       setSelectedFile(null);
       setReferenceNo('');
       setNotes('');
@@ -273,7 +285,7 @@ export default function StudentAttachments({ studentId, canEdit, onCountChange }
               <Upload size={13} /> Upload Document
             </h3>
             <span className="text-muted" style={{ fontSize: '0.78rem' }}>
-              PDF, JPG, PNG, WebP · Max 10 MB · Photos are automatically optimized for storage
+              PDF, JPG, PNG, WebP · Max 10 MB · PDFs &amp; photos are automatically compressed
             </span>
           </div>
 

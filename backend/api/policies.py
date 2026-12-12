@@ -1,5 +1,9 @@
 import datetime
+import logging
 import mimetypes
+import os
+import re
+import uuid
 from typing import List, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
@@ -10,6 +14,8 @@ from sqlalchemy.orm import Session, defer
 from api.auth import get_current_user, require_admin
 from api.lookups import get_db_config_list
 import fawry_bridge
+import file_compression
+import r2_storage
 from config import VALID_COLLEGES, VALID_LEVELS, VALID_TERMS
 from helpers import (
     new_batch_id,
@@ -43,9 +49,11 @@ from models import (
 from security import read_upload_bounded, safe_filename
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB
-ALLOWED_POLICY_EXTS = (".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".png", ".jpg", ".jpeg", ".txt")
+ALLOWED_POLICY_EXTS = (".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".png", ".jpg", ".jpeg", ".webp", ".txt")
+_MAGIC_CHECK_EXTS = {".pdf", ".jpg", ".jpeg", ".png", ".webp"}
 
 
 class PricePolicyItem(BaseModel):
@@ -610,6 +618,9 @@ def get_documents(academic_year: str = None, current_user=Depends(get_current_us
         "title": d.title,
         "academic_year": d.academic_year,
         "file_name": d.file_name,
+        "content_type": d.content_type,
+        "size_bytes": d.size_bytes,
+        "storage_backend": "r2" if d.storage_key else "db",
         "uploaded_by": d.uploaded_by,
         "uploaded_at": d.uploaded_at,
     } for d in docs]
@@ -629,31 +640,99 @@ def upload_document(
     current_user=Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    if not r2_storage.is_r2_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="Cloudflare R2 storage is not configured on this server.",
+        )
+
     contents = read_upload_bounded(file, max_bytes=MAX_FILE_SIZE, allowed_exts=ALLOWED_POLICY_EXTS)
+    if not contents:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
     clean_name = safe_filename(file.filename or "policy.pdf", "policy.pdf")
+    stem, ext = os.path.splitext(clean_name)
+    ext_low = ext.lower()
+
+    if ext_low in _MAGIC_CHECK_EXTS:
+        detected_ct = file_compression.detect_magic_media_type(ext_low, contents)
+        if not detected_ct:
+            raise HTTPException(
+                status_code=400,
+                detail="Uploaded file contents do not match its file extension.",
+            )
+    else:
+        detected_ct = mimetypes.guess_type(clean_name)[0] or "application/octet-stream"
+
+    final_bytes, final_ext, final_ct = file_compression.optimize_file(contents, ext_low, detected_ct)
+    stored_name = f"{stem}{final_ext}"[:180] if final_ext != ext_low else clean_name
+
+    clean_ay = academic_year.strip()
+    safe_ay = re.sub(r"[^A-Za-z0-9._-]+", "_", clean_ay).strip("._-") or "general"
+    ws = get_current_workspace()
+    date_part = datetime.date.today().strftime("%Y%m%d")
+    storage_key = f"{ws}/policies/{safe_ay}/{date_part}_{uuid.uuid4().hex[:12]}{final_ext}"
+
+    try:
+        r2_storage.upload_object(storage_key, final_bytes, final_ct)
+    except r2_storage.R2NotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     new_doc = PolicyDocument(
         title=title.strip(),
-        academic_year=academic_year.strip(),
-        file_name=clean_name,
-        file_data=contents,
+        academic_year=clean_ay,
+        file_name=stored_name,
+        file_data=b"",
+        storage_key=storage_key,
+        content_type=final_ct,
+        size_bytes=len(final_bytes),
         uploaded_by=current_user.username,
     )
 
-    db.add(new_doc)
-    db.flush()
-    write_audit(db, current_user.username, "UPLOAD_POLICY", f"doc_id={new_doc.id}", clean_name)
-    db.commit()
-    db.refresh(new_doc)
+    try:
+        db.add(new_doc)
+        db.flush()
+        write_audit(
+            db,
+            current_user.username,
+            "UPLOAD_POLICY",
+            f"doc_id={new_doc.id}",
+            f"{stored_name} ({len(final_bytes)} B)",
+        )
+        db.commit()
+        db.refresh(new_doc)
+    except Exception:
+        db.rollback()
+        try:
+            r2_storage.delete_object(storage_key)
+        except Exception:
+            logger.warning("Failed to clean up orphaned R2 object %s after DB error", storage_key, exc_info=True)
+        raise
 
-    return {"message": "Document uploaded successfully", "id": new_doc.id}
+    return {
+        "message": "Document uploaded successfully",
+        "id": new_doc.id,
+        "size_bytes": len(final_bytes),
+        "original_size_bytes": len(contents),
+    }
 
 
 @router.delete("/{doc_id}")
 def delete_document(doc_id: int, current_user=Depends(require_admin), db: Session = Depends(get_db)):
-    doc = db.query(PolicyDocument).filter(PolicyDocument.id == doc_id).first()
+    doc = db.query(PolicyDocument).options(defer(PolicyDocument.file_data)).filter(PolicyDocument.id == doc_id).first()
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
+
+    if doc.storage_key:
+        if not r2_storage.is_r2_configured():
+            raise HTTPException(
+                status_code=503,
+                detail="Cloudflare R2 storage is not configured on this server.",
+            )
+        try:
+            r2_storage.delete_object(doc.storage_key)
+        except r2_storage.R2NotConfiguredError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     clean_name = doc.file_name
     db.delete(doc)
@@ -669,12 +748,23 @@ def download_document(doc_id: int, current_user=Depends(get_current_user), db: S
         raise HTTPException(status_code=404, detail="Document not found")
 
     clean_name = safe_filename(doc.file_name, "policy.pdf")
-    content_type, _ = mimetypes.guess_type(clean_name)
-    if not content_type:
-        content_type = "application/octet-stream"
+    if doc.storage_key:
+        try:
+            payload, r2_ct = r2_storage.download_object(doc.storage_key)
+        except r2_storage.R2NotConfiguredError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except r2_storage.R2ObjectNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Policy document file missing from storage.") from exc
+        content_type = doc.content_type or r2_ct or mimetypes.guess_type(clean_name)[0] or "application/octet-stream"
+    else:
+        payload = doc.file_data
+        content_type = doc.content_type or mimetypes.guess_type(clean_name)[0] or "application/octet-stream"
 
     return Response(
-        content=doc.file_data,
+        content=payload,
         media_type=content_type,
-        headers={"Content-Disposition": f'attachment; filename="{clean_name}"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="{clean_name}"',
+            "X-Content-Type-Options": "nosniff",
+        },
     )

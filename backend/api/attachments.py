@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import datetime
-import io
 import logging
 import os
 import uuid
@@ -13,6 +12,7 @@ from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from api.auth import get_current_user, require_editor
+import file_compression
 from models import StudentAttachment, get_current_workspace, get_db, write_audit
 import r2_storage
 from security import safe_filename
@@ -22,7 +22,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 10 MB
-MAX_IMAGE_DIMENSION = 1800
 
 ALLOWED_CATEGORIES = (
     "Invoice",
@@ -34,62 +33,6 @@ ALLOWED_CATEGORIES = (
 )
 _ALLOWED_CATEGORY_SET = set(ALLOWED_CATEGORIES)
 _ALLOWED_EXTENSIONS = (".pdf", ".jpg", ".jpeg", ".png", ".webp")
-
-
-def _detect_allowed_type(ext: str, data: bytes) -> Optional[str]:
-    """Validate both extension and magic bytes; return canonical MIME type or None."""
-    ext_low = ext.lower()
-    if ext_low == ".pdf" and data.startswith(b"%PDF-"):
-        return "application/pdf"
-    if ext_low in (".jpg", ".jpeg") and data.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if ext_low == ".png" and data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if ext_low == ".webp" and len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "image/webp"
-    return None
-
-
-def _optimize_image(data: bytes, ext: str, content_type: str) -> tuple[bytes, str, str]:
-    """Resize oversized images and re-encode to WebP/JPEG when smaller."""
-    if content_type == "application/pdf":
-        return data, ext, content_type
-
-    try:
-        from PIL import Image, ImageOps
-
-        with Image.open(io.BytesIO(data)) as raw_img:
-            img = ImageOps.exif_transpose(raw_img)
-            resampling = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.LANCZOS)
-            if max(img.size) > MAX_IMAGE_DIMENSION:
-                img = img.copy()
-                img.thumbnail((MAX_IMAGE_DIMENSION, MAX_IMAGE_DIMENSION), resampling)
-
-            # Prefer WebP when smaller (preserves alpha if present)
-            try:
-                webp_buf = io.BytesIO()
-                target_img = img if img.mode in ("RGB", "RGBA") else img.convert("RGBA" if "A" in img.getbands() else "RGB")
-                target_img.save(webp_buf, format="WEBP", quality=82, method=4)
-                webp_bytes = webp_buf.getvalue()
-                if webp_bytes and len(webp_bytes) < len(data):
-                    return webp_bytes, ".webp", "image/webp"
-            except Exception:
-                pass
-
-            # Fallback: optimized JPEG if image has no alpha and shrinks payload
-            try:
-                jpeg_buf = io.BytesIO()
-                rgb_img = img if img.mode == "RGB" else img.convert("RGB")
-                rgb_img.save(jpeg_buf, format="JPEG", quality=82, optimize=True)
-                jpeg_bytes = jpeg_buf.getvalue()
-                if jpeg_bytes and len(jpeg_bytes) < len(data):
-                    return jpeg_bytes, ".jpg", "image/jpeg"
-            except Exception:
-                pass
-    except Exception:
-        logger.debug("Image optimization skipped; storing original bytes", exc_info=True)
-
-    return data, ext, content_type
 
 
 def _serialize_attachment(row: StudentAttachment) -> dict:
@@ -173,14 +116,14 @@ async def upload_student_attachment(
 
     clean_name = safe_filename(file.filename or "attachment", fallback="attachment")
     stem, ext = os.path.splitext(clean_name)
-    detected_ct = _detect_allowed_type(ext, raw_bytes)
+    detected_ct = file_compression.detect_magic_media_type(ext, raw_bytes)
     if not detected_ct:
         raise HTTPException(
             status_code=400,
             detail="Unsupported or mismatched file type. Allowed: PDF, JPG, JPEG, PNG, WebP.",
         )
 
-    final_bytes, final_ext, final_ct = _optimize_image(raw_bytes, ext.lower(), detected_ct)
+    final_bytes, final_ext, final_ct = file_compression.optimize_file(raw_bytes, ext.lower(), detected_ct)
     stored_filename = f"{stem}{final_ext}"[:180] if final_ext != ext.lower() else clean_name
     clean_ref = str(reference_no or "").strip()[:64] or None
     clean_notes = str(notes or "").strip()[:500] or None
@@ -224,7 +167,9 @@ async def upload_student_attachment(
             logger.warning("Failed to clean up orphaned R2 object %s after DB error", storage_key, exc_info=True)
         raise
 
-    return _serialize_attachment(row)
+    payload = _serialize_attachment(row)
+    payload["original_size_bytes"] = len(raw_bytes)
+    return payload
 
 
 @router.get("/{attachment_id}/file")

@@ -34,6 +34,9 @@ if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
 from PIL import Image  # noqa: E402
+from pypdf import PdfReader  # noqa: E402
+from reportlab.lib.utils import ImageReader  # noqa: E402
+from reportlab.pdfgen import canvas as rl_canvas  # noqa: E402
 from sqlalchemy import create_engine  # noqa: E402
 
 import main  # noqa: E402
@@ -43,6 +46,7 @@ from auth_store import get_auth_store  # noqa: E402
 from config import get_dynamic_configs  # noqa: E402
 from models import (  # noqa: E402
     AuditLog,
+    PolicyDocument,
     get_engine,
     get_static_lookups,
     init_db,
@@ -174,9 +178,21 @@ class StudentAttachmentsTests(unittest.TestCase):
         init_db()
 
         cls.auth_store = get_auth_store()
+        cls.admin_email = "att_admin@nu.edu.eg"
         cls.editor_email = "att_editor@nu.edu.eg"
         cls.viewer_email = "att_viewer@nu.edu.eg"
         cls.password = "AttPass!2026"
+        if not cls.auth_store.get_login_by_email(cls.admin_email):
+            cls.auth_store.create_user(
+                cls.admin_email,
+                hash_pw(cls.password),
+                "admin",
+                "system",
+                ar_role="admin",
+                pg_role="admin",
+                ug_role="admin",
+                payments_role="admin",
+            )
         if not cls.auth_store.get_login_by_email(cls.editor_email):
             cls.auth_store.create_user(
                 cls.editor_email,
@@ -200,6 +216,7 @@ class StudentAttachmentsTests(unittest.TestCase):
                 payments_role="viewer",
             )
 
+        cls.admin_token = cls._login(cls.admin_email)
         cls.editor_token = cls._login(cls.editor_email)
         cls.viewer_token = cls._login(cls.viewer_email)
 
@@ -396,6 +413,107 @@ class StudentAttachmentsTests(unittest.TestCase):
             files={"file": ("huge.pdf", oversized, "application/pdf")},
         )
         self.assertEqual(too_big.status_code, 413)
+
+    def _build_uncompressed_sample_pdf(self) -> bytes:
+        """Create an uncompressed PDF with vector text and a large embedded raster image."""
+        raw_pixels = os.urandom(1800 * 1200 * 3)
+        img = Image.frombytes("RGB", (1800, 1200), raw_pixels)
+        pdf_buf = io.BytesIO()
+        c = rl_canvas.Canvas(pdf_buf, pageCompression=0)
+        c.setFont("Helvetica-Bold", 14)
+        c.drawString(48, 760, "Official Tuition Policy 2026/2027")
+        for i in range(40):
+            c.drawString(48, 720 - i * 12, f"Clause {i + 1}: Standard tuition and scholarship rules apply.")
+        c.drawImage(ImageReader(img), 48, 80, width=300, height=200)
+        c.showPage()
+        c.save()
+        return pdf_buf.getvalue()
+
+    def test_pdf_compression_reduces_uncompressed_pdf_losslessly(self):
+        pdf_bytes = self._build_uncompressed_sample_pdf()
+        up = self.client.post(
+            "/api/attachments/student/18270064",
+            headers=self._headers(self.editor_token),
+            data={"category": "Invoice", "reference_no": "INV-009999"},
+            files={"file": ("scanned_invoice.pdf", pdf_bytes, "application/pdf")},
+        )
+        self.assertEqual(up.status_code, 201, up.text)
+        body = up.json()
+        self.assertEqual(body["original_size_bytes"], len(pdf_bytes))
+        self.assertLess(body["size_bytes"], len(pdf_bytes))
+
+        stored_bytes, stored_ct = next(iter(self.store.values()))
+        self.assertEqual(stored_ct, "application/pdf")
+        self.assertTrue(stored_bytes.startswith(b"%PDF-"))
+        reader = PdfReader(io.BytesIO(stored_bytes))
+        self.assertEqual(len(reader.pages), 1)
+        extracted = reader.pages[0].extract_text() or ""
+        self.assertIn("Official Tuition Policy 2026/2027", extracted)
+
+    def test_policy_document_r2_upload_download_delete_and_legacy_fallback(self):
+        pdf_bytes = self._build_uncompressed_sample_pdf()
+        up = self.client.post(
+            "/api/policies/upload",
+            headers=self._headers(self.admin_token),
+            data={"title": "Tuition Policy 2026/2027", "academic_year": "2026/2027"},
+            files={"file": ("tuition_policy.pdf", pdf_bytes, "application/pdf")},
+        )
+        self.assertEqual(up.status_code, 200, up.text)
+        up_json = up.json()
+        doc_id = up_json["id"]
+        self.assertEqual(up_json["original_size_bytes"], len(pdf_bytes))
+        self.assertLess(up_json["size_bytes"], len(pdf_bytes))
+        self.assertEqual(len(self.store), 1)
+
+        # DB row must store empty file_data (0 bytes in Turso) and point to R2 storage_key
+        with open_workspace_session("pg") as db:
+            row = db.get(PolicyDocument, doc_id)
+            self.assertIsNotNone(row)
+            self.assertEqual(row.file_data, b"")
+            self.assertTrue(row.storage_key.startswith("pg/policies/2026_2027/"))
+            self.assertEqual(row.content_type, "application/pdf")
+            self.assertEqual(row.size_bytes, up_json["size_bytes"])
+
+        # List policies includes metadata without loading bytes
+        lst = self.client.get("/api/policies?academic_year=2026/2027", headers=self._headers(self.viewer_token))
+        self.assertEqual(lst.status_code, 200)
+        docs = lst.json()
+        self.assertEqual(len(docs), 1)
+        self.assertEqual(docs[0]["storage_backend"], "r2")
+        self.assertEqual(docs[0]["size_bytes"], up_json["size_bytes"])
+
+        # Download serves compressed PDF from R2 with nosniff header
+        dl = self.client.get(f"/api/policies/{doc_id}/download", headers=self._headers(self.viewer_token))
+        self.assertEqual(dl.status_code, 200)
+        self.assertEqual(dl.headers.get("x-content-type-options"), "nosniff")
+        self.assertTrue(dl.content.startswith(b"%PDF-"))
+        self.assertEqual(len(dl.content), up_json["size_bytes"])
+
+        # Delete removes both R2 object and DB row
+        rm = self.client.delete(f"/api/policies/{doc_id}", headers=self._headers(self.admin_token))
+        self.assertEqual(rm.status_code, 200)
+        self.assertEqual(len(self.store), 0)
+        with open_workspace_session("pg") as db:
+            self.assertIsNone(db.get(PolicyDocument, doc_id))
+
+        # Legacy DB-stored PolicyDocument (storage_key=None) still downloads cleanly
+        legacy_pdf = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
+        with open_workspace_session("pg") as db:
+            legacy = PolicyDocument(
+                title="Legacy 2023 Policy",
+                academic_year="2023/2024",
+                file_name="legacy_policy.pdf",
+                file_data=legacy_pdf,
+                storage_key=None,
+                uploaded_by="admin",
+            )
+            db.add(legacy)
+            db.commit()
+            legacy_id = legacy.id
+
+        legacy_dl = self.client.get(f"/api/policies/{legacy_id}/download", headers=self._headers(self.viewer_token))
+        self.assertEqual(legacy_dl.status_code, 200)
+        self.assertEqual(legacy_dl.content, legacy_pdf)
 
 
 if __name__ == "__main__":

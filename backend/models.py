@@ -565,7 +565,10 @@ class PolicyDocument(Base):
     title        = Column(String, nullable=False)
     academic_year= Column(String, nullable=False)
     file_name    = Column(String, nullable=False)
-    file_data    = Column(LargeBinary, nullable=False)
+    file_data    = Column(LargeBinary, nullable=False, default=b"")
+    storage_key  = Column(String(512), nullable=True)
+    content_type = Column(String(120), nullable=True)
+    size_bytes   = Column(Integer, nullable=True)
     uploaded_by  = Column(String)
     uploaded_at  = Column(DateTime, server_default=func.now())
 
