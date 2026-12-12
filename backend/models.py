@@ -66,6 +66,20 @@ class Money(TypeDecorator):
     def process_result_value(self, value, dialect):
         return round_money(value)
 
+
+class SafeLargeBinary(LargeBinary):
+    """LargeBinary compatible with libsql_experimental (which lacks dbapi.Binary)."""
+
+    def bind_processor(self, dialect):
+        dbapi = getattr(dialect, "dbapi", None)
+        if dbapi is not None and hasattr(dbapi, "Binary"):
+            return super().bind_processor(dialect)
+
+        def process(value):
+            return bytes(value) if value is not None else None
+
+        return process
+
 VALID_WORKSPACES = ("pg", "ug")
 DEFAULT_WORKSPACE = "pg"
 _CURRENT_WORKSPACE: ContextVar[str] = ContextVar("ar_workspace", default=DEFAULT_WORKSPACE)
@@ -565,7 +579,7 @@ class PolicyDocument(Base):
     title        = Column(String, nullable=False)
     academic_year= Column(String, nullable=False)
     file_name    = Column(String, nullable=False)
-    file_data    = Column(LargeBinary, nullable=False, default=b"")
+    file_data    = Column(SafeLargeBinary, nullable=False, default=b"")
     storage_key  = Column(String(512), nullable=True)
     content_type = Column(String(120), nullable=True)
     size_bytes   = Column(Integer, nullable=True)

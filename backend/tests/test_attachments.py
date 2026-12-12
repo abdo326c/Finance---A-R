@@ -583,6 +583,18 @@ class StudentAttachmentsTests(unittest.TestCase):
         self.assertEqual(att.status_code, 502)
         self.assertIn("R2 upload failed", att.json()["detail"])
 
+    def test_safe_large_binary_works_without_dbapi_binary(self):
+        from types import SimpleNamespace
+        from sqlalchemy.dialects import sqlite
+
+        col_type = PolicyDocument.__table__.c.file_data.type
+        self.assertEqual(col_type.compile(dialect=sqlite.dialect()), "BLOB")
+        proc = col_type.bind_processor(SimpleNamespace(dbapi=SimpleNamespace()))
+        self.assertIsNotNone(proc)
+        self.assertEqual(proc(b""), b"")
+        self.assertEqual(proc(b"%PDF-"), b"%PDF-")
+        self.assertIsNone(proc(None))
+
 
 if __name__ == "__main__":
     unittest.main()
