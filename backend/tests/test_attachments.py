@@ -543,6 +543,14 @@ class StudentAttachmentsTests(unittest.TestCase):
             endpoint, _, _, bucket = r2_storage._read_r2_config()
             self.assertEqual(endpoint, "https://abc123.r2.cloudflarestorage.com")
             self.assertEqual(bucket, "finance-ar-attachments")
+
+            os.environ["R2_ENDPOINT_URL"] = "Https://abc123.r2.cloudflarestorage.com/finance-ar-attachments/"
+            endpoint_cap, _, _, _ = r2_storage._read_r2_config()
+            self.assertEqual(endpoint_cap, "https://abc123.r2.cloudflarestorage.com")
+
+            os.environ["R2_ENDPOINT_URL"] = "abc123.r2.cloudflarestorage.com"
+            endpoint_no_scheme, _, _, _ = r2_storage._read_r2_config()
+            self.assertEqual(endpoint_no_scheme, "https://abc123.r2.cloudflarestorage.com")
         finally:
             for k, v in prev.items():
                 if v is None:

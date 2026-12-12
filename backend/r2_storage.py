@@ -22,8 +22,17 @@ class R2StorageError(RuntimeError):
 
 def _normalize_endpoint(raw: str, bucket: str) -> str:
     endpoint = raw.strip().rstrip("/")
-    if endpoint and bucket and endpoint.endswith(f"/{bucket}"):
-        endpoint = endpoint[: -len(f"/{bucket}")].rstrip("/")
+    if not endpoint:
+        return ""
+    low = endpoint.lower()
+    if low.startswith("https://"):
+        endpoint = "https://" + endpoint[8:]
+    elif low.startswith("http://"):
+        endpoint = "http://" + endpoint[7:]
+    else:
+        endpoint = "https://" + endpoint
+    if bucket and endpoint.lower().endswith(f"/{bucket.lower()}"):
+        endpoint = endpoint[: -(len(bucket) + 1)].rstrip("/")
     return endpoint
 
 
@@ -35,7 +44,7 @@ def _read_r2_config() -> tuple[str, str, str, str]:
     raw_endpoint = os.getenv("R2_ENDPOINT_URL", "").strip()
     endpoint = _normalize_endpoint(raw_endpoint, bucket)
     if not endpoint and account_id:
-        if account_id.startswith(("http://", "https://")):
+        if account_id.lower().startswith(("http://", "https://")):
             endpoint = _normalize_endpoint(account_id, bucket)
         else:
             endpoint = f"https://{account_id}.r2.cloudflarestorage.com"
@@ -103,8 +112,8 @@ def _format_s3_error(op: str, exc: Exception) -> str:
 
 def upload_object(key: str, data: bytes, content_type: str) -> None:
     """Upload raw bytes to Cloudflare R2 under the given object key."""
-    client, bucket = _get_client()
     try:
+        client, bucket = _get_client()
         client.put_object(
             Bucket=bucket,
             Key=key,
@@ -120,8 +129,8 @@ def upload_object(key: str, data: bytes, content_type: str) -> None:
 
 def download_object(key: str) -> tuple[bytes, str]:
     """Download object bytes and content-type from Cloudflare R2."""
-    client, bucket = _get_client()
     try:
+        client, bucket = _get_client()
         resp = client.get_object(Bucket=bucket, Key=key)
         body = resp["Body"].read()
     except R2NotConfiguredError:
@@ -137,8 +146,8 @@ def download_object(key: str) -> tuple[bytes, str]:
 
 def delete_object(key: str) -> None:
     """Delete an object from Cloudflare R2 (ignores missing objects)."""
-    client, bucket = _get_client()
     try:
+        client, bucket = _get_client()
         client.delete_object(Bucket=bucket, Key=key)
     except R2NotConfiguredError:
         raise
