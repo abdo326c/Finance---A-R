@@ -486,8 +486,13 @@ class StudentAttachmentsTests(unittest.TestCase):
         dl = self.client.get(f"/api/policies/{doc_id}/download", headers=self._headers(self.viewer_token))
         self.assertEqual(dl.status_code, 200)
         self.assertEqual(dl.headers.get("x-content-type-options"), "nosniff")
+        self.assertIn("attachment;", dl.headers.get("content-disposition", ""))
         self.assertTrue(dl.content.startswith(b"%PDF-"))
         self.assertEqual(len(dl.content), up_json["size_bytes"])
+
+        dl_inline = self.client.get(f"/api/policies/{doc_id}/download?inline=true", headers=self._headers(self.viewer_token))
+        self.assertEqual(dl_inline.status_code, 200)
+        self.assertIn("inline;", dl_inline.headers.get("content-disposition", ""))
 
         # Delete removes both R2 object and DB row
         rm = self.client.delete(f"/api/policies/{doc_id}", headers=self._headers(self.admin_token))
@@ -594,6 +599,13 @@ class StudentAttachmentsTests(unittest.TestCase):
         self.assertEqual(proc(b""), b"")
         self.assertEqual(proc(b"%PDF-"), b"%PDF-")
         self.assertIsNone(proc(None))
+
+        rproc = col_type.result_processor(sqlite.dialect(), None)
+        self.assertIsNotNone(rproc)
+        self.assertEqual(rproc(b""), b"")
+        self.assertEqual(rproc(""), b"")
+        self.assertEqual(rproc(memoryview(b"%PDF-")), b"%PDF-")
+        self.assertIsNone(rproc(None))
 
 
 if __name__ == "__main__":

@@ -746,8 +746,18 @@ def delete_document(doc_id: int, current_user=Depends(require_admin), db: Sessio
 
 
 @router.get("/{doc_id}/download")
-def download_document(doc_id: int, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
-    doc = db.query(PolicyDocument).filter(PolicyDocument.id == doc_id).first()
+def download_document(
+    doc_id: int,
+    inline: bool = False,
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    doc = (
+        db.query(PolicyDocument)
+        .options(defer(PolicyDocument.file_data))
+        .filter(PolicyDocument.id == doc_id)
+        .first()
+    )
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
 
@@ -766,11 +776,12 @@ def download_document(doc_id: int, current_user=Depends(get_current_user), db: S
         payload = doc.file_data
         content_type = doc.content_type or mimetypes.guess_type(clean_name)[0] or "application/octet-stream"
 
+    disp = "inline" if inline else "attachment"
     return Response(
         content=payload,
         media_type=content_type,
         headers={
-            "Content-Disposition": f'attachment; filename="{clean_name}"',
+            "Content-Disposition": f'{disp}; filename="{clean_name}"',
             "X-Content-Type-Options": "nosniff",
         },
     )

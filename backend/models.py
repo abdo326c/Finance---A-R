@@ -80,6 +80,18 @@ class SafeLargeBinary(LargeBinary):
 
         return process
 
+    def result_processor(self, dialect, coltype):
+        def process(value):
+            if value is None:
+                return None
+            if isinstance(value, (bytes, bytearray, memoryview)):
+                return bytes(value)
+            if isinstance(value, str):
+                return value.encode("latin1")
+            return bytes(value)
+
+        return process
+
 VALID_WORKSPACES = ("pg", "ug")
 DEFAULT_WORKSPACE = "pg"
 _CURRENT_WORKSPACE: ContextVar[str] = ContextVar("ar_workspace", default=DEFAULT_WORKSPACE)

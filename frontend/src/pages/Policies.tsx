@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { FileText, Download, Trash2, Eye, Upload, DollarSign, AlertTriangle } from 'lucide-react';
+import axios from 'axios';
+import { FileText, Download, Trash2, Eye, Upload, DollarSign, AlertTriangle, ExternalLink } from 'lucide-react';
 import './Policies.css';
 import { api, BULK_TIMEOUT_MS } from '../utils/api';
 import { DIRECT_UPLOAD_THRESHOLD_BYTES } from '../utils/attachments';
@@ -324,7 +325,9 @@ export default function Policies() {
                     />
                     <Upload size={18} />
                     <span className="dropzone-title">{uploadFile ? uploadFile.name : 'Choose PDF file'}</span>
-                    <span className="text-muted" style={{ fontSize: '0.74rem' }}>Max 10 MB · Auto-compressed</span>
+                    <span className="text-muted" style={{ fontSize: '0.74rem', display: 'block', marginTop: '4px' }}>
+                      Max 10 MB · Auto-compressed
+                    </span>
                   </label>
                 </div>
                 <button type="submit" className="btn-primary btn-block" disabled={uploading || !r2Configured}>
@@ -338,13 +341,7 @@ export default function Policies() {
 
         <div className="card card-flush pol-viewer-card">
           {viewingDoc ? (
-            <>
-              <div className="card-header" style={{ padding: '14px 20px', marginBottom: 0 }}>
-                <h3 className="card-title">{viewingDoc.title}</h3>
-                <button type="button" className="btn-secondary btn-sm" onClick={() => setViewingDoc(null)}>Close Viewer</button>
-              </div>
-              <PdfIframe doc={viewingDoc} />
-            </>
+            <PdfIframe doc={viewingDoc} onClose={() => setViewingDoc(null)} />
           ) : (
             <div className="empty-state" style={{ flex: 1, border: 'none', background: 'transparent' }}>
               <div className="empty-state-icon"><Eye size={20} /></div>
@@ -361,36 +358,75 @@ export default function Policies() {
 
 
 // Subcomponent to handle fetching blob and rendering iframe securely
-function PdfIframe({ doc }: { doc: PolicyDoc }) {
+function PdfIframe({ doc, onClose }: { doc: PolicyDoc; onClose: () => void }) {
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
+    let active = true;
     let url = '';
     const fetchBlob = async () => {
       setLoading(true);
+      setErrorMsg(null);
+      setBlobUrl(null);
       try {
         const res = await api.get(`/api/policies/${doc.id}/download`, {
-          responseType: 'blob'
+          params: { inline: true },
+          responseType: 'blob',
         });
-        url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
+        if (!active) return;
+        url = window.URL.createObjectURL(new Blob([res.data], { type: doc.content_type || 'application/pdf' }));
         setBlobUrl(url);
-      } catch (err) {
-        console.error(err);
+      } catch (err: unknown) {
+        if (!active) return;
+        let msg = getApiErrorMessage(err, 'Failed to load PDF preview.');
+        if (axios.isAxiosError(err) && err.response?.data instanceof Blob) {
+          try {
+            const raw = await err.response.data.text();
+            const parsed = JSON.parse(raw) as { detail?: string };
+            if (parsed?.detail) msg = parsed.detail;
+          } catch {
+            // Keep default message if blob is not JSON
+          }
+        }
+        setErrorMsg(msg);
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
-    fetchBlob();
+    void fetchBlob();
     return () => {
+      active = false;
       if (url) window.URL.revokeObjectURL(url);
     };
-  }, [doc.id]);
-
-  if (loading) return <div className="spinner-large" style={{ margin: 'auto' }}></div>;
-  if (!blobUrl) return <div className="alert alert-danger" style={{ margin: '20px' }}>Failed to load PDF preview.</div>;
+  }, [doc.id, doc.content_type]);
 
   return (
-    <iframe src={blobUrl} className="pol-iframe" title={doc.title} />
+    <>
+      <div className="card-header" style={{ padding: '14px 20px', marginBottom: 0 }}>
+        <h3 className="card-title">{doc.title}</h3>
+        <div className="row-gap">
+          {blobUrl && (
+            <a
+              href={blobUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn-secondary btn-sm"
+            >
+              <ExternalLink size={13} /> Open in New Tab
+            </a>
+          )}
+          <button type="button" className="btn-secondary btn-sm" onClick={onClose}>Close Viewer</button>
+        </div>
+      </div>
+      {loading ? (
+        <div className="spinner-large" style={{ margin: 'auto' }}></div>
+      ) : !blobUrl ? (
+        <div className="alert alert-danger" style={{ margin: '20px' }}>{errorMsg || 'Failed to load PDF preview.'}</div>
+      ) : (
+        <iframe src={blobUrl} className="pol-iframe" title={doc.title} />
+      )}
+    </>
   );
 }
