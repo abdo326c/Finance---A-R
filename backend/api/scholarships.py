@@ -71,7 +71,8 @@ def get_student_scholarships_api(student_id: int, term: str, year: int, current_
         ))
     return result
 
-@router.post("/", response_model=dict)
+@router.post("", response_model=dict)  # also without the slash: a redirect would lose the session cookie behind the proxy
+@router.post("/", response_model=dict, include_in_schema=False)
 def add_scholarship(req: AddScholarshipRequest, current_user = Depends(require_editor), db: Session = Depends(get_db)):
     student = fawry_bridge.ensure_ar_student_stub(db, req.student_id)
     if not student:
