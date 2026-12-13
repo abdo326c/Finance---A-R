@@ -154,7 +154,7 @@ describe('Dashboard', () => {
     expect(await screen.findByText('Native Currency Ledgers')).toBeInTheDocument();
     expect(cachedGetMock).toHaveBeenCalledWith(
       '/api/dashboard/metrics',
-      expect.objectContaining({ params: { term: 'Spring', year: '2026', college: 'All Colleges', level: 'All Levels' } }),
+      expect.objectContaining({ params: { term: 'Spring', year: '2026', college: 'All Colleges' } }),
       30_000,
     );
     expect(screen.getAllByText('Net Receivable').length).toBeGreaterThanOrEqual(1);
@@ -181,7 +181,7 @@ describe('Dashboard', () => {
     await waitFor(() => {
       expect(cachedGetMock).toHaveBeenLastCalledWith(
         '/api/dashboard/metrics',
-        expect.objectContaining({ params: { term: 'Spring', year: '2026', college: 'ENG', level: 'All Levels' } }),
+        expect.objectContaining({ params: { term: 'Spring', year: '2026', college: 'ENG' } }),
         30_000,
       );
     });

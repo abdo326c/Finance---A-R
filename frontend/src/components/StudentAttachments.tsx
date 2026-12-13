@@ -97,7 +97,8 @@ export default function StudentAttachments({ studentId, canEdit, onCountChange }
 
   const loadAttachments = useCallback(async () => {
     try {
-      setLoading(true);
+      // The spinner is switched on when the student changes (below); refreshes
+      // after an upload or delete just update the list in place.
       const res = await api.get<AttachmentListResponse>(`/api/attachments/student/${studentId}`);
       setConfigured(res.data.configured);
       setItems(res.data.items);
@@ -110,12 +111,38 @@ export default function StudentAttachments({ studentId, canEdit, onCountChange }
     }
   }, [studentId, onCountChange, toast]);
 
-  useEffect(() => {
+  // A different student clears the form while rendering, not in an effect
+  // (react.dev: "adjusting some state when a prop changes").
+  const [formStudentId, setFormStudentId] = useState(studentId);
+  if (formStudentId !== studentId) {
+    setFormStudentId(studentId);
     setFilterCategory('All');
     setSelectedFile(null);
     setNotes('');
-    void loadAttachments();
-  }, [studentId, loadAttachments]);
+    setLoading(true);
+  }
+
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      try {
+        const res = await api.get<AttachmentListResponse>(`/api/attachments/student/${studentId}`);
+        if (!active) return; // a newer student was opened meanwhile
+        setConfigured(res.data.configured);
+        setItems(res.data.items);
+        setTotalBytes(res.data.total_bytes || 0);
+        onCountChange?.(res.data.items.length);
+      } catch (err: unknown) {
+        if (active) toast.error(getApiErrorMessage(err, 'Failed to load student attachments.'));
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    void load();
+    return () => {
+      active = false;
+    };
+  }, [studentId, onCountChange, toast]);
 
   const presentCategories = useMemo(() => {
     const set = new Set(items.map((item) => item.category));

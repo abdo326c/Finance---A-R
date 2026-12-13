@@ -389,11 +389,15 @@ export default function Topbar({
             <button
               type="button"
               className="inbox-summary-pill"
-              onClick={() => navigate('/bulk?tab=fawry-sync')}
+              onClick={() => navigate(
+                inboxSummary.fawry === 0 && inboxSummary.bm > 0
+                  ? '/bulk?tab=fawry-sync&source=bm'
+                  : '/bulk?tab=fawry-sync',
+              )}
               title={`${inboxSummary.fawry} Fawry + ${inboxSummary.bm} BM unposted payments waiting in Live Sync`}
             >
               <Inbox size={13} />
-              <span>{inboxSummary.total} Unposted</span>
+              <span>{inboxSummary.total}<span className="inbox-summary-label"> Unposted</span></span>
             </button>
           )}
 
@@ -472,14 +476,15 @@ export default function Topbar({
                 }
               }}
               title="Switch seamlessly to Student Payments Database without logging in again"
+              aria-label="Open Student Payments Database"
             >
-              <span>Student Payments Database</span>
+              <span className="suite-switch-label">Student Payments Database</span>
               <ArrowUpRight size={13} />
             </button>
           )}
 
           <div className="user-profile-topbar">
-            <div className="user-avatar-mini" aria-hidden="true">
+            <div className="user-avatar-mini" title={username}>
               <User size={13} />
             </div>
             <span className="user-email-text" title={username}>{username}</span>

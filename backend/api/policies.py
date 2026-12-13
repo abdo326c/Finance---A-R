@@ -640,15 +640,17 @@ def upload_document(
     current_user=Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    # Check the file first: a bad file is the caller's error (400/413) whether
+    # or not storage is set up.
+    contents = read_upload_bounded(file, max_bytes=MAX_FILE_SIZE, allowed_exts=ALLOWED_POLICY_EXTS)
+    if not contents:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
     if not r2_storage.is_r2_configured():
         raise HTTPException(
             status_code=503,
             detail="Cloudflare R2 storage is not configured on this server.",
         )
-
-    contents = read_upload_bounded(file, max_bytes=MAX_FILE_SIZE, allowed_exts=ALLOWED_POLICY_EXTS)
-    if not contents:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
 
     clean_name = safe_filename(file.filename or "policy.pdf", "policy.pdf")
     stem, ext = os.path.splitext(clean_name)

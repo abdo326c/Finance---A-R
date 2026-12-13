@@ -206,7 +206,6 @@ export default function Dashboard() {
   const term = termOverride ?? defaultTerm;
   const year = yearOverride ?? defaultYear;
   const [college, setCollege] = useState('All Colleges');
-  const [level, setLevel] = useState('All Levels');
   const [sortKey, setSortKey] = useState<SortKey>('Net_Balance');
   const [sortDesc, setSortDesc] = useState(true);
 
@@ -223,7 +222,7 @@ export default function Dashboard() {
       try {
         const result = await cachedGet<DashboardData>(
           '/api/dashboard/metrics',
-          { params: { term, year, college, level }, signal: controller.signal },
+          { params: { term, year, college }, signal: controller.signal },
           30_000,
         );
         if (!controller.signal.aborted) setData(result);
@@ -239,16 +238,15 @@ export default function Dashboard() {
     return () => {
       controller.abort();
     };
-  }, [term, year, college, level, toast]);
+  }, [term, year, college, toast]);
 
   const hasFilters =
-    term !== defaultTerm || year !== defaultYear || college !== 'All Colleges' || level !== 'All Levels';
+    term !== defaultTerm || year !== defaultYear || college !== 'All Colleges';
 
   const resetFilters = () => {
     setTermOverride(null);
     setYearOverride(null);
     setCollege('All Colleges');
-    setLevel('All Levels');
   };
 
   const breakdown = useMemo(() => data?.breakdown ?? [], [data?.breakdown]);
@@ -420,18 +418,6 @@ export default function Dashboard() {
             </select>
           </div>
 
-          <div className="form-group">
-            <label htmlFor="dash-level">Level</label>
-            <select id="dash-level" value={level} onChange={(e) => setLevel(e.target.value)}>
-              <option value="All Levels">All Levels</option>
-              {(lookups.levels || ['UG', 'PG']).map((l: string) => (
-                <option key={l} value={l}>
-                  {l === 'PG' ? 'PG (Postgraduate)' : l === 'UG' ? 'UG (Undergraduate)' : l}
-                </option>
-              ))}
-            </select>
-          </div>
-
           {hasFilters && (
             <button type="button" className="btn-ghost" onClick={resetFilters}>
               <RotateCcw size={14} />
@@ -573,7 +559,7 @@ export default function Dashboard() {
               <h3>No Student Ledger Activity Matched</h3>
               <p>
                 {hasFilters
-                  ? 'Try clearing or widening the term, academic year, college, or level filter.'
+                  ? 'Try clearing or widening the term, academic year, or college filter.'
                   : 'Student account analytics will populate once registration invoices or payments are recorded.'}
               </p>
               {hasFilters && (

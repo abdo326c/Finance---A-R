@@ -140,7 +140,7 @@ export default function BulkOperations() {
       </div>
 
       {activeTab === 'fawry-sync' ? (
-        <FawryLiveSync />
+        <FawryLiveSync key={searchParams.get('source') || 'fawry'} initialSource={searchParams.get('source') === 'bm' ? 'bm' : 'fawry'} />
       ) : activeTab === 'power-campus' ? (
         <PowerCampusSync />
       ) : (

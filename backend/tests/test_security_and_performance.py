@@ -313,17 +313,31 @@ class SecurityAndPerformanceTests(unittest.TestCase):
         )
         self.assertEqual(oversized.status_code, 413)
 
-        good = self.client.post(
-            "/api/policies/upload",
-            headers=admin_hdrs,
-            data={"title": "Tuition Rules", "academic_year": "2026"},
-            files={"file": ('../../evil"name?.pdf', io.BytesIO(b"%PDF-1.4\n"), "application/pdf")},
-        )
-        self.assertEqual(good.status_code, 200)
-        doc_id = good.json()["id"]
+        # Policy files live in Cloudflare R2; stand in for it with a dict.
+        import r2_storage
+        from unittest import mock
+        stored: dict[str, tuple[bytes, str]] = {}
 
-        dl = self.client.get(f"/api/policies/{doc_id}/download", headers=admin_hdrs)
-        self.assertEqual(dl.status_code, 200)
+        def fake_upload(key, data, content_type):
+            stored[key] = (data, content_type)
+
+        def fake_download(key):
+            if key not in stored:
+                raise r2_storage.R2ObjectNotFoundError("missing")
+            return stored[key]
+
+        with mock.patch.object(r2_storage, "is_r2_configured", return_value=True),              mock.patch.object(r2_storage, "upload_object", side_effect=fake_upload),              mock.patch.object(r2_storage, "download_object", side_effect=fake_download):
+            good = self.client.post(
+                "/api/policies/upload",
+                headers=admin_hdrs,
+                data={"title": "Tuition Rules", "academic_year": "2026"},
+                files={"file": ('../../evil"name?.pdf', io.BytesIO(b"%PDF-1.4\n"), "application/pdf")},
+            )
+            self.assertEqual(good.status_code, 200, good.content)
+            doc_id = good.json()["id"]
+
+            dl = self.client.get(f"/api/policies/{doc_id}/download", headers=admin_hdrs)
+            self.assertEqual(dl.status_code, 200, dl.content)
         disp = dl.headers.get("content-disposition", "")
         self.assertNotIn("..", disp)
         self.assertNotIn("\n", disp)

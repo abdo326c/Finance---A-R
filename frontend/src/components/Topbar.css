@@ -17,9 +17,22 @@
 .topbar-left {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
+  gap: 0.6rem;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 auto;
+}
+
+/* Every control in the bar: same height, box model and text baseline. */
+.workspace-topbar button,
+.workspace-topbar .active-period-pill,
+.workspace-topbar .workspace-badge-locked,
+.workspace-topbar .user-profile-topbar {
+  box-sizing: border-box;
+  line-height: 1;
+}
+
+.workspace-topbar svg {
+  flex-shrink: 0;
 }
 
 .sidebar-collapse-btn {
@@ -56,9 +69,9 @@
   font-size: 0.8rem;
   cursor: pointer;
   transition: all 0.15s ease;
-  min-width: 220px;
+  min-width: 0;
   max-width: 340px;
-  flex: 0 1 300px;
+  flex: 1 1 300px;
 }
 
 .topbar-search-trigger:hover {
@@ -75,6 +88,7 @@
 }
 
 .search-shortcut {
+  flex-shrink: 0;
   font-family: var(--font-mono);
   font-size: 0.66rem;
   color: var(--text-muted);
@@ -183,7 +197,7 @@
 .topbar-right {
   display: flex;
   align-items: center;
-  gap: 0.65rem;
+  gap: 0.5rem;
   flex-shrink: 0;
   position: relative;
 }
@@ -252,7 +266,7 @@
   border: 1px solid var(--primary-border);
   color: var(--primary);
   font-family: inherit;
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   font-weight: 600;
   cursor: pointer;
   transition: all 0.15s ease;
@@ -327,11 +341,13 @@
 }
 
 .action-icon-btn {
+  width: 26px;
+  height: 26px;
   background: transparent;
   border: none;
   color: var(--text-muted);
   cursor: pointer;
-  padding: 0.28rem;
+  padding: 0;
   border-radius: 5px;
   display: inline-flex;
   align-items: center;
@@ -580,6 +596,31 @@
 
 .cmd-route-arrow {
   color: var(--text-muted);
+}
+
+/* Narrower screens: drop text before anything overlaps. */
+@media (max-width: 1400px) {
+  .user-email-text {
+    display: none;
+  }
+}
+
+@media (max-width: 1280px) {
+  .suite-switch-label {
+    display: none;
+  }
+
+  .suite-switch-btn {
+    width: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 1100px) {
+  .inbox-summary-label {
+    display: none;
+  }
 }
 
 @media (max-width: 1024px) {

@@ -14,8 +14,11 @@
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-  padding: 0.35rem 0.7rem;
-  border-radius: 999px;
+  box-sizing: border-box;
+  height: 35px;
+  padding: 0 0.8rem;
+  border-radius: 8px;
+  white-space: nowrap;
   font-size: 0.76rem;
   font-weight: 600;
   color: var(--info);

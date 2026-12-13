@@ -80,7 +80,9 @@ const EMPTY_FILTERS: TextFilters = {
   maxAmount: '',
   studentIds: '',
   refs: '',
-  limit: 500,
+  // Same window as the top bar's Unposted counter (latest 2000), so every
+  // payment it counts is listed here.
+  limit: 2000,
 };
 
 /** Split a pasted list (one per line, or separated by commas, semicolons or spaces). */
@@ -124,7 +126,7 @@ const DATE_PRESETS: { key: string; label: string; range: () => [string, string] 
   { key: 'all', label: 'All', range: () => ['', ''] },
 ];
 
-export default function FawryLiveSync() {
+export default function FawryLiveSync({ initialSource = 'fawry' }: { initialSource?: SyncSource } = {}) {
   const { lookups } = useLookups();
   const { toast } = useToast();
   const canPost = isAccountantOrAdmin();
@@ -134,7 +136,7 @@ export default function FawryLiveSync() {
   const [posting, setPosting] = useState(false);
 
   // Fawry payments, or Banque Misr USD deposits (always posted as tuition).
-  const [source, setSource] = useState<SyncSource>('fawry');
+  const [source, setSource] = useState<SyncSource>(initialSource);
   const isBm = source === 'bm';
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
