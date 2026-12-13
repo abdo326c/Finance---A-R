@@ -848,3 +848,38 @@ def reset_password(request: Request, req: ResetPasswordRequest, db: Session = De
     db.commit()
 
     return {"message": "Your password has been reset. You can now sign in with your new password."}
+
+
+def authorize_bridge_or_session(request: Request, purpose: str) -> AuthUser:
+    """The signed-in A/R user, or the Student Payments user behind a short-lived
+    bridge token (X-Fawry-Bridge-Token) signed with the shared SSO secret for
+    `purpose`. A bridge token is checked against the live login (same id and
+    token version), so signing out or a password change ends it at once."""
+    bridge_token = request.headers.get("x-fawry-bridge-token", "").strip()
+    if bridge_token:
+        try:
+            payload = jwt.decode(bridge_token, get_sso_secret(), algorithms=[ALGORITHM])
+            if payload.get("purpose") != purpose:
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid bridge token purpose.")
+            email = str(payload.get("email") or "").strip().lower()
+            uid = str(payload.get("sub") or "").strip()
+            tv = int(payload.get("tv", -1))
+            if not email:
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid bridge token identity.")
+        except (JWTError, ValueError, TypeError):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired bridge token.")
+
+        store = get_auth_store()
+        login = store.get_login_for_session(email)
+        if not login or (uid and str(login.id) != uid) or tv != int(login.token_version or 0):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Bridge session is no longer valid.")
+
+        user = store.resolve_auth_user(login)
+        if not user.is_active or role_level(user.ar_role) == 0:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your account does not have Finance A/R access.")
+        return user
+
+    auth_hdr = request.headers.get("authorization", "").strip()
+    parts = auth_hdr.split(None, 1)
+    bearer = parts[1].strip() if auth_hdr.lower().startswith("bearer ") and len(parts) > 1 else None
+    return get_current_user(request, token=bearer)

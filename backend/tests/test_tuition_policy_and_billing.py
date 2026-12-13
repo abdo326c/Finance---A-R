@@ -1285,10 +1285,14 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
         self.assertEqual(infer_student_level(None, "Exec Master of Business Administration"), "PG")
         self.assertEqual(infer_student_level(None, "Ph.D:Software Engineering"), "PG")
         self.assertEqual(infer_student_level(None, "Bachelor of Science in Computer Science"), "UG")
+        # The (PG)/(UG) tag in Student Payments' program is the shared source of the
+        # level, so it beats A/R's stored copy (both apps must show the same level).
         self.assertEqual(
             infer_student_level("UG", "(PG) Graduate / Master / Exec Master of Business Administration"),
-            "UG",
+            "PG",
         )
+        # A stored level still applies when the program has no tag.
+        self.assertEqual(infer_student_level("UG", "Business Administration"), "UG")
 
         admin_hdr = self._auth_header("policy_admin@nu.edu.eg", "AdminPass123!")
         editor_hdr = self._auth_header("policy_editor@nu.edu.eg", "EditorPass123!")

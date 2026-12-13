@@ -452,13 +452,44 @@ _PG_TAG_RE = re.compile(r"(?:^|[\s(\[/\-])pg(?:[\s)\]/\-]|$)")
 _UG_TAG_RE = re.compile(r"(?:^|[\s(\[/\-])ug(?:[\s)\]/\-]|$)")
 
 
+_LEADING_LEVEL_TAG_RE = re.compile(r"^\s*[\(\[]\s*(pg|ug)\s*[\)\]]\s*", re.IGNORECASE)
+
+
+def program_level_tag(program) -> str | None:
+    """'PG'/'UG' from a program that starts with the Student Payments tag, e.g.
+    '(PG) Graduate / Master ...'. That tag is the shared source of a student's level.
+    A tag with nothing after it is ignored."""
+    text = str(program or "")
+    m = _LEADING_LEVEL_TAG_RE.match(text)
+    # A bare "(PG)" with no programme after it is what the Payments app used to save
+    # for an empty program field, so it says nothing reliable about the level.
+    if not m or not text[m.end():].strip():
+        return None
+    return m.group(1).upper()
+
+
+def with_program_level_tag(program, level) -> str | None:
+    """The program with its leading '(PG)'/'(UG)' tag set to `level` (the format the
+    Student Payments app uses). An empty program stays empty: the tag alone says nothing
+    about the programme, and the level is then kept in A/R only."""
+    lvl = normalize_student_level(level)
+    body = _LEADING_LEVEL_TAG_RE.sub("", str(program or "")).strip()
+    if not body:
+        return None
+    return f"({lvl}) {body}" if lvl else body
+
+
 def infer_student_level(raw_level=None, program=None) -> str | None:
     """
     Resolve a student's academic level ('PG' or 'UG'):
-      1) Explicit stored/provided `raw_level` if valid
-      2) Program string from Fawry master or local record (e.g. '(PG) Graduate / Master / ...',
-         '(UG) Undergraduate / ...', 'Exec Master of Business Administration', 'Ph.D:...', etc.)
+      1) A leading '(PG)'/'(UG)' tag on the program (Student Payments master data, the
+         shared source of truth, so both apps always agree)
+      2) Explicit stored/provided `raw_level` if valid
+      3) Program keywords (e.g. 'Exec Master of Business Administration', 'Ph.D:...')
     """
+    tagged = program_level_tag(program)
+    if tagged:
+        return tagged
     explicit = normalize_student_level(raw_level)
     if explicit:
         return explicit

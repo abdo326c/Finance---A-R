@@ -138,7 +138,8 @@ def _collect_statement(db, sid=None, sys=None, bank=None, start_date=None, end_d
     Returns (rows, currency_totals, total_count, fawry_dir). The Fawry reads run in
     parallel with the A/R queries so the request costs ~2 round trips, not ~7.
     """
-    dir_future = in_background(fawry_bridge.get_students_by_ids, [sid]) if sid else None
+    # One student's statement: read the current shared master record, not a cached copy.
+    dir_future = in_background(fawry_bridge.get_students_by_ids, [sid], True) if sid else None
     payments_future = _start_linked_payments(db, sid, sys, bank, start_date, end_date, terms, years)
 
     base_q = _build_statement_base_query(db, sid, sys, bank, start_date, end_date, terms, years)
@@ -260,7 +261,7 @@ def search_statement(
             merged_student = fawry_bridge.merge_student_view(sid, local_st, fawry_dir)
             has_student = bool(local_st or sid in fawry_dir)
         else:
-            fs = fawry_bridge.get_student(sid)
+            fs = fawry_bridge.get_student(sid, force_refresh=True)
             merged_student = fawry_bridge.merge_student_view(
                 sid, local_st, {sid: fs} if fs else {}
             )

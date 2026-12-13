@@ -3,9 +3,8 @@ import datetime
 import logging
 from typing import Optional, Union
 import pandas as pd
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
-from jose import JWTError, jwt
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
@@ -28,8 +27,8 @@ from models import (
     write_audit,
     get_static_lookups,
 )
-from auth_store import AuthUser, get_auth_store, role_level
-from api.auth import ALGORITHM, get_current_user, get_sso_secret, require_editor
+from auth_store import AuthUser, role_level
+from api.auth import authorize_bridge_or_session, get_current_user, require_editor
 from api.lookups import get_db_config_list
 from api.payment_plans import get_student_next_installment
 from config import VALID_COLLEGES
@@ -46,6 +45,8 @@ from helpers import (
     infer_student_level,
     map_college_code,
     normalize_student_level,
+    program_level_tag,
+    with_program_level_tag,
 )
 from security import escape_pdf_text, safe_filename, sanitize_dataframe_for_excel
 from workspace_guard import is_strict_workspace_mode, other_workspace, workspace_expected_level
@@ -75,6 +76,10 @@ class MasterDataUpdate(BaseModel):
     sponsor_name: Optional[str] = None
     sibling_id: Optional[Union[int, str]] = None
     general_notes: Optional[str] = None
+    # The identity values the form was opened with. Only fields the user changed
+    # from these are written to the shared student master, so an older A/R form
+    # never overwrites a newer edit made in Student Payments.
+    original: Optional[dict[str, Optional[str]]] = None
 
 class StatusUpdate(BaseModel):
     term: str
@@ -89,7 +94,9 @@ class FinancialStatusUpdate(BaseModel):
 
 @router.get("/profile/{student_id}")
 def get_student_profile(student_id: int, current_user = Depends(get_current_user), db: Session = Depends(get_db)):
-    fawry_future = in_background(fawry_bridge.get_student, student_id)  # overlaps the A/R read
+    # Always the current shared master record: an edit made in Student Payments a
+    # moment ago must show here (no per-instance cache for a single student).
+    fawry_future = in_background(fawry_bridge.get_student, student_id, True)  # overlaps the A/R read
     local_student = db.get(Student, student_id)
     fawry_student = fawry_future.result()
     if not local_student and not fawry_student:
@@ -114,6 +121,14 @@ def get_student_profile(student_id: int, current_user = Depends(get_current_user
 
     active_period = get_active_academic_period(db)
     eff_level = infer_student_level(local_student.level if local_student else None, program=merged.get("program"))
+    if local_student is not None and eff_level and local_student.level != eff_level:
+        # Reports and dashboards read the A/R copy of the level; keep it in step
+        # with the shared master's (PG)/(UG) program tag.
+        try:
+            local_student.level = eff_level
+            db.commit()
+        except Exception:
+            db.rollback()
     from types import SimpleNamespace
     rate_target = SimpleNamespace(
         id=student_id,
@@ -148,33 +163,7 @@ def get_student_profile(student_id: int, current_user = Depends(get_current_user
 
 
 def _authorize_student_360(request: Request) -> AuthUser:
-    bridge_token = request.headers.get("x-fawry-bridge-token", "").strip()
-    if bridge_token:
-        try:
-            payload = jwt.decode(bridge_token, get_sso_secret(), algorithms=[ALGORITHM])
-            if payload.get("purpose") != BRIDGE_360_PURPOSE:
-                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid bridge token purpose.")
-            email = str(payload.get("email") or "").strip().lower()
-            uid = str(payload.get("sub") or "").strip()
-            tv = int(payload.get("tv", -1))
-            if not email:
-                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid bridge token identity.")
-        except (JWTError, ValueError, TypeError):
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired bridge token.")
-
-        store = get_auth_store()
-        login = store.get_login_for_session(email)
-        if not login or (uid and str(login.id) != uid) or tv != int(login.token_version or 0):
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Bridge session is no longer valid.")
-
-        user = store.resolve_auth_user(login)
-        if not user.is_active or role_level(user.ar_role) == 0:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your account does not have Finance A/R access.")
-        return user
-
-    auth_hdr = request.headers.get("authorization", "").strip()
-    bearer = auth_hdr.split(None, 1)[1].strip() if auth_hdr.lower().startswith("bearer ") and len(auth_hdr.split(None, 1)) > 1 else None
-    return get_current_user(request, token=bearer)
+    return authorize_bridge_or_session(request, BRIDGE_360_PURPOSE)
 
 
 def _collect_workspace_360(ws: str, student_id: int, fawry_student) -> dict:
@@ -282,11 +271,70 @@ def get_student_360(student_id: int, request: Request):
     if not candidates:
         raise HTTPException(status_code=403, detail="Your account does not have access to PG or UG A/R modules.")
 
-    fawry_student = fawry_bridge.get_student(student_id)
+    fawry_student = fawry_bridge.get_student(student_id, force_refresh=True)
     snapshots = [_collect_workspace_360(ws, student_id, fawry_student) for ws in candidates]
     best = max(snapshots, key=lambda snap: (snap["_score"], 1 if snap["workspace"] == primary_ws else 0))
     best.pop("_score", None)
     return best
+
+# Form field -> student_master column, for the identity fields A/R lets you edit.
+_IDENTITY_FIELDS = (
+    ("name", "full_name"), ("arabic_name", "arabic_name"), ("college", "college"),
+    ("program", "program"), ("email", "email"), ("personal_email", "personal_email"),
+    ("mobile", "mobile"), ("guardian_name", "guardian_name"), ("guardian_mobile", "guardian_mobile"),
+)
+
+
+def _norm_text(value) -> Optional[str]:
+    cleaned = clean_excel_str(value)
+    return str(cleaned).strip() or None if cleaned is not None else None
+
+
+def _save_identity_to_master(student_id: int, data: "MasterDataUpdate", norm_college: Optional[str]) -> None:
+    """Write the identity fields the user changed to the shared student master
+    (Student Payments). A changed level becomes the program's (PG)/(UG) tag there."""
+    current = fawry_bridge.get_student(student_id, force_refresh=True)
+    current_view = {
+        "name": current.full_name if current else None,
+        "arabic_name": current.arabic_name if current else None,
+        "college": current.college if current else None,  # already the mapped code
+        "program": current.program if current else None,
+        "email": current.email if current else None,
+        "personal_email": current.personal_email if current else None,
+        "mobile": current.mobile if current else None,
+        "guardian_name": current.guardian_name if current else None,
+        "guardian_mobile": current.guardian_mobile if current else None,
+    }
+    baseline = data.original if isinstance(data.original, dict) else current_view
+
+    changes: dict[str, Optional[str]] = {}
+    for field, column in _IDENTITY_FIELDS:
+        submitted = norm_college if field == "college" else _norm_text(getattr(data, field, None))
+        before = baseline.get(field)
+        before = (
+            map_college_code(before, STANDARD_COLLEGE_CODES) if field == "college" and before else _norm_text(before)
+        )
+        if submitted != before:
+            changes[column] = submitted
+
+    new_level = normalize_student_level(data.level) if data.level else None
+    if new_level:
+        program = changes.get("program", current.program if current else None)
+        if infer_student_level(None, program=program) != new_level or program_level_tag(program) is None:
+            tagged = with_program_level_tag(program, new_level)
+            if tagged and tagged != (current.program if current else None):
+                changes["program"] = tagged
+    elif "program" in changes:
+        # Keep the level tag the program already had when only its name changed.
+        old_tag = program_level_tag(current.program if current else None)
+        if old_tag and program_level_tag(changes["program"]) is None:
+            changes["program"] = with_program_level_tag(changes["program"], old_tag)
+
+    if changes or current is None:
+        if current is None and "full_name" not in changes:
+            changes["full_name"] = _norm_text(data.name)
+        fawry_bridge.update_student_master_fields(student_id, changes)
+
 
 @router.put("/profile/{student_id}")
 def update_student_profile(student_id: int, data: MasterDataUpdate, current_user = Depends(require_editor), db: Session = Depends(get_db)):
@@ -302,14 +350,6 @@ def update_student_profile(student_id: int, data: MasterDataUpdate, current_user
     elif data.level == "":
         student.level = None
 
-    if data.arabic_name is not None:
-        student.arabic_name = clean_excel_str(data.arabic_name)
-    if data.personal_email is not None:
-        student.personal_email = clean_excel_str(data.personal_email)
-    if data.guardian_name is not None:
-        student.guardian_name = clean_excel_str(data.guardian_name)
-    if data.guardian_mobile is not None:
-        student.guardian_mobile = clean_excel_str(data.guardian_mobile)
     if data.nationality is not None:
         student.nationality = clean_excel_str(data.nationality)
     if data.admit_year is not None and str(data.admit_year).strip() != "":
@@ -328,32 +368,32 @@ def update_student_profile(student_id: int, data: MasterDataUpdate, current_user
     )
 
     if fawry_bridge.has_student_master_table():
-        fawry_bridge.upsert_student_master(
-            student_id=student_id,
-            full_name=data.name,
-            college=norm_college,
-            program=data.program,
-            email=data.email,
-            mobile=data.mobile,
-            source="Finance A/R",
-            arabic_name=student.arabic_name,
-            personal_email=student.personal_email,
-            guardian_name=student.guardian_name,
-            guardian_mobile=student.guardian_mobile,
-        )
-        # Keep identity fields deduplicated out of Finance A/R DB
+        _save_identity_to_master(student_id, data, norm_college)
+        # Identity lives only in the shared student master; drop any old A/R copies.
         student.name = None
         student.college = None
         student.program = None
         student.email = None
         student.mobile = None
         student.national_id = None
+        student.arabic_name = None
+        student.personal_email = None
+        student.guardian_name = None
+        student.guardian_mobile = None
     else:
         student.name = data.name
         student.college = norm_college
         student.program = data.program
         student.email = clean_excel_str(data.email)
         student.mobile = clean_excel_str(data.mobile)
+        if data.arabic_name is not None:
+            student.arabic_name = clean_excel_str(data.arabic_name)
+        if data.personal_email is not None:
+            student.personal_email = clean_excel_str(data.personal_email)
+        if data.guardian_name is not None:
+            student.guardian_name = clean_excel_str(data.guardian_name)
+        if data.guardian_mobile is not None:
+            student.guardian_mobile = clean_excel_str(data.guardian_mobile)
     student.price_per_hr = data.price_per_hr or 0.0
     if data.use_custom_rate is not None:
         student.use_custom_rate = bool(data.use_custom_rate)
@@ -389,7 +429,9 @@ def update_student_status(student_id: int, data: StatusUpdate, current_user = De
 
 @router.get("/clearance/{student_id}")
 def issue_clearance(student_id: int, current_user = Depends(get_current_user), db: Session = Depends(get_db)):
-    fawry_future = in_background(fawry_bridge.get_student, student_id)  # overlaps the A/R read
+    # Always the current shared master record: an edit made in Student Payments a
+    # moment ago must show here (no per-instance cache for a single student).
+    fawry_future = in_background(fawry_bridge.get_student, student_id, True)  # overlaps the A/R read
     local_student = db.get(Student, student_id)
     fawry_student = fawry_future.result()
     if not local_student and not fawry_student:

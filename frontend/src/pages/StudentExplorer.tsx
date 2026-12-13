@@ -199,6 +199,19 @@ export default function StudentExplorer() {
         sponsor_name: editData.sponsor_name || '',
         sibling_id: editData.sibling_id ? String(editData.sibling_id) : '',
         general_notes: editData.general_notes || '',
+        // What the form opened with: the server saves only the identity fields
+        // changed from these, so an edit made meanwhile in Student Payments survives.
+        original: {
+          name: profile.student.name ?? null,
+          arabic_name: profile.student.arabic_name ?? null,
+          college: profile.student.college ?? null,
+          program: profile.student.program ?? null,
+          email: profile.student.email ?? null,
+          personal_email: profile.student.personal_email ?? null,
+          mobile: profile.student.mobile ?? null,
+          guardian_name: profile.student.guardian_name ?? null,
+          guardian_mobile: profile.student.guardian_mobile ?? null,
+        },
       };
       await api.put(`/api/explorer/profile/${profile.student.id}`, payload);
       toast.success("Master data updated successfully");

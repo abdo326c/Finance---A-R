@@ -64,7 +64,12 @@ class FawryStudent:
 
 
 def _utc_now_str() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    """UTC time in the same ISO form the Student Payments app writes
+    (JavaScript toISOString, e.g. 2026-12-13T10:15:42.123Z). That app reloads its
+    student list when MAX(updated_at) grows; the old "YYYY-MM-DD HH:MM:SS" form
+    sorts below same-day ISO values, so A/R edits never triggered a reload there."""
+    now = datetime.now(timezone.utc)
+    return now.strftime("%Y-%m-%dT%H:%M:%S.") + f"{now.microsecond // 1000:03d}Z"
 
 
 def invalidate_student_cache() -> None:
@@ -505,6 +510,60 @@ def _execute_student_master_write(full_sql: str, full_args: list[Any], core_sql:
             with _CACHE_LOCK:
                 _OPTIONAL_COLS_SUPPORTED = False
     backend.execute_write(core_sql, core_args)
+
+
+# Identity columns A/R may change in student_master (the shared source of truth).
+STUDENT_MASTER_EDITABLE = (
+    "full_name", "arabic_name", "national_id", "email", "personal_email",
+    "mobile", "guardian_name", "guardian_mobile", "college", "program",
+)
+_OPTIONAL_MASTER_COLS = {"arabic_name", "personal_email", "guardian_name", "guardian_mobile"}
+
+
+def update_student_master_fields(student_id: int, changes: dict[str, Optional[str]], source: str = "Finance A/R") -> bool:
+    """Write exactly these student_master columns for one student; None or "" clears a
+    column. Other columns are left alone. Creates the row if it does not exist yet.
+    Returns True when something was written."""
+    clean: dict[str, Optional[str]] = {}
+    for col, val in (changes or {}).items():
+        if col not in STUDENT_MASTER_EDITABLE:
+            raise ValueError(f"student_master column not editable: {col}")
+        clean[col] = _opt_str(val)
+    if not clean:
+        return False
+    if clean.get("full_name") is None and "full_name" in clean:
+        clean.pop("full_name")  # a student always keeps a name
+    if not clean:
+        return False
+
+    sid_str = str(int(student_id))
+    backend = get_auth_store()._backend
+    exists = backend.query("SELECT 1 AS x FROM student_master WHERE student_id = ? LIMIT 1", [sid_str])
+    if not exists:
+        upsert_student_master(
+            student_id=int(student_id),
+            full_name=clean.get("full_name") or f"Student {sid_str}",
+            college=clean.get("college"), program=clean.get("program"),
+            email=clean.get("email"), mobile=clean.get("mobile"),
+            national_id=clean.get("national_id"), source=source,
+            arabic_name=clean.get("arabic_name"), personal_email=clean.get("personal_email"),
+            guardian_name=clean.get("guardian_name"), guardian_mobile=clean.get("guardian_mobile"),
+        )
+        return True
+
+    def _sql(include_optional: bool) -> tuple[str, list[Any]]:
+        cols = [c for c in clean if include_optional or c not in _OPTIONAL_MASTER_COLS]
+        sets = ", ".join(f"{c} = ?" for c in cols)
+        args: list[Any] = [clean[c] for c in cols]
+        sets = f"{sets}, updated_at = ?" if sets else "updated_at = ?"
+        args += [_utc_now_str(), sid_str]
+        return f"UPDATE student_master SET {sets} WHERE student_id = ?", args
+
+    full_sql, full_args = _sql(True)
+    core_sql, core_args = _sql(False)
+    _execute_student_master_write(full_sql, full_args, core_sql, core_args)
+    invalidate_student_cache()
+    return True
 
 
 def upsert_student_master(
