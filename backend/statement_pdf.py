@@ -484,72 +484,7 @@ def create_landscape_pdf(
         story.append(kpi_tbl)
         story.append(Spacer(1, 5))
 
-    # ── 4. Semester Breakdown (when 2+ semester-currency buckets) ──
-    sem_acc: dict[tuple[str, int, str], dict[str, float]] = {}
-    for t, _ in rows:
-        cur = (getattr(t, "currency", None) or "EGP").upper()
-        tm = str(getattr(t, "term", "") or "")
-        yr = int(getattr(t, "academic_year", 0) or 0)
-        b = sem_acc.setdefault((tm, yr, cur), {"charges": 0.0, "discounts": 0.0, "payments": 0.0, "debit": 0.0, "credit": 0.0})
-        tt = str(getattr(t, "transaction_type", "") or "").strip()
-        dr = float(getattr(t, "debit", 0.0) or 0.0)
-        cr = float(getattr(t, "credit", 0.0) or 0.0)
-        b["debit"] += dr
-        b["credit"] += cr
-        if tt in _DISCOUNT_TYPES:
-            b["discounts"] += cr - dr
-        elif tt in _PAYMENT_TYPES:
-            b["payments"] += cr - dr
-        else:
-            b["charges"] += dr - cr
-
-    if len(sem_acc) > 1:
-        sem_rows_data: list[list[Any]] = [[
-            Paragraph("Semester", tbl_hdr_left),
-            Paragraph("Currency", ParagraphStyle("SH_C", parent=tbl_hdr_left, alignment=TA_CENTER)),
-            Paragraph("Charges", tbl_hdr_right),
-            Paragraph("Scholarships", tbl_hdr_right),
-            Paragraph("Payments", tbl_hdr_right),
-            Paragraph("Net Balance", tbl_hdr_right),
-            Paragraph("Standing", ParagraphStyle("SH_S", parent=tbl_hdr_left, alignment=TA_CENTER)),
-        ]]
-        ordered_sems = sorted(sem_acc.items(), key=lambda kv: (_calendar_sem_rank(kv[0][0], kv[0][1]), _CURRENCY_ORDER.get(kv[0][2], 99)))
-        for (tm, yr, cur), b in ordered_sems:
-            net_b = round(b["debit"] - b["credit"], 2)
-            if net_b > 0.005:
-                st_lbl, st_clr = "Balance Due", "#b91c1c"
-            elif net_b < -0.005:
-                st_lbl, st_clr = "Credit", "#0369a1"
-            else:
-                st_lbl, st_clr = "Paid", "#15803d"
-            sem_rows_data.append([
-                Paragraph(f"<b>{escape_pdf_text(tm)} {yr}</b>", cell_left),
-                Paragraph(cur, cell_center),
-                Paragraph(f"{b['charges']:,.2f}", cell_right),
-                Paragraph(f"{b['discounts']:,.2f}" if b["discounts"] > 0.005 else "&mdash;", cell_right),
-                Paragraph(f"{b['payments']:,.2f}" if b["payments"] > 0.005 else "&mdash;", cell_right),
-                Paragraph(f"<b>{_format_balance_str(net_b, cur)}</b>", ParagraphStyle("SNB", parent=cell_right, textColor=colors.HexColor(st_clr))),
-                Paragraph(f"<b>{st_lbl}</b>", ParagraphStyle("SST", parent=cell_center, textColor=colors.HexColor(st_clr))),
-            ])
-        sem_tbl = Table(sem_rows_data, colWidths=[124, 62, 110, 110, 110, 130, 90], repeatRows=1)
-        sem_tbl.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(brand_primary_hex)),
-            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor(subtle_bg)]),
-            ("LINEBELOW", (0, 1), (-1, -1), 0.5, colors.HexColor(soft_border)),
-            ("BOX", (0, 0), (-1, -1), 0.7, colors.HexColor(border_hex)),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("TOPPADDING", (0, 0), (-1, -1), 4.5),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 4.5),
-            ("LEFTPADDING", (0, 0), (-1, -1), 7),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 7),
-        ]))
-        story.append(CondPageBreak(65))
-        story.append(Paragraph("Semester Summary Breakdown", sec_title_st))
-        story.append(Spacer(1, 4))
-        story.append(sem_tbl)
-        story.append(Spacer(1, 7))
-
-    # ── 5. Detailed Transaction Ledger (per-currency sections + running balance) ──
+    # ── 4. Detailed Transaction Ledger (per-currency sections + running balance) ──
     min_ledger_h = 140 if (groups and len(groups[0][1]) <= 1) else 115
     story.append(CondPageBreak(min_ledger_h))
     story.append(Paragraph("Detailed Transaction Ledger", sec_title_st))

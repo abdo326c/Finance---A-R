@@ -222,6 +222,7 @@ class StatementPdfTests(unittest.TestCase):
         hdr_pages = [p for p in pages if "Detailed Transaction Ledger" in p]
         self.assertEqual(len(hdr_pages), 1)
         self.assertIn("INV-000001", hdr_pages[0])
+        self.assertFalse(any("Semester Summary Breakdown" in p for p in pages))
 
     def test_multi_currency_sections_flow_without_large_gap(self):
         rows = []
