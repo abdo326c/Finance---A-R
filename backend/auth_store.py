@@ -1137,6 +1137,23 @@ class AuthStore:
             "target": str(row["target"]),
         }
 
+    def peek_sso_ticket(self, raw_ticket: str, expected_target: str) -> Optional[str]:
+        """The email behind a valid, unused, unexpired ticket for `expected_target`,
+        without using it up (so the app can ask before switching accounts)."""
+        clean = str(raw_ticket or "").strip()
+        if not clean:
+            return None
+        self._ensure_sso_tickets_table()
+        token_hash = hashlib.sha256(clean.encode("utf-8")).hexdigest()
+        rows = self._backend.query(
+            """
+            SELECT email FROM sso_tickets
+            WHERE token_hash = ? AND target = ? AND expires_at >= datetime('now')
+            """,
+            [token_hash, str(expected_target or "").strip().lower()],
+        )
+        return str(rows[0]["email"]).strip().lower() if rows else None
+
     def _ensure_password_reset_table(self) -> None:
         if self._reset_table_ensured:
             return

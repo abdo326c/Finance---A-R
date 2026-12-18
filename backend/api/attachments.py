@@ -19,6 +19,20 @@ from security import safe_filename
 
 logger = logging.getLogger(__name__)
 
+
+STORAGE_UNAVAILABLE = "File storage is not available right now. Please try again later or contact an administrator."
+STORAGE_FAILED = "The file could not be read or saved in storage. Please try again."
+
+
+def _storage_error(exc: Exception, status_code: int) -> HTTPException:
+    """Log the storage detail (bucket keys, provider codes) here; tell the browser only
+    that storage failed."""
+    logger.warning("File storage error: %s", exc, exc_info=exc)
+    return HTTPException(
+        status_code=status_code,
+        detail=STORAGE_UNAVAILABLE if status_code == 503 else STORAGE_FAILED,
+    )
+
 router = APIRouter()
 
 MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 10 MB
@@ -136,9 +150,9 @@ async def upload_student_attachment(
     try:
         r2_storage.upload_object(storage_key, final_bytes, final_ct)
     except r2_storage.R2NotConfiguredError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise _storage_error(exc, 503) from exc
     except r2_storage.R2StorageError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise _storage_error(exc, 502) from exc
 
     row = StudentAttachment(
         student_id=student_id,
@@ -189,11 +203,11 @@ def get_attachment_file(
     try:
         data, r2_ct = r2_storage.download_object(row.storage_key)
     except r2_storage.R2NotConfiguredError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise _storage_error(exc, 503) from exc
     except r2_storage.R2ObjectNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Attachment file missing from storage.") from exc
     except r2_storage.R2StorageError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise _storage_error(exc, 502) from exc
 
     disp = "attachment" if download else "inline"
     fname = safe_filename(row.original_filename or "attachment", fallback="attachment")
@@ -227,9 +241,9 @@ def delete_student_attachment(
     try:
         r2_storage.delete_object(row.storage_key)
     except r2_storage.R2NotConfiguredError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise _storage_error(exc, 503) from exc
     except r2_storage.R2StorageError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise _storage_error(exc, 502) from exc
 
     sid = row.student_id
     cat = row.category

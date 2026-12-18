@@ -121,3 +121,38 @@ VALID_ROLES    = _cfg["VALID_ROLES"]
 DEFAULT_YEAR   = _cfg["DEFAULT_YEAR"]
 ACTIVE_ACADEMIC_YEAR = _cfg["ACTIVE_ACADEMIC_YEAR"]
 ACTIVE_TERM    = _cfg["ACTIVE_TERM"]
+
+
+# ── Deployment ──────────────────────────────────────────────────────────────
+PRODUCTION_APP_ORIGIN = "https://finance-a-r.vercel.app"
+_LOCAL_DEV_ORIGINS = (
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:3000",
+)
+
+
+def is_production() -> bool:
+    """True on the live server: ENV=production (or prod), or running on Cloud Run
+    (which always sets K_SERVICE)."""
+    if os.getenv("ENV", "").strip().lower() in ("production", "prod"):
+        return True
+    return bool(os.getenv("K_SERVICE", "").strip())
+
+
+def default_allowed_origins() -> list[str]:
+    """Browser origins allowed when CORS_ORIGINS is not set: the live app, plus the
+    local dev servers only outside production."""
+    if is_production():
+        return [PRODUCTION_APP_ORIGIN]
+    return [*_LOCAL_DEV_ORIGINS, PRODUCTION_APP_ORIGIN]
+
+
+def docs_enabled() -> bool:
+    """API docs (/docs, /redoc, /openapi.json) are off in production unless ENABLE_DOCS=1,
+    and can always be turned off with DISABLE_DOCS=1."""
+    if os.getenv("DISABLE_DOCS", "").strip().lower() in ("1", "true", "yes"):
+        return False
+    if is_production():
+        return os.getenv("ENABLE_DOCS", "").strip().lower() in ("1", "true", "yes")
+    return True

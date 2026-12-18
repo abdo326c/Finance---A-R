@@ -43,27 +43,46 @@ class ApplyRequest(BaseModel):
     confirm: bool = False
 
 
+def _admin_modules(user: AuthUser) -> list[str]:
+    """The configured modules this person administers, from their own PG/UG roles
+    (the same for a session and for a bridge token)."""
+    roles = {"pg": user.pg_role, "ug": user.ug_role}
+    if user.is_primary_admin:
+        return list(get_configured_workspaces())
+    return [ws for ws in get_configured_workspaces() if is_admin_role(roles.get(ws, "none"))]
+
+
 def _require_admin(request: Request) -> AuthUser:
     user = authorize_bridge_or_session(request, BRIDGE_SYNC_PURPOSE)
-    if not is_admin_role(user.role):
+    if not _admin_modules(user):
         raise HTTPException(status_code=403, detail="Admin access required")
     return user
 
 
-def _workspaces(workspace: str) -> list[str]:
+def _workspaces(workspace: str, user: AuthUser) -> list[str]:
+    """The modules to read or change: "all" means every module this person administers;
+    a module they do not administer is refused."""
     configured = get_configured_workspaces()
+    mine = _admin_modules(user)
     if workspace == "all":
-        return configured
+        if not mine:
+            raise HTTPException(status_code=403, detail="Admin access required")
+        return mine
     if workspace not in configured:
         raise HTTPException(status_code=400, detail=f"The {workspace.upper()} module is not configured.")
+    if workspace not in mine:
+        raise HTTPException(
+            status_code=403,
+            detail=f"You need admin access in the {workspace.upper()} module to sync its students.",
+        )
     return [workspace]
 
 
-def _collect(workspace: str) -> list[dict]:
+def _collect(workspace: str, user: AuthUser) -> list[dict]:
     if not fawry_bridge.is_fawry_connected():
         raise HTTPException(status_code=503, detail="The Student Payments database is not reachable.")
     rows: list[dict] = []
-    for ws in _workspaces(workspace):
+    for ws in _workspaces(workspace, user):
         rows.extend(sync.build_audit(ws))
     return rows
 
@@ -83,8 +102,8 @@ def _summary(rows: list[dict]) -> list[dict]:
 @router.get("/check")
 def check(request: Request, workspace: Literal["pg", "ug", "all"] = "all"):
     """Dry run: what differs between A/R and Student Payments. Changes nothing."""
-    _require_admin(request)
-    rows = _collect(workspace)
+    user = _require_admin(request)
+    rows = _collect(workspace, user)
     return {
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "workspace": workspace,
@@ -99,8 +118,8 @@ def check(request: Request, workspace: Literal["pg", "ug", "all"] = "all"):
 @router.get("/review.xlsx")
 def review_file(request: Request, workspace: Literal["pg", "ug", "all"] = "all"):
     """Every difference, as a spreadsheet to review before applying."""
-    _require_admin(request)
-    df = sanitize_dataframe_for_excel(pd.DataFrame(_collect(workspace), columns=COLUMNS))
+    user = _require_admin(request)
+    df = sanitize_dataframe_for_excel(pd.DataFrame(_collect(workspace, user), columns=COLUMNS))
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M")
     return Response(
         content=dataframe_to_compressed_excel(df, sheet_name="Differences"),
@@ -119,10 +138,10 @@ def apply(body: ApplyRequest, request: Request):
     user = _require_admin(request)
     if not body.confirm:
         raise HTTPException(status_code=400, detail="Confirm the changes first.")
-    rows = _collect(body.workspace)
+    rows = _collect(body.workspace, user)
     actor = f"{user.email} (student data sync)"
-    applied = {ws: sync.apply_changes(ws, rows, actor) for ws in _workspaces(body.workspace)}
-    left = _collect(body.workspace)
+    applied = {ws: sync.apply_changes(ws, rows, actor) for ws in _workspaces(body.workspace, user)}
+    left = _collect(body.workspace, user)
     notifications.add_notification(
         category="sync", severity="info" if not left else "warning", audience="admin",
         title="Student data sync applied",

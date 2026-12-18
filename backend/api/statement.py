@@ -9,6 +9,7 @@ from sqlalchemy import text, func
 from models import FinancialStatusHistory, PowerCampusHoldState, Student, Transaction, get_current_workspace, get_db
 from api.auth import get_current_user
 from auth_store import has_min_role
+from helpers import escape_like
 import fawry_bridge
 from linked_payments import filter_by_entry_date, query_links, resolve_links
 from concurrency import in_background
@@ -67,9 +68,9 @@ def _build_statement_base_query(
     if sid:
         q = q.filter(Transaction.student_id == sid)
     if sys:
-        q = q.filter(Transaction.reference_no.ilike(f"%{sys}%"))
+        q = q.filter(Transaction.reference_no.ilike(f"%{escape_like(sys)}%", escape="\\"))
     if bank:
-        q = q.filter(Transaction.description.ilike(f"%{bank}%"))
+        q = q.filter(Transaction.description.ilike(f"%{escape_like(bank)}%", escape="\\"))
     if start_date and end_date:
         q = q.filter(Transaction.entry_date.between(start_date, end_date))
     if terms and len(terms) > 0:

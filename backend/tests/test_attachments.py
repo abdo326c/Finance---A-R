@@ -577,7 +577,8 @@ class StudentAttachmentsTests(unittest.TestCase):
             files={"file": ("policy.pdf", pdf_bytes, "application/pdf")},
         )
         self.assertEqual(pol.status_code, 502)
-        self.assertIn("R2 upload failed", pol.json()["detail"])
+        self.assertIn("could not be read or saved in storage", pol.json()["detail"])
+        self.assertNotIn("AccessDenied", pol.json()["detail"])
 
         att = self.client.post(
             "/api/attachments/student/18270066",
@@ -586,7 +587,8 @@ class StudentAttachmentsTests(unittest.TestCase):
             files={"file": ("doc.pdf", pdf_bytes, "application/pdf")},
         )
         self.assertEqual(att.status_code, 502)
-        self.assertIn("R2 upload failed", att.json()["detail"])
+        self.assertIn("could not be read or saved in storage", att.json()["detail"])
+        self.assertNotIn("AccessDenied", att.json()["detail"])
 
     def test_safe_large_binary_works_without_dbapi_binary(self):
         from types import SimpleNamespace

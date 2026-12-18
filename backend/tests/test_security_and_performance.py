@@ -35,7 +35,7 @@ if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
 import bcrypt  # noqa: E402
-from jose import jwt as jose_jwt  # noqa: E402
+import jwt as jose_jwt  # noqa: E402
 from unittest.mock import MagicMock, patch  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 
@@ -795,7 +795,7 @@ class SecurityAndPerformanceTests(unittest.TestCase):
             401,
         )
 
-        # Legacy HS256 JWT fallback still works
+        # The old stateless JWT tickets are no longer accepted: only single-use DB tickets
         now_ts = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
         inbound_ticket = jose_jwt.encode(
             {
@@ -812,12 +812,19 @@ class SecurityAndPerformanceTests(unittest.TestCase):
             algorithm="HS256",
         )
         exch = self.client.post("/api/auth/sso/exchange", json={"ticket": inbound_ticket})
-        self.assertEqual(exch.status_code, 200)
-        new_tok = exch.json()["access_token"]
-        self.assertEqual(
-            self.client.get("/api/auth/me", headers={"Authorization": f"Bearer {new_tok}"}).status_code,
-            200,
+        self.assertEqual(exch.status_code, 401)
+
+        # Peek tells whose ticket it is without using it up; the exchange still works after.
+        peek_ticket = get_auth_store().create_sso_ticket(
+            user_id=acct_rec.id, email=acct_rec.email, tv=acct_rec.token_version, target="ar", ttl_seconds=120,
         )
+        peek = self.client.post("/api/auth/sso/peek", json={"ticket": peek_ticket})
+        self.assertEqual(peek.status_code, 200)
+        self.assertEqual(peek.json(), {"email": "accountant_tester@nu.edu.eg"})
+        self.assertEqual(self.client.post("/api/auth/sso/exchange", json={"ticket": peek_ticket}).status_code, 200)
+        self.assertEqual(self.client.post("/api/auth/sso/peek", json={"ticket": peek_ticket}).status_code, 401)
+        self.assertEqual(self.client.post("/api/auth/sso/peek", json={"ticket": outbound_ticket}).status_code, 401)
+        self.assertEqual(self.client.post("/api/auth/sso/peek", json={"ticket": "nope"}).status_code, 401)
 
     def test_18_registration_duplicate_id_protection(self):
         import pandas as pd

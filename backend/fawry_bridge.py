@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from auth_store import _is_missing_column_error, _is_missing_table_error, get_auth_store
 from concurrency import in_background
-from helpers import STANDARD_COLLEGE_CODES, map_college_code
+from helpers import STANDARD_COLLEGE_CODES, escape_like, map_college_code
 
 logger = logging.getLogger(__name__)
 
@@ -421,9 +421,9 @@ def search_students(q: str, limit: int = 20) -> list[FawryStudent]:
             )
             return matches[:limit]
 
-    like_any = f"%{needle}%"
-    like_prefix = f"{raw_q}%"
-    like_raw = f"%{raw_q}%"
+    like_any = f"%{escape_like(needle)}%"
+    like_prefix = f"{escape_like(raw_q)}%"
+    like_raw = f"%{escape_like(raw_q)}%"
     lim = int(limit)
 
     def _build_search(include_optional: bool) -> tuple[str, list[Any]]:
@@ -433,16 +433,16 @@ def search_students(q: str, limit: int = 20) -> list[FawryStudent]:
                 SELECT {cols}
                 FROM student_master
                 WHERE student_id = ?
-                   OR student_id LIKE ?
-                   OR LOWER(COALESCE(full_name, '')) LIKE ?
-                   OR LOWER(COALESCE(arabic_name, '')) LIKE ?
-                   OR LOWER(COALESCE(email, '')) LIKE ?
-                   OR LOWER(COALESCE(personal_email, '')) LIKE ?
-                   OR COALESCE(national_id, '') LIKE ?
+                   OR student_id LIKE ? ESCAPE '\\'
+                   OR LOWER(COALESCE(full_name, '')) LIKE ? ESCAPE '\\'
+                   OR LOWER(COALESCE(arabic_name, '')) LIKE ? ESCAPE '\\'
+                   OR LOWER(COALESCE(email, '')) LIKE ? ESCAPE '\\'
+                   OR LOWER(COALESCE(personal_email, '')) LIKE ? ESCAPE '\\'
+                   OR COALESCE(national_id, '') LIKE ? ESCAPE '\\'
                 ORDER BY
                   CASE
                     WHEN student_id = ? THEN 0
-                    WHEN student_id LIKE ? THEN 1
+                    WHEN student_id LIKE ? ESCAPE '\\' THEN 1
                     ELSE 2
                   END,
                   student_id ASC
@@ -454,14 +454,14 @@ def search_students(q: str, limit: int = 20) -> list[FawryStudent]:
                 SELECT {cols}
                 FROM student_master
                 WHERE student_id = ?
-                   OR student_id LIKE ?
-                   OR LOWER(COALESCE(full_name, '')) LIKE ?
-                   OR LOWER(COALESCE(email, '')) LIKE ?
-                   OR COALESCE(national_id, '') LIKE ?
+                   OR student_id LIKE ? ESCAPE '\\'
+                   OR LOWER(COALESCE(full_name, '')) LIKE ? ESCAPE '\\'
+                   OR LOWER(COALESCE(email, '')) LIKE ? ESCAPE '\\'
+                   OR COALESCE(national_id, '') LIKE ? ESCAPE '\\'
                 ORDER BY
                   CASE
                     WHEN student_id = ? THEN 0
-                    WHEN student_id LIKE ? THEN 1
+                    WHEN student_id LIKE ? ESCAPE '\\' THEN 1
                     ELSE 2
                   END,
                   student_id ASC

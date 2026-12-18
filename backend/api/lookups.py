@@ -10,10 +10,12 @@ from sqlalchemy import String, cast, or_
 from sqlalchemy.orm import Session
 
 from api.auth import get_current_user, require_admin
+from auth_store import role_level
 import fawry_bridge
 from concurrency import in_background
 from config import VALID_COLLEGES, VALID_LEVELS, VALID_STATUSES, VALID_TERMS, get_dynamic_configs
 from helpers import (
+    escape_like,
     academic_year_label_to_tx_year,
     active_period_from_config,
     get_active_academic_period,
@@ -296,15 +298,16 @@ def delete_scholarship_type(id: int, current_user=Depends(require_admin), db: Se
 
 @router.get("/students/search")
 def search_students(q: str, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+    needle = f"%{escape_like(q)}%"
     # The Fawry directory search runs while the A/R search below hits the other DB.
     fawry_future = in_background(fawry_bridge.search_students, q, limit=20)
     query = db.query(Student).filter(
         or_(
-            cast(Student.id, String).ilike(f"%{q}%"),
-            Student.name.ilike(f"%{q}%"),
-            Student.arabic_name.ilike(f"%{q}%"),
-            Student.email.ilike(f"%{q}%"),
-            Student.personal_email.ilike(f"%{q}%"),
+            cast(Student.id, String).ilike(needle, escape="\\"),
+            Student.name.ilike(needle, escape="\\"),
+            Student.arabic_name.ilike(needle, escape="\\"),
+            Student.email.ilike(needle, escape="\\"),
+            Student.personal_email.ilike(needle, escape="\\"),
         )
     )
     local_students = with_db_retry(lambda: query.limit(20).all())
@@ -368,16 +371,20 @@ def search_students(q: str, current_user=Depends(get_current_user), db: Session 
         current_bind = db.get_bind()
     except Exception:
         pass
-    if sib in get_configured_workspaces() and get_engine(sib) is not current_bind:
+    # Only look inside the other module's database for people who work there too; for
+    # everyone else the shared record's (PG)/(UG) program tag still gives the redirect hint.
+    sib_role = current_user.ug_role if sib == "ug" else current_user.pg_role
+    can_read_sib = getattr(current_user, "is_primary_admin", False) or role_level(sib_role) > 0
+    if can_read_sib and sib in get_configured_workspaces() and get_engine(sib) is not current_bind:
         try:
             with open_workspace_session(sib) as sib_db:
                 sib_q = sib_db.query(Student).filter(
                     or_(
-                        cast(Student.id, String).ilike(f"%{q}%"),
-                        Student.name.ilike(f"%{q}%"),
-                        Student.arabic_name.ilike(f"%{q}%"),
-                        Student.email.ilike(f"%{q}%"),
-                        Student.personal_email.ilike(f"%{q}%"),
+                        cast(Student.id, String).ilike(needle, escape="\\"),
+                        Student.name.ilike(needle, escape="\\"),
+                        Student.arabic_name.ilike(needle, escape="\\"),
+                        Student.email.ilike(needle, escape="\\"),
+                        Student.personal_email.ilike(needle, escape="\\"),
                     )
                 ).limit(10).all()
                 for ss in sib_q:

@@ -6,6 +6,7 @@ import Sidebar from './components/Sidebar';
 import Topbar from './components/Topbar';
 import { ThemeProvider } from './context/ThemeContext';
 import { ToastProvider } from './context/ToastContext';
+import { useToast } from './context/useToast';
 import { LookupsProvider } from './context/LookupsContext';
 import { api, clearApiCache } from './utils/api';
 import { clearAuthStorage, getToken, isAccountantOrAdmin, isAdmin, isTokenExpired, isUgConfigured, logoutSession, storeSession, type SessionResponse } from './utils/auth';
@@ -177,22 +178,37 @@ const ProtectedRoute = ({
   return <AppLayout>{children}</AppLayout>;
 };
 
+/** Uses an incoming handoff ticket; asks first if it would switch to another account. */
+function SsoHandoff({ onDone }: { onDone: () => void }) {
+  const { confirm } = useToast();
+  const started = useRef(false);
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    void exchangeIncomingSsoTicket((current, incoming) =>
+      confirm({
+        title: 'Switch account?',
+        message: `You are signed in as ${current}. This link would sign you in as ${incoming} instead.`,
+        confirmLabel: `Switch to ${incoming}`,
+        cancelLabel: `Stay as ${current}`,
+        variant: 'primary',
+      }),
+    ).finally(onDone);
+  }, [confirm, onDone]);
+  return <PageLoader />;
+}
+
 function App() {
   const [ssoChecking, setSsoChecking] = useState(() =>
     typeof window !== 'undefined' && window.location.hash.includes('sso=')
   );
 
-  useEffect(() => {
-    if (!ssoChecking) return;
-    void exchangeIncomingSsoTicket().finally(() => {
-      setSsoChecking(false);
-    });
-  }, [ssoChecking]);
-
   if (ssoChecking) {
     return (
       <ThemeProvider>
-        <PageLoader />
+        <ToastProvider>
+          <SsoHandoff onDone={() => setSsoChecking(false)} />
+        </ToastProvider>
       </ThemeProvider>
     );
   }

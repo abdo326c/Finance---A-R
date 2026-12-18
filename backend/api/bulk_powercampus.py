@@ -20,6 +20,7 @@ from models import (
 )
 from api.auth import require_editor
 import fawry_bridge
+from workspace_guard import assert_students_in_workspace
 from concurrency import in_background
 from helpers import (
     new_batch_id,
@@ -395,6 +396,7 @@ def commit_power_campus(
                        "Preview the file again to import only the new rows.",
             )
 
+    assert_students_in_workspace(db, {r.student_id for r in req.rows})
     fawry_bridge.ensure_ar_student_stubs(db, {r.student_id for r in req.rows})
 
     batch_id = new_batch_id("PC-BULK", "%Y%m%d%H%M%S")

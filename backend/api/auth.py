@@ -13,7 +13,8 @@ from typing import Optional
 import bcrypt
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from jose import JWTError, jwt
+import jwt
+from jwt import PyJWTError as JWTError
 from pydantic import BaseModel
 import requests
 from sqlalchemy.orm import Session
@@ -27,6 +28,7 @@ from auth_store import (
     is_admin_role,
     role_level,
 )
+from config import default_allowed_origins
 from limiter_instance import limiter
 from models import get_current_workspace, get_db, is_workspace_configured, write_audit
 from security import get_client_ip
@@ -115,11 +117,25 @@ if not SECRET_KEY:
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", str(60 * 12)))  # 12h unified with Payments app
 SSO_PURPOSE = "nu-finance-sso-handoff"
-SSO_TTL_SECONDS = 45
+
+
+SSO_KEY_DERIVATION_LABEL = b"nu-finance-sso-handoff-v1"
 
 
 def get_sso_secret() -> str:
-    return os.environ.get("SSO_HANDOFF_SECRET", "").strip() or SECRET_KEY
+    """Key for handoff tickets and bridge tokens shared with Student Payments.
+
+    SSO_HANDOFF_SECRET when set. Otherwise a key derived from the session secret
+    (HMAC-SHA256 with a fixed label), so a bridge token can never also pass as a
+    session token here or in Student Payments, which derives the same key."""
+    configured = os.environ.get("SSO_HANDOFF_SECRET", "").strip()
+    if configured:
+        return configured
+    return derive_sso_secret(SECRET_KEY)
+
+
+def derive_sso_secret(base_secret: str) -> str:
+    return hmac.new(str(base_secret).encode("utf-8"), SSO_KEY_DERIVATION_LABEL, hashlib.sha256).hexdigest()
 
 router = APIRouter()
 # Bearer tokens are optional: the browser normally sends the session cookie.
@@ -579,6 +595,22 @@ def issue_sso_ticket(current_user: AuthUser = Depends(get_current_user)):
     }
 
 
+class SsoPeekResponse(BaseModel):
+    email: str
+
+
+@router.post("/sso/peek", response_model=SsoPeekResponse)
+@limiter.limit("20/minute")
+def peek_sso_ticket(request: Request, req: SsoExchangeRequest):
+    """Whose account a handoff ticket would sign in, without using the ticket. The app
+    asks this when someone else is already signed in here, so a link from another
+    person cannot silently swap the session."""
+    email = get_auth_store().peek_sso_ticket(req.ticket.strip(), "ar")
+    if not email:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired SSO handoff ticket.")
+    return {"email": email}
+
+
 @router.post("/sso/exchange", response_model=Token)
 @limiter.limit("20/minute")
 def exchange_sso_ticket(request: Request, response: Response, req: SsoExchangeRequest):
@@ -592,16 +624,8 @@ def exchange_sso_ticket(request: Request, response: Response, req: SsoExchangeRe
         raise invalid_exc
 
     auth_store = get_auth_store()
+    # Single-use tickets stored by the issuing app; nothing else is accepted.
     payload = auth_store.consume_sso_ticket(raw_ticket, "ar")
-    if payload is None and raw_ticket.count(".") == 2:
-        # Backward-compatible HS256 JWT fallback during rolling deploys
-        try:
-            jwt_payload = jwt.decode(raw_ticket, get_sso_secret(), algorithms=[ALGORITHM])
-            if jwt_payload.get("purpose") == SSO_PURPOSE and jwt_payload.get("to") == "ar":
-                payload = jwt_payload
-        except (JWTError, ValueError, TypeError):
-            payload = None
-
     if not payload:
         raise invalid_exc
 
@@ -652,12 +676,6 @@ def exchange_sso_ticket(request: Request, response: Response, req: SsoExchangeRe
 
 
 RESET_EMAIL_MAX_PER_WINDOW = 3
-_DEFAULT_ALLOWED_ORIGINS = {
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-    "http://localhost:3000",
-    "https://finance-a-r.vercel.app",
-}
 
 
 def _is_reset_email_configured() -> bool:
@@ -672,7 +690,7 @@ def _resolve_ar_app_base_url(request: Request) -> str:
     origin = str(request.headers.get("origin") or "").strip().rstrip("/")
     if origin:
         cors_env = os.environ.get("CORS_ORIGINS", "")
-        allowed = {o.strip().rstrip("/") for o in cors_env.split(",") if o.strip()} | _DEFAULT_ALLOWED_ORIGINS
+        allowed = {o.strip().rstrip("/") for o in cors_env.split(",") if o.strip()} | set(default_allowed_origins())
         if origin in allowed:
             return origin
 
@@ -850,6 +868,32 @@ def reset_password(request: Request, req: ResetPasswordRequest, db: Session = De
     return {"message": "Your password has been reset. You can now sign in with your new password."}
 
 
+BRIDGE_MAX_LIFETIME_SECONDS = 300
+BRIDGE_CLOCK_SKEW_SECONDS = 30
+BRIDGE_AUDIENCE = "ar-api"
+
+
+def check_bridge_claims(payload: dict, now: Optional[float] = None) -> None:
+    """A bridge token must come from Student Payments, live at most five minutes and
+    not be dated in the future; when it names an audience, that must be this API."""
+    bad = HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid bridge token.")
+    now = datetime.now(timezone.utc).timestamp() if now is None else now
+    try:
+        iat = float(payload["iat"])
+        exp = float(payload["exp"])
+    except (KeyError, TypeError, ValueError):
+        raise bad
+    if payload.get("from") != "fawry":
+        raise bad
+    if iat > now + BRIDGE_CLOCK_SKEW_SECONDS or exp - iat > BRIDGE_MAX_LIFETIME_SECONDS or exp <= iat:
+        raise bad
+    aud = payload.get("aud")
+    if aud is not None:
+        auds = aud if isinstance(aud, list) else [aud]
+        if BRIDGE_AUDIENCE not in auds:
+            raise bad
+
+
 def authorize_bridge_or_session(request: Request, purpose: str) -> AuthUser:
     """The signed-in A/R user, or the Student Payments user behind a short-lived
     bridge token (X-Fawry-Bridge-Token) signed with the shared SSO secret for
@@ -858,20 +902,27 @@ def authorize_bridge_or_session(request: Request, purpose: str) -> AuthUser:
     bridge_token = request.headers.get("x-fawry-bridge-token", "").strip()
     if bridge_token:
         try:
-            payload = jwt.decode(bridge_token, get_sso_secret(), algorithms=[ALGORITHM])
+            # The audience is checked below: Student Payments is adding it, older tokens have none.
+            payload = jwt.decode(
+                bridge_token,
+                get_sso_secret(),
+                algorithms=[ALGORITHM],
+                options={"verify_aud": False, "require": ["exp", "iat", "sub"]},
+            )
             if payload.get("purpose") != purpose:
                 raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid bridge token purpose.")
+            check_bridge_claims(payload)
             email = str(payload.get("email") or "").strip().lower()
             uid = str(payload.get("sub") or "").strip()
             tv = int(payload.get("tv", -1))
-            if not email:
+            if not email or not uid:
                 raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid bridge token identity.")
         except (JWTError, ValueError, TypeError):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired bridge token.")
 
         store = get_auth_store()
         login = store.get_login_for_session(email)
-        if not login or (uid and str(login.id) != uid) or tv != int(login.token_version or 0):
+        if not login or str(login.id) != uid or tv != int(login.token_version or 0):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Bridge session is no longer valid.")
 
         user = store.resolve_auth_user(login)

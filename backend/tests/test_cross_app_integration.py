@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from jose import jwt
+import jwt
 
 if "models" not in sys.modules:
     _PG_DB = tempfile.NamedTemporaryFile(prefix="fin_xapp_pg_", suffix=".db", delete=False)
@@ -415,6 +415,7 @@ class CrossAppIntegrationTests(unittest.TestCase):
                 "email": admin_login.email,
                 "tv": int(admin_login.token_version or 0),
                 "iat": now_ts.timestamp(),
+                "from": "fawry",
                 "exp": (now_ts + datetime.timedelta(seconds=60)).timestamp(),
             },
             get_sso_secret(),
@@ -427,6 +428,7 @@ class CrossAppIntegrationTests(unittest.TestCase):
                 "email": admin_login.email,
                 "tv": int(admin_login.token_version or 0),
                 "iat": now_ts.timestamp(),
+                "from": "fawry",
                 "exp": (now_ts + datetime.timedelta(seconds=60)).timestamp(),
             },
             get_sso_secret(),
@@ -439,6 +441,7 @@ class CrossAppIntegrationTests(unittest.TestCase):
                 "email": pay_only_login.email,
                 "tv": int(pay_only_login.token_version or 0),
                 "iat": now_ts.timestamp(),
+                "from": "fawry",
                 "exp": (now_ts + datetime.timedelta(seconds=60)).timestamp(),
             },
             get_sso_secret(),
@@ -483,6 +486,7 @@ class CrossAppIntegrationTests(unittest.TestCase):
                 "email": login.email,
                 "tv": int(login.token_version or 0),
                 "iat": now_ts.timestamp(),
+                "from": "fawry",
                 "exp": (now_ts + datetime.timedelta(seconds=60)).timestamp(),
             },
             get_sso_secret(),

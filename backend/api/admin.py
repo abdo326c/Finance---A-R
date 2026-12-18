@@ -52,6 +52,25 @@ class UserUpdate(BaseModel):
     is_active: bool
     password: Optional[str] = None
 
+_APP_LABELS = {"pg": "PG A/R", "ug": "UG A/R", "payments": "Student Payments"}
+
+
+def _caller_admin_apps(current_user) -> set[str]:
+    """The apps where the caller is an admin, from their real per-app roles (not the
+    role of the module they happen to be working in). The primary admin has all."""
+    if getattr(current_user, "is_primary_admin", False) or str(current_user.email).lower().strip() == PRIMARY_ADMIN_EMAIL:
+        return set(_APP_LABELS)
+    roles = {"pg": current_user.pg_role, "ug": current_user.ug_role, "payments": current_user.payments_role}
+    return {app for app, r in roles.items() if normalize_role(r) == "admin"}
+
+
+def _require_admin_for(apps: set[str], admin_apps: set[str], what: str) -> None:
+    missing = sorted(a for a in apps if a not in admin_apps)
+    if missing:
+        names = ", ".join(_APP_LABELS[a] for a in missing)
+        raise HTTPException(status_code=403, detail=f"You need admin access in {names} to {what}.")
+
+
 @router.get("/users")
 def get_users(current_user = Depends(require_admin)):
     return get_auth_store().list_users()
@@ -81,6 +100,10 @@ def create_user(data: UserCreate, current_user = Depends(require_admin), db: Ses
 
     if norm_email == PRIMARY_ADMIN_EMAIL and current_user.email.lower().strip() != PRIMARY_ADMIN_EMAIL:
         raise HTTPException(status_code=403, detail="Only the primary admin can modify the primary admin account.")
+
+    # Roles can only be given in apps where the caller is an admin.
+    granted = {app for app, r in (("pg", eff_pg), ("ug", eff_ug), ("payments", eff_pay)) if r != "none"}
+    _require_admin_for(granted, _caller_admin_apps(current_user), "give a role there")
 
     auth_store = get_auth_store()
     if auth_store.get_login_by_email(norm_email):
@@ -151,6 +174,17 @@ def update_user(user_id: str, data: UserUpdate, current_user = Depends(require_a
             raise HTTPException(status_code=403, detail="Only the primary admin can change the primary admin account password.")
         if not data.is_active or eff_pg != "admin" or eff_ug != "admin" or eff_pay != "admin":
             raise HTTPException(status_code=400, detail="Primary Admin account cannot be deactivated or demoted.")
+
+    # A role can only be changed in an app where the caller is an admin, and the password
+    # or active state only of someone whose every role is in such an app.
+    admin_apps = _caller_admin_apps(current_user)
+    resolved_before = auth_store.resolve_auth_user(record)
+    stored = {"pg": stored_pg, "ug": stored_ug, "payments": stored_pay}
+    wanted = {"pg": eff_pg, "ug": eff_ug, "payments": eff_pay}
+    _require_admin_for({a for a in wanted if wanted[a] != stored[a]}, admin_apps, "change that role")
+    if bool(data.password) or bool(data.is_active) != bool(resolved_before.is_active):
+        held = {a for a, r in stored.items() if role_level(r) > 0}
+        _require_admin_for(held, admin_apps, "change this user's password or active state")
 
     if target_email == current_user.email.lower().strip() and (not data.is_active or eff_ar != "admin"):
         raise HTTPException(status_code=400, detail="You cannot deactivate or demote your own admin account.")

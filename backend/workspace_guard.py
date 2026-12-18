@@ -242,3 +242,32 @@ def build_rejection_payload(message: str, rejected_rows: list[dict], ws: Optiona
         "rejected_count": len(formatted),
         "rejected_rows": formatted,
     }
+
+
+def assert_students_in_workspace(db: Session, student_ids: Iterable[int]) -> None:
+    """Refuse a write that would touch students of the other module (PG/UG). The shared
+    student record belongs to both apps, but each module may only edit its own students.
+    Only enforced in strict workspace mode, like every other module check."""
+    if not is_strict_workspace_mode():
+        return
+    ids = sorted({int(s) for s in student_ids if s is not None})
+    if not ids:
+        return
+    from fastapi import HTTPException
+    import fawry_bridge
+
+    # Students already in this module's database are its own (even with an odd level,
+    # which is fixed right here), and students in no module yet may be added; only
+    # students that belong to the other module are refused.
+    local_ids: set[int] = set()
+    for i in range(0, len(ids), 500):
+        local_ids.update(int(r[0]) for r in db.query(Student.id).filter(Student.id.in_(ids[i : i + 500])).all())
+    outside = [sid for sid in ids if sid not in local_ids]
+    if not outside:
+        return
+    fawry_map = fawry_bridge.get_students_by_ids(outside)
+    violations = [v for v in check_students_for_workspace(db, outside, fawry_map) if v.get('other_workspace')]
+    if violations:
+        first = violations[0]
+        more = f" (and {len(violations) - 1} more)" if len(violations) > 1 else ""
+        raise HTTPException(status_code=403, detail=f"{first['reason']}{more}")

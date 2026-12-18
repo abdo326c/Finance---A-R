@@ -49,7 +49,7 @@ from helpers import (
     with_program_level_tag,
 )
 from security import escape_pdf_text, safe_filename, sanitize_dataframe_for_excel
-from workspace_guard import is_strict_workspace_mode, other_workspace, workspace_expected_level
+from workspace_guard import assert_students_in_workspace, is_strict_workspace_mode, other_workspace, workspace_expected_level
 
 BRIDGE_360_PURPOSE = "fawry-bridge-360"
 
@@ -338,6 +338,7 @@ def _save_identity_to_master(student_id: int, data: "MasterDataUpdate", norm_col
 
 @router.put("/profile/{student_id}")
 def update_student_profile(student_id: int, data: MasterDataUpdate, current_user = Depends(require_editor), db: Session = Depends(get_db)):
+    assert_students_in_workspace(db, [student_id])
     student = fawry_bridge.ensure_ar_student_stub(db, student_id)
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
@@ -414,6 +415,7 @@ def update_student_profile(student_id: int, data: MasterDataUpdate, current_user
 
 @router.post("/status/{student_id}")
 def update_student_status(student_id: int, data: StatusUpdate, current_user = Depends(require_editor), db: Session = Depends(get_db)):
+    assert_students_in_workspace(db, [student_id])
     student = fawry_bridge.ensure_ar_student_stub(db, student_id)
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
@@ -590,6 +592,7 @@ def export_all_students(current_user = Depends(get_current_user), db: Session = 
 
 @router.post("/financial_status/{student_id}")
 def update_financial_status(student_id: int, req: FinancialStatusUpdate, current_user = Depends(require_editor), db: Session = Depends(get_db)):
+    assert_students_in_workspace(db, [student_id])
     student = fawry_bridge.ensure_ar_student_stub(db, student_id)
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")

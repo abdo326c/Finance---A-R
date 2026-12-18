@@ -285,11 +285,14 @@ class SharedStudentMasterTests(unittest.TestCase):
                 db.close()
 
     def _bridge(self, email, purpose):
-        from jose import jwt
+        import jwt
         from api.auth import ALGORITHM, get_sso_secret
         login = get_auth_store().get_login_for_session(email)
+        import time
+        now = int(time.time())
         tok = jwt.encode({"purpose": purpose, "sub": str(login.id), "email": email,
-                          "tv": int(login.token_version or 0)}, get_sso_secret(), algorithm=ALGORITHM)
+                          "tv": int(login.token_version or 0), "from": "fawry",
+                          "iat": now, "exp": now + 60}, get_sso_secret(), algorithm=ALGORITHM)
         return {"X-Fawry-Bridge-Token": tok}
 
     def _ours(self, rows):

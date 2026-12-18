@@ -24,6 +24,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 import fawry_bridge
+from workspace_guard import assert_students_in_workspace
 from api.auth import get_current_user, require_accountant, require_admin
 from helpers import normalize_currency
 from models import (
@@ -445,6 +446,7 @@ def bill_sponsor_shares(sponsor_id: int, body: BillSharesBody, current_user=Depe
 
 def _require_student(db: Session, student_id: int) -> Student:
     """The student, from A/R or (as a stub) from the Fawry directory; 404 if neither has it."""
+    assert_students_in_workspace(db, [student_id])
     stu = db.get(Student, student_id) or fawry_bridge.ensure_ar_student_stub(db, student_id)
     if stu is None:
         raise HTTPException(status_code=404, detail=f"Student {student_id} not found.")

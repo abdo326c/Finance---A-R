@@ -50,13 +50,11 @@ from models import (  # noqa: E402
     workspace_context,
 )
 from security import is_retryable_db_error, is_write_retryable_db_error  # noqa: E402
+from config import default_allowed_origins, docs_enabled  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
-disable_docs = (
-    os.getenv("DISABLE_DOCS", "").lower() in ("1", "true", "yes")
-    or os.getenv("ENV", "").lower() == "production"
-)
+disable_docs = not docs_enabled()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -84,11 +82,9 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(GZipMiddleware, minimum_size=500, compresslevel=6)
 
 # Setup CORS — whitelist actual domains
-raw_origins = os.getenv(
-    "CORS_ORIGINS",
-    "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,https://finance-a-r.vercel.app",
-)
-allowed_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
+# (no localhost defaults in production; see config.default_allowed_origins)
+raw_origins = os.getenv("CORS_ORIGINS", "").strip()
+allowed_origins = [o.strip() for o in raw_origins.split(",") if o.strip()] or default_allowed_origins()
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,

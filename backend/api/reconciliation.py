@@ -15,6 +15,7 @@ from sqlalchemy import func, case, and_
 from models import get_db, Student, Transaction, write_audit, next_ref_block, DisputeLog, PaymentLink, SystemConfig, get_current_workspace
 from api.auth import get_current_user, require_editor
 import fawry_bridge
+from workspace_guard import assert_students_in_workspace
 from helpers import normalize_currency
 from linked_payments import get_linked_payments
 from concurrency import in_background
@@ -604,6 +605,7 @@ def resolve_discrepancy(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     fawry_bridge.assert_periods_unlocked([datetime.date.today()])
+    assert_students_in_workspace(db, [req.student_id])
     student = fawry_bridge.ensure_ar_student_stub(db, req.student_id)
     if not student:
         raise HTTPException(status_code=404, detail="Student not found in local DB or Fawry master.")

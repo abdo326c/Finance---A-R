@@ -15,6 +15,7 @@ from helpers import (
 from api.auth import get_current_user, require_editor
 from auth_store import is_admin_role
 import fawry_bridge
+from workspace_guard import assert_students_in_workspace
 
 router = APIRouter()
 
@@ -74,6 +75,7 @@ def get_student_scholarships_api(student_id: int, term: str, year: int, current_
 @router.post("", response_model=dict)  # also without the slash: a redirect would lose the session cookie behind the proxy
 @router.post("/", response_model=dict, include_in_schema=False)
 def add_scholarship(req: AddScholarshipRequest, current_user = Depends(require_editor), db: Session = Depends(get_db)):
+    assert_students_in_workspace(db, [req.student_id])
     student = fawry_bridge.ensure_ar_student_stub(db, req.student_id)
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")

@@ -1054,3 +1054,9 @@ def bulk_insert_student_stubs(db, stub_rows: list[dict], chunk_size: int = 100) 
     ]
     for idx in range(0, len(payload), chunk_size):
         db.execute(insert(Student).values(payload[idx : idx + chunk_size]))
+
+
+def escape_like(value) -> str:
+    """Make user text match literally inside LIKE/ILIKE (use with ESCAPE '\\'):
+    a typed % or _ is a character, not a wildcard."""
+    return str(value or "").replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")

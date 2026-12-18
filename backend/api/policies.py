@@ -51,6 +51,20 @@ from security import read_upload_bounded, safe_filename
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
+
+STORAGE_UNAVAILABLE = "File storage is not available right now. Please try again later or contact an administrator."
+STORAGE_FAILED = "The file could not be read or saved in storage. Please try again."
+
+
+def _storage_error(exc: Exception, status_code: int) -> HTTPException:
+    """Log the storage detail (bucket keys, provider codes) here; tell the browser only
+    that storage failed."""
+    logger.warning("File storage error: %s", exc, exc_info=exc)
+    return HTTPException(
+        status_code=status_code,
+        detail=STORAGE_UNAVAILABLE if status_code == 503 else STORAGE_FAILED,
+    )
+
 MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB
 ALLOWED_POLICY_EXTS = (".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".png", ".jpg", ".jpeg", ".webp", ".txt")
 _MAGIC_CHECK_EXTS = {".pdf", ".jpg", ".jpeg", ".png", ".webp"}
@@ -678,9 +692,9 @@ def upload_document(
     try:
         r2_storage.upload_object(storage_key, final_bytes, final_ct)
     except r2_storage.R2NotConfiguredError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise _storage_error(exc, 503) from exc
     except r2_storage.R2StorageError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise _storage_error(exc, 502) from exc
 
     new_doc = PolicyDocument(
         title=title.strip(),
@@ -736,9 +750,9 @@ def delete_document(doc_id: int, current_user=Depends(require_admin), db: Sessio
         try:
             r2_storage.delete_object(doc.storage_key)
         except r2_storage.R2NotConfiguredError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
+            raise _storage_error(exc, 503) from exc
         except r2_storage.R2StorageError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
+            raise _storage_error(exc, 502) from exc
 
     clean_name = doc.file_name
     db.delete(doc)
@@ -768,11 +782,11 @@ def download_document(
         try:
             payload, r2_ct = r2_storage.download_object(doc.storage_key)
         except r2_storage.R2NotConfiguredError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
+            raise _storage_error(exc, 503) from exc
         except r2_storage.R2ObjectNotFoundError as exc:
             raise HTTPException(status_code=404, detail="Policy document file missing from storage.") from exc
         except r2_storage.R2StorageError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
+            raise _storage_error(exc, 502) from exc
         content_type = doc.content_type or r2_ct or mimetypes.guess_type(clean_name)[0] or "application/octet-stream"
     else:
         payload = doc.file_data
