@@ -50,6 +50,10 @@ jobs:
               print(f"BM deposits not posted in A/R: {bm['unposted_count']} on {len(bm['unposted_days'])} day(s)")
               print(f"BM deposits not matched to a student (not a failure): {bm['unmatched_count']}")
           print(f"Linked payments no longer valid in the payments database: {r['vanished_count']} of {r['links_checked']}")
+          for ws, st in (r.get("workspaces") or {}).items():
+              print(f"{ws.upper()} A/R: {st['linked_in_window']} of this window's payments linked, {st['links_total']} links in all")
+          for ws, err in (r.get("workspace_errors") or {}).items():
+              print(f"::error::Could not read the {ws.upper()} A/R database ({err}); its payments count as unposted.")
           if not r["ok"]:
               print("::error::The payments database and A/R disagree. Open Reconciliation in the A/R app for the days and payments.")
               sys.exit(1)

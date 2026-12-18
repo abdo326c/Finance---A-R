@@ -36,7 +36,7 @@ import main  # noqa: E402
 from api.auth import hash_pw  # noqa: E402
 from auth_store import _TursoHttpAuthStore, get_auth_store  # noqa: E402
 from linked_payments import resolve_links  # noqa: E402
-from models import PaymentLink, SessionLocal, Student, init_db, workspace_context  # noqa: E402
+from models import PaymentLink, SessionLocal, Student, init_db, open_workspace_session, workspace_context  # noqa: E402
 
 
 class _AsgiClient:
@@ -182,6 +182,39 @@ class ArchiveAndSyncIntegrityTests(unittest.TestCase):
                 self.assertEqual(dc["unposted_count"], 0)
             finally:
                 db.close()
+
+    def test_01b_daily_check_counts_payments_linked_in_the_other_workspace(self):
+        fb = get_auth_store()._backend
+        for i, ref in enumerate(("XWS-UG-1", "XWS-UG-2", "XWS-NONE")):
+            fb.execute_write(
+                """INSERT INTO transactions
+                   (id, reference_number, payment_date, student_id, total_amount, item_price, item_name,
+                    mapping, bank, is_settled, id_status, payment_status, erp_batch_number)
+                   VALUES (?, ?, '2035-01-10', ?, 1000.0, 1000.0, 'UG Tuition', 'Tuition', 'X', 1, 'Valid', 'PAID', ?)""",
+                [7100 + i, ref, str(988100 + i), f"ERP-71{i}"],
+            )
+        with open_workspace_session("ug") as ug_db:
+            for i, ref in enumerate(("XWS-UG-1", "XWS-UG-2")):
+                ug_db.add(PaymentLink(reference_no=f"PAY-71000{i}", fawry_ref=ref, student_id=988100 + i,
+                                      term="Spring", academic_year=2035))
+            ug_db.commit()
+        try:
+            with workspace_context("pg", explicit=True):
+                db = SessionLocal()
+                try:
+                    dc = fawry_daily_check.run_check(db, today=datetime.date(2035, 1, 20), days=20, grace_days=1)
+                finally:
+                    db.close()
+            self.assertEqual(dc["fawry_count"], 3)
+            self.assertEqual(dc["unposted_count"], 1)
+            self.assertEqual(dc["workspaces"]["ug"]["linked_in_window"], 2)
+            self.assertEqual(dc["workspaces"]["pg"]["linked_in_window"], 0)
+            self.assertEqual(dc["workspace_errors"], {})
+            self.assertGreaterEqual(dc["links_checked"], 2)
+        finally:
+            with open_workspace_session("ug") as ug_db:
+                ug_db.query(PaymentLink).filter(PaymentLink.student_id >= 988000).delete()
+                ug_db.commit()
 
     def test_02_query_many_executes_pipeline_and_sqlite_statements_in_order(self):
         fb = get_auth_store()._backend

@@ -25,8 +25,8 @@ from sqlalchemy.orm import Session
 
 import fawry_bridge
 from auth_store import _is_missing_table_error, get_auth_store
-from linked_payments import fawry_reference_amount, group_fawry_rows
-from models import PaymentLink
+from linked_payments import fawry_reference_amount, group_fawry_rows, linked_fawry_refs
+from models import PaymentLink, get_configured_workspaces, get_current_workspace, open_workspace_session
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +140,33 @@ def _check_bm(db: Session, start: date, end: date) -> dict[str, Any]:
     }
 
 
+def _per_workspace(db: Session, refs: list[str]) -> tuple[dict[str, dict[str, int]], dict[str, str], list[str]]:
+    """For each configured A/R workspace (PG, UG): how many of the window's Fawry
+    refs it has linked, and how many links it holds in all. A workspace whose
+    database can't be read is reported in the errors, never silently skipped,
+    because its payments would otherwise all look unposted."""
+    current = get_current_workspace()
+    stats: dict[str, dict[str, int]] = {}
+    errors: dict[str, str] = {}
+    all_links: list[str] = []
+    for ws in get_configured_workspaces():
+        try:
+            if ws == current:
+                linked = linked_fawry_refs(db, refs) if refs else set()
+                links = [r[0] for r in db.query(PaymentLink.fawry_ref).all()]
+            else:
+                with open_workspace_session(ws) as other_db:
+                    linked = linked_fawry_refs(other_db, refs) if refs else set()
+                    links = [r[0] for r in other_db.query(PaymentLink.fawry_ref).all()]
+        except Exception as exc:
+            logger.warning("Daily check could not read the %s workspace: %s", ws, exc)
+            errors[ws] = type(exc).__name__
+            continue
+        stats[ws] = {"linked_in_window": len(linked), "links_total": len(links)}
+        all_links.extend(links)
+    return stats, errors, all_links
+
+
 def run_check(
     db: Session,
     today: Optional[date] = None,
@@ -196,7 +223,8 @@ def run_check(
         if b["fawry_count"] or b["unposted_count"]:
             day_list.append(b)
 
-    links = [r[0] for r in db.query(PaymentLink.fawry_ref).all()]
+    ws_stats, ws_errors, links = _per_workspace(db, refs)
+    links = list(dict.fromkeys(links))
     valid = fawry_bridge.fetch_valid_fawry_refs(links) if links else set()
     vanished = sum(1 for r in links if r not in valid)
 
@@ -204,7 +232,7 @@ def run_check(
     unposted_amount = round(sum(d["unposted_amount"] for d in day_list), 2)
     bm = _check_bm(db, start, end)
     return {
-        "ok": unposted_count == 0 and vanished == 0 and bm["unposted_count"] == 0,
+        "ok": unposted_count == 0 and vanished == 0 and bm["unposted_count"] == 0 and not ws_errors,
         "mapping": CHECK_MAPPING,
         "start_date": start.isoformat(),
         "end_date": end.isoformat(),
@@ -218,5 +246,7 @@ def run_check(
         "no_student_id_count": no_student_id,
         "vanished_count": vanished,
         "links_checked": len(links),
+        "workspaces": ws_stats,
+        "workspace_errors": ws_errors,
         "bm": bm,
     }

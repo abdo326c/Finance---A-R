@@ -117,7 +117,7 @@ def _other_workspace_posted_refs(db: Session, refs: list[str], source: Literal["
                             if r[0]
                         )
         except Exception as exc:
-            logger.debug("Skipped cross-workspace %s check in %s: %s", source, other_ws, exc)
+            logger.warning("Skipped cross-workspace %s check in %s: %s", source, other_ws, exc)
     return found
 
 
