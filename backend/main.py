@@ -24,6 +24,7 @@ from api import (  # noqa: E402
     explorer,
     fawry_sync,
     lookups,
+    notifications as notifications_api,
     operations,
     payment_plans,
     payments_status,
@@ -170,6 +171,7 @@ app.include_router(explorer.router, prefix="/api/explorer", tags=["explorer"])
 app.include_router(payment_plans.router, prefix="/api/payment-plans", tags=["payment-plans"])
 app.include_router(fawry_sync.router, prefix="/api/fawry-sync", tags=["fawry-sync"])
 app.include_router(payments_status.router, prefix="/api/payments-status", tags=["payments-status"])
+app.include_router(notifications_api.router, prefix="/api/notifications", tags=["notifications"])
 app.include_router(sponsors.router, prefix="/api/sponsors", tags=["sponsors"])
 app.include_router(attachments.router, prefix="/api/attachments", tags=["attachments"])
 

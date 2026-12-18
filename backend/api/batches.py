@@ -1,6 +1,7 @@
 import io
 import logging
 import pandas as pd
+import notifications
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 from sqlalchemy import func, text
@@ -181,6 +182,12 @@ def delete_batch(
         logger.exception("Failed to delete batch %s", batch_id)
         raise HTTPException(status_code=500, detail="Failed to delete batch.")
         
+    notifications.add_notification(
+        category="batch", severity="warning", audience="ar",
+        title=f"Batch {batch_id} deleted",
+        body=f"{total_records} record(s) removed by {current_user.username}. Payments it posted show as unposted again.",
+        link_app="ar", link_path="/batches", actor=current_user.username,
+    )
     return {"message": f"Batch {batch_id} successfully deleted.", "deleted_records": total_records}
 
 @router.get("/deleted")

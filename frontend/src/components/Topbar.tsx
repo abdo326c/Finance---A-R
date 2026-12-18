@@ -26,6 +26,7 @@ import { switchToFawryApp } from '../utils/sso';
 import { api, clearApiCache } from '../utils/api';
 import { getApiErrorMessage } from '../utils/apiError';
 import './Topbar.css';
+import NotificationBell from './NotificationBell';
 import { currentAcademicYear } from '../utils/academicYear';
 
 interface StudentResult {
@@ -543,6 +544,7 @@ export default function Topbar({
             <span className="user-email-text" title={username}>{username}</span>
             <span className="role-pill">{formatRoleLabel(role)}</span>
             <span className="topbar-user-divider" aria-hidden="true" />
+            <NotificationBell />
             <button
               type="button"
               className="action-icon-btn"

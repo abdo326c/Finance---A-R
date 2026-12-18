@@ -559,5 +559,60 @@ class CrossAppIntegrationTests(unittest.TestCase):
         st_403, _ = self.client.request("GET", "/api/payments-status/summary", headers=pay_only)
         self.assertEqual(st_403, 403)
 
+    def test_05_shared_notification_center(self):
+        import notifications
+        from unittest.mock import patch
+
+        fb = get_auth_store()._backend
+        notifications.ensure_schema()
+        fb.execute_write("DELETE FROM notifications")
+        fb.execute_write("DELETE FROM notification_reads")
+
+        # Written by Student Payments (same table), seen in A/R
+        notifications.add_notification(source="payments", category="import", title="New Fawry import: orders.csv",
+                                       audience="all", link_app="payments", link_path="#import-history")
+        notifications.add_notification(source="payments", category="job", title="Weekly backup failed", audience="admin")
+
+        # A newly disputed student notifies A/R once; saving the note again does not
+        for _ in range(2):
+            st, raw = self.client.request("POST", "/api/reconciliation/dispute/9910001", headers=self.admin_hdr,
+                                          json_body={"is_disputed": True, "notes": "Bank says paid twice"})
+            self.assertEqual(st, 200, raw)
+
+        # The scheduled check that finds gaps notifies everyone, once a day
+        gaps = {"ok": False, "unposted_count": 2, "start_date": "2026-11-01", "end_date": "2026-11-30",
+                "unposted_days": [], "bm": {"unposted_count": 1}, "vanished_count": 0, "workspace_errors": []}
+        with patch.dict(os.environ, {"DAILY_CHECK_TOKEN": "tok"}), \
+                patch("api.reconciliation.fawry_daily_check.run_check", return_value=gaps):
+            for _ in range(2):
+                st, raw = self.client.request("GET", "/api/reconciliation/daily-check/scheduled", headers={"X-Check-Token": "tok"})
+                self.assertEqual(st, 200, raw)
+
+        st, raw = self.client.request("GET", "/api/notifications", headers=self.admin_hdr)
+        self.assertEqual(st, 200, raw)
+        body = json.loads(raw)
+        titles = [i["title"] for i in body["items"]]
+        self.assertEqual(titles, [
+            "Daily Fawry check found gaps",
+            "Student 9910001 flagged as disputed",
+            "Weekly backup failed",
+            "New Fawry import: orders.csv",
+        ])
+        self.assertEqual(body["unread_count"], 4)
+        check = body["items"][0]
+        self.assertEqual(check["link_app"], "ar")
+        self.assertIn("2 Fawry and 1 BM payment(s) not posted", check["body"])
+
+        st, raw = self.client.request("POST", "/api/notifications/seen", headers=self.admin_hdr,
+                                      json_body={"up_to_id": body["items"][1]["id"]})
+        self.assertEqual(st, 200, raw)
+        after = json.loads(self.client.request("GET", "/api/notifications", headers=self.admin_hdr)[1])
+        self.assertEqual(after["unread_count"], 1)
+        self.assertEqual([i["unread"] for i in after["items"]], [True, False, False, False])
+
+        # Signed-out requests are refused
+        st, _ = self.client.request("GET", "/api/notifications")
+        self.assertEqual(st, 401)
+
 if __name__ == "__main__":
     unittest.main()

@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from typing import Literal
 
 import pandas as pd
+import notifications
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
@@ -122,6 +123,12 @@ def apply(body: ApplyRequest, request: Request):
     actor = f"{user.email} (student data sync)"
     applied = {ws: sync.apply_changes(ws, rows, actor) for ws in _workspaces(body.workspace)}
     left = _collect(body.workspace)
+    notifications.add_notification(
+        category="sync", severity="info" if not left else "warning", audience="admin",
+        title="Student data sync applied",
+        body=(f"Run by {user.email}. " + ("Both apps now agree." if not left else f"{len(left)} difference(s) still need a manual fix.")),
+        link_app="ar", link_path="/admin?tab=student-sync", actor=user.email,
+    )
     return {
         "applied": applied,
         "remaining_rows": len(left),

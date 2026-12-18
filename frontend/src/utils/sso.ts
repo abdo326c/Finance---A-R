@@ -67,6 +67,8 @@ export type FawryHandoffTarget =
       studentId?: number | string;
       paymentRef?: string;
       paymentSource?: 'fawry' | 'bm' | string;
+      /** A Student Payments page such as "#settlement" or "#import-history". */
+      route?: string;
     };
 
 export async function switchToFawryApp(target?: FawryHandoffTarget): Promise<void> {
@@ -84,7 +86,10 @@ export async function switchToFawryApp(target?: FawryHandoffTarget): Promise<voi
   if (target && typeof target === 'object') {
     const paymentRef = String(target.paymentRef || '').trim();
     const paymentSource = String(target.paymentSource || 'fawry').trim().toLowerCase();
-    if (paymentRef) {
+    const route = String(target.route || '').trim().replace(/^#/, '');
+    if (route && /^[a-z0-9-]+$/i.test(route)) {
+      hash = `#${route}?sso=${encodeURIComponent(ticket)}`;
+    } else if (paymentRef) {
       const route = paymentSource === 'bm' ? 'foreign-transactions' : 'transactions';
       hash = `#${route}?ref=${encodeURIComponent(paymentRef)}&sso=${encodeURIComponent(ticket)}`;
     } else if (target.studentId !== undefined && target.studentId !== null && String(target.studentId).trim()) {

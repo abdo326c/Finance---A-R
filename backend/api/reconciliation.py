@@ -12,13 +12,14 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, H
 from sqlalchemy.orm import Session
 from sqlalchemy import func, case, and_
 
-from models import get_db, Student, Transaction, write_audit, next_ref_block, DisputeLog, PaymentLink, SystemConfig
+from models import get_db, Student, Transaction, write_audit, next_ref_block, DisputeLog, PaymentLink, SystemConfig, get_current_workspace
 from api.auth import get_current_user, require_editor
 import fawry_bridge
 from helpers import normalize_currency
 from linked_payments import get_linked_payments
 from concurrency import in_background
 import fawry_daily_check
+import notifications
 from security import read_upload_bounded
 
 logger = logging.getLogger(__name__)
@@ -437,6 +438,41 @@ def _record_daily_check_run(db: Session, source: str, result: Optional[dict] = N
         logger.warning("Could not record the Fawry daily check run", exc_info=True)
 
 
+def _notify_daily_check(result: Optional[dict] = None, error: Optional[str] = None) -> None:
+    """Tell both apps when the morning check fails or finds gaps (once a day). A clean run is quiet."""
+    ws = get_current_workspace()
+    day = datetime.date.today().isoformat()
+    link = f"/reconciliation?workspace={ws}"
+    if error is not None:
+        notifications.add_notification(
+            category="daily_check", severity="error", audience="all",
+            title="Daily Fawry check could not run",
+            body=error, link_app="ar", link_path=link, actor="Daily check",
+            dedupe_key=f"daily-check:{ws}:{day}",
+        )
+        return
+    r = result or {}
+    if r.get("ok"):
+        return
+    bm = r.get("bm") or {}
+    fawry_n = int(r.get("unposted_count") or 0)
+    bm_n = int(bm.get("unposted_count") or 0)
+    parts = []
+    if fawry_n or bm_n:
+        parts.append(f"{fawry_n} Fawry and {bm_n} BM payment(s) not posted in A/R ({r.get('start_date')} to {r.get('end_date')}).")
+    if r.get("vanished_count"):
+        parts.append(f"{r['vanished_count']} linked payment(s) are no longer valid in Student Payments.")
+    if r.get("workspace_errors"):
+        parts.append("An A/R module could not be read.")
+    notifications.add_notification(
+        category="daily_check", severity="warning", audience="all",
+        title="Daily Fawry check found gaps",
+        body=" ".join(parts) or "The check needs attention.",
+        link_app="ar", link_path=link, actor="Daily check",
+        dedupe_key=f"daily-check:{ws}:{day}",
+    )
+
+
 def _daily_check(db: Session, as_of: Optional[datetime.date], days: int, grace_days: int, modules=None) -> dict:
     try:
         return fawry_daily_check.run_check(db, today=as_of, days=days, grace_days=grace_days, modules=modules)
@@ -503,8 +539,10 @@ def fawry_daily_check_scheduled(
         )
     except HTTPException as exc:
         _record_daily_check_run(db, "scheduled", error=str(exc.detail))
+        _notify_daily_check(error=str(exc.detail))
         raise
     _record_daily_check_run(db, "scheduled", result=result)
+    _notify_daily_check(result=result)
     return {k: v for k, v in result.items() if k != "days"}
 
 
@@ -520,6 +558,7 @@ def update_dispute(
     db: Session = Depends(get_db)
 ):
     entry = db.query(DisputeLog).filter_by(student_id=student_id).first()
+    newly_flagged = bool(req.is_disputed) and not (entry and entry.is_disputed)
     if entry:
         entry.is_disputed = req.is_disputed
         entry.notes = req.notes
@@ -533,6 +572,16 @@ def update_dispute(
         ))
     write_audit(db, current_user.username, "RECON_DISPUTE_UPDATE", f"student_id={student_id}", f"Disputed={req.is_disputed}")
     db.commit()
+    if newly_flagged:
+        ws = get_current_workspace()
+        notifications.add_notification(
+            category="dispute", severity="warning", audience="ar",
+            title=f"Student {student_id} flagged as disputed",
+            body=(req.notes or "").strip()[:300] or None,
+            link_app="ar", link_path=f"/statement?sid={student_id}&workspace={ws}",
+            actor=current_user.username,
+            dedupe_key=f"dispute:{ws}:{student_id}:{datetime.date.today().isoformat()}",
+        )
     return {"message": "Dispute updated"}
 
 class ResolveRequest(BaseModel):

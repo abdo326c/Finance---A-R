@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Users, Wrench, Settings, FileText, RefreshCw } from 'lucide-react';
 import './Admin.css';
 import PageHeader from '../components/PageHeader';
@@ -10,7 +11,12 @@ import StudentSyncTab from './admin/StudentSyncTab';
 
 /** System administration. Each tab loads its own data when it is opened. */
 export default function Admin() {
-  const [activeTab, setActiveTab] = useState('users');
+  // ?tab= opens a tab directly (used by notification links).
+  const [searchParams] = useSearchParams();
+  const [activeTab, setActiveTab] = useState(() => {
+    const tab = searchParams.get('tab') || '';
+    return ['users', 'fixes', 'settings', 'audit', 'student-sync'].includes(tab) ? tab : 'users';
+  });
 
   return (
     <div className="page-container">
