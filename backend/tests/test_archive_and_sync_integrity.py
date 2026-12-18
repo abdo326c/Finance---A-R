@@ -183,17 +183,21 @@ class ArchiveAndSyncIntegrityTests(unittest.TestCase):
             finally:
                 db.close()
 
-    def test_01b_daily_check_counts_payments_linked_in_the_other_workspace(self):
+    def test_01b_daily_check_scopes_to_live_modules_and_sees_other_workspace_links(self):
         fb = get_auth_store()._backend
-        for i, ref in enumerate(("XWS-UG-1", "XWS-UG-2", "XWS-NONE")):
+        # 988100-988102 are UG students (two posted in UG, one not); 988103 is a PG student, not posted.
+        payments = [("XWS-UG-1", 988100), ("XWS-UG-2", 988101), ("XWS-UG-3", 988102), ("XWS-PG-1", 988103)]
+        for i, (ref, sid) in enumerate(payments):
             fb.execute_write(
                 """INSERT INTO transactions
                    (id, reference_number, payment_date, student_id, total_amount, item_price, item_name,
                     mapping, bank, is_settled, id_status, payment_status, erp_batch_number)
-                   VALUES (?, ?, '2035-01-10', ?, 1000.0, 1000.0, 'UG Tuition', 'Tuition', 'X', 1, 'Valid', 'PAID', ?)""",
-                [7100 + i, ref, str(988100 + i), f"ERP-71{i}"],
+                   VALUES (?, ?, '2035-01-10', ?, 1000.0, 1000.0, 'Tuition', 'Tuition', 'X', 1, 'Valid', 'PAID', ?)""",
+                [7100 + i, ref, str(sid), f"ERP-71{i}"],
             )
         with open_workspace_session("ug") as ug_db:
+            for sid in (988100, 988101, 988102):
+                ug_db.add(Student(id=sid, level="UG", price_per_hr=1000.0))
             for i, ref in enumerate(("XWS-UG-1", "XWS-UG-2")):
                 ug_db.add(PaymentLink(reference_no=f"PAY-71000{i}", fawry_ref=ref, student_id=988100 + i,
                                       term="Spring", academic_year=2035))
@@ -202,18 +206,31 @@ class ArchiveAndSyncIntegrityTests(unittest.TestCase):
             with workspace_context("pg", explicit=True):
                 db = SessionLocal()
                 try:
-                    dc = fawry_daily_check.run_check(db, today=datetime.date(2035, 1, 20), days=20, grace_days=1)
+                    db.add(Student(id=988103, level="PG", price_per_hr=1000.0))
+                    db.commit()
+                    pg_only = fawry_daily_check.run_check(db, today=datetime.date(2035, 1, 20), days=20, grace_days=1)
+                    both = fawry_daily_check.run_check(
+                        db, today=datetime.date(2035, 1, 20), days=20, grace_days=1, modules=["pg", "ug"]
+                    )
                 finally:
                     db.close()
-            self.assertEqual(dc["fawry_count"], 3)
-            self.assertEqual(dc["unposted_count"], 1)
-            self.assertEqual(dc["workspaces"]["ug"]["linked_in_window"], 2)
-            self.assertEqual(dc["workspaces"]["pg"]["linked_in_window"], 0)
-            self.assertEqual(dc["workspace_errors"], {})
-            self.assertGreaterEqual(dc["links_checked"], 2)
+            # Default scope is the current module (PG): UG payments are information only.
+            self.assertEqual(pg_only["modules"], ["pg"])
+            self.assertEqual(pg_only["fawry_count"], 1)
+            self.assertEqual(pg_only["unposted_count"], 1)
+            self.assertEqual(pg_only["out_of_scope"]["ug"]["count"], 3)
+            self.assertEqual(pg_only["out_of_scope"]["ug"]["unposted_count"], 1)
+            self.assertEqual(pg_only["workspaces"]["ug"]["linked_in_window"], 2)
+            self.assertEqual(pg_only["workspace_errors"], {})
+            # With UG live too, the payments linked in the UG database count as posted.
+            self.assertEqual(both["fawry_count"], 4)
+            self.assertEqual(both["unposted_count"], 2)
+            self.assertEqual(both["out_of_scope"], {})
+            self.assertGreaterEqual(both["links_checked"], 2)
         finally:
             with open_workspace_session("ug") as ug_db:
                 ug_db.query(PaymentLink).filter(PaymentLink.student_id >= 988000).delete()
+                ug_db.query(Student).filter(Student.id >= 988000).delete()
                 ug_db.commit()
 
     def test_02_query_many_executes_pipeline_and_sqlite_statements_in_order(self):

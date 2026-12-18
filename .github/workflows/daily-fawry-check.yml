@@ -11,6 +11,11 @@ name: Daily Fawry check
 #        - secret   DAILY_CHECK_TOKEN = the same value
 #        - variable API_BASE_URL      = the Cloud Run URL, e.g. https://xxx.run.app
 # Until both are set, the run is skipped with a note.
+#
+# Only the A/R modules listed in the Cloud Run env var DAILY_CHECK_MODULES
+# (default "pg") must have every payment posted. Set it to "pg,ug" once
+# undergraduate payments are posted through A/R; until then UG payments are
+# counted for information only.
 
 on:
   schedule:
@@ -40,7 +45,8 @@ jobs:
           python3 - <<'PY'
           import json, sys
           r = json.load(open("result.json"))
-          print(f"Window {r['start_date']} to {r['end_date']} ({r['mapping']}, settled)")
+          mods = ", ".join(m.upper() for m in r.get("modules") or [])
+          print(f"Window {r['start_date']} to {r['end_date']} ({r['mapping']}, settled), checking: {mods}")
           print(f"Fawry payments: {r['fawry_count']}")
           print(f"Fawry payments not posted in A/R: {r['unposted_count']} on {len(r['unposted_days'])} day(s)")
           print(f"Without a numeric student ID: {r['no_student_id_count']}")
@@ -49,6 +55,10 @@ jobs:
               print(f"BM deposits matched to a student: {bm['deposit_count']} ({bm['currency']})")
               print(f"BM deposits not posted in A/R: {bm['unposted_count']} on {len(bm['unposted_days'])} day(s)")
               print(f"BM deposits not matched to a student (not a failure): {bm['unmatched_count']}")
+          for name, b in [("Fawry", r.get("out_of_scope") or {}), ("BM", bm.get("out_of_scope") or {})]:
+              for mod, st in b.items():
+                  label = "not registered in A/R" if mod == "unregistered" else f"{mod.upper()} (not checked)"
+                  print(f"{name} payments of students {label}: {st['count']}, of which {st['unposted_count']} not posted")
           print(f"Linked payments no longer valid in the payments database: {r['vanished_count']} of {r['links_checked']}")
           for ws, st in (r.get("workspaces") or {}).items():
               print(f"{ws.upper()} A/R: {st['linked_in_window']} of this window's payments linked, {st['links_total']} links in all")

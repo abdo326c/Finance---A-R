@@ -386,9 +386,9 @@ def missing_fawry_payments(current_user = Depends(get_current_user), db: Session
     return {"count": len(items), "items": items, "links_checked": len(links)}
 
 
-def _daily_check(db: Session, as_of: Optional[datetime.date], days: int, grace_days: int) -> dict:
+def _daily_check(db: Session, as_of: Optional[datetime.date], days: int, grace_days: int, modules=None) -> dict:
     try:
-        return fawry_daily_check.run_check(db, today=as_of, days=days, grace_days=grace_days)
+        return fawry_daily_check.run_check(db, today=as_of, days=days, grace_days=grace_days, modules=modules)
     except Exception as exc:
         logger.exception("Fawry daily check failed")
         raise HTTPException(
@@ -423,7 +423,11 @@ def fawry_daily_check_scheduled(
         raise HTTPException(status_code=404, detail="Not Found")
     if not hmac.compare_digest(x_check_token.strip().encode(), expected.encode()):
         raise HTTPException(status_code=401, detail="Invalid check token")
-    result = _daily_check(db, None, fawry_daily_check.DEFAULT_DAYS, fawry_daily_check.DEFAULT_GRACE_DAYS)
+    # Only modules that are live in A/R (posting Fawry payments) can fail the check.
+    modules = [m for m in os.getenv("DAILY_CHECK_MODULES", "pg").replace(" ", "").lower().split(",") if m in ("pg", "ug")]
+    result = _daily_check(
+        db, None, fawry_daily_check.DEFAULT_DAYS, fawry_daily_check.DEFAULT_GRACE_DAYS, modules=modules or ["pg"]
+    )
     return {k: v for k, v in result.items() if k != "days"}
 
 

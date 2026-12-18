@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date, timedelta
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 from sqlalchemy.orm import Session
 
@@ -84,15 +84,17 @@ def _fetch_bm_window(start: date, end: date) -> list[dict[str, Any]]:
         raise
 
 
-def _check_bm(db: Session, start: date, end: date) -> dict[str, Any]:
+def _check_bm(db: Session, start: date, end: date, modules: set[str]) -> dict[str, Any]:
     from api.fawry_sync import _bm_block_reason, _bm_posted_refs, _legacy_blocked_refs
 
     rows = [r for r in _fetch_bm_window(start, end) if str(r.get("reference_number") or "").strip()]
     refs = [str(r.get("reference_number")).strip() for r in rows]
     posted = _bm_posted_refs(db, refs) if refs else set()
     migrated = _legacy_blocked_refs(db, rows) if rows else set()
+    module_of = _student_modules(db, {sid for sid in (_numeric_sid(r) for r in rows) if sid is not None})
 
     per_day: dict[str, dict[str, Any]] = {}
+    out_of_scope: dict[str, dict[str, Any]] = {}
     currencies: set[str] = set()
     unmatched_count = 0
     unmatched_amount = 0.0
@@ -100,13 +102,19 @@ def _check_bm(db: Session, start: date, end: date) -> dict[str, Any]:
         day = str(row.get("payment_date") or "").strip()[:10]
         amount = round(float(row.get("amount") or 0.0), 2)
         currencies.add(fawry_bridge.bm_deposit_currency(row))
+        is_posted = ref in posted or ref in migrated
+        sid = _numeric_sid(row)
+        module = module_of.get(sid) if sid is not None else None
+        if module is not None and module not in modules and (is_posted or not _bm_block_reason(row)):
+            _note_out_of_scope(out_of_scope, module, amount, is_posted)
+            continue
         bucket = per_day.setdefault(day, {
             "date": day,
             "deposit_count": 0, "deposit_amount": 0.0,
             "posted_count": 0, "posted_amount": 0.0,
             "unposted_count": 0, "unposted_amount": 0.0,
         })
-        if ref in posted or ref in migrated:
+        if is_posted:
             bucket["deposit_count"] += 1
             bucket["deposit_amount"] += amount
             bucket["posted_count"] += 1
@@ -137,7 +145,39 @@ def _check_bm(db: Session, start: date, end: date) -> dict[str, Any]:
         "unposted_days": unposted_days,
         "unmatched_count": unmatched_count,
         "unmatched_amount": round(unmatched_amount, 2),
+        "out_of_scope": out_of_scope,
     }
+
+
+def _student_modules(db: Session, student_ids: set[int]) -> dict[int, str]:
+    """Which A/R module ('pg' / 'ug') each student belongs to, by the same rule
+    Live Sync uses to list them; 'unregistered' when neither module has them."""
+    from api.fawry_sync import _classify_students_by_module
+
+    if not student_ids:
+        return {}
+    current = get_current_workspace()
+    directory = fawry_bridge.get_students_by_ids(student_ids)
+    status, sibling = _classify_students_by_module(db, set(student_ids), directory)
+    out: dict[int, str] = {}
+    for sid in student_ids:
+        st = status.get(sid, "unregistered")
+        out[sid] = current if st in ("current", "both") else sibling if st == "other" else "unregistered"
+    return out
+
+
+def _numeric_sid(row: dict) -> Optional[int]:
+    raw = str(row.get("student_id") or "").strip()
+    return int(raw) if raw.isdigit() else None
+
+
+def _note_out_of_scope(acc: dict[str, dict[str, Any]], module: str, amount: float, posted: bool) -> None:
+    b = acc.setdefault(module, {"count": 0, "amount": 0.0, "unposted_count": 0, "unposted_amount": 0.0})
+    b["count"] += 1
+    b["amount"] = round(b["amount"] + amount, 2)
+    if not posted:
+        b["unposted_count"] += 1
+        b["unposted_amount"] = round(b["unposted_amount"] + amount, 2)
 
 
 def _per_workspace(db: Session, refs: list[str]) -> tuple[dict[str, dict[str, int]], dict[str, str], list[str]]:
@@ -172,13 +212,19 @@ def run_check(
     today: Optional[date] = None,
     days: int = DEFAULT_DAYS,
     grace_days: int = DEFAULT_GRACE_DAYS,
+    modules: Optional[Iterable[str]] = None,
 ) -> dict[str, Any]:
+    """modules: the A/R modules ('pg', 'ug') whose students' payments must all be
+    posted; defaults to the current one. Payments of students in other modules,
+    or in none, are counted in out_of_scope and never fail the check, since a
+    module that is not live yet has nothing posted."""
     # Imported here: api.fawry_sync imports routers and auth, which import models.
     from api.fawry_sync import _already_posted_refs, _legacy_blocked_refs
 
     today = today or date.today()
     days = max(1, min(int(days), MAX_DAYS))
     grace_days = max(0, int(grace_days))
+    scope = {str(m).strip().lower() for m in (modules or [get_current_workspace()]) if str(m).strip()}
     end = today - timedelta(days=grace_days)
     start = end - timedelta(days=days - 1)
 
@@ -187,13 +233,22 @@ def run_check(
     refs = list(by_ref)
     posted = _already_posted_refs(db, refs) if refs else set()
     migrated = _legacy_blocked_refs(db, rows) if rows else set()
+    module_of = _student_modules(
+        db, {sid for sid in (_numeric_sid(r[0]) for r in by_ref.values()) if sid is not None}
+    )
 
     per_day: dict[str, dict[str, Any]] = {}
+    out_of_scope: dict[str, dict[str, Any]] = {}
     no_student_id = 0
     for ref, ref_rows in by_ref.items():
         first = ref_rows[0]
         day = str(first.get("payment_date") or "").strip()[:10]
         amount = fawry_reference_amount(ref_rows)
+        sid = _numeric_sid(first)
+        module = module_of.get(sid) if sid is not None else None
+        if module is not None and module not in scope:
+            _note_out_of_scope(out_of_scope, module, amount, ref in posted or ref in migrated)
+            continue
         bucket = per_day.setdefault(day, {
             "date": day,
             "fawry_count": 0, "fawry_amount": 0.0,
@@ -230,10 +285,12 @@ def run_check(
 
     unposted_count = sum(d["unposted_count"] for d in day_list)
     unposted_amount = round(sum(d["unposted_amount"] for d in day_list), 2)
-    bm = _check_bm(db, start, end)
+    bm = _check_bm(db, start, end, scope)
     return {
         "ok": unposted_count == 0 and vanished == 0 and bm["unposted_count"] == 0 and not ws_errors,
         "mapping": CHECK_MAPPING,
+        "modules": sorted(scope),
+        "out_of_scope": out_of_scope,
         "start_date": start.isoformat(),
         "end_date": end.isoformat(),
         "grace_days": grace_days,
