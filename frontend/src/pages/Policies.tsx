@@ -10,6 +10,7 @@ import { isAdmin as checkIsAdmin } from '../utils/auth';
 import { getApiErrorMessage } from '../utils/apiError';
 import PageHeader from '../components/PageHeader';
 import TuitionPricePolicyTab from './policies/TuitionPricePolicyTab';
+import { currentAcademicYear, currentTxYear } from '../utils/academicYear';
 
 interface PolicyDoc {
   id: number;
@@ -78,14 +79,14 @@ export default function Policies() {
       try {
         const res = await api.get<string[]>('/api/policies/years');
         if (!active) return;
-        const fetchedYears = res.data.length ? res.data : ["2024/2025"];
+        const fetchedYears = res.data.length ? res.data : [currentAcademicYear()];
         setYears(fetchedYears);
         setSelectedYear(fetchedYears[0]);
       } catch (err) {
         console.error(err);
         if (!active) return;
-        setYears(["2024/2025"]);
-        setSelectedYear("2024/2025");
+        setYears([currentAcademicYear()]);
+        setSelectedYear(currentAcademicYear());
       }
     };
     void fetchYears();
@@ -298,7 +299,7 @@ export default function Policies() {
                   <input
                     type="text"
                     required
-                    placeholder="e.g. 2025 Scholarship Policy"
+                    placeholder={`e.g. ${currentTxYear()} Scholarship Policy`}
                     value={uploadTitle}
                     onChange={e => setUploadTitle(e.target.value)}
                   />
@@ -308,7 +309,7 @@ export default function Policies() {
                   <input
                     type="text"
                     required
-                    placeholder="e.g. 2024/2025"
+                    placeholder={`e.g. ${currentAcademicYear()}`}
                     value={uploadYear}
                     onChange={e => setUploadYear(e.target.value)}
                   />

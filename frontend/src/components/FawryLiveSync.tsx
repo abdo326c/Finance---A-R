@@ -8,6 +8,7 @@ import { useLookups } from '../context/useLookups';
 import { useToast } from '../context/useToast';
 import { isAccountantOrAdmin } from '../utils/auth';
 import { getApiErrorMessage } from '../utils/apiError';
+import { currentTxYear } from '../utils/academicYear';
 
 interface ClosedPeriod {
   period_month: string;
@@ -150,7 +151,7 @@ export default function FawryLiveSync({ initialSource = 'fawry' }: { initialSour
   const [termOverride, setTermOverride] = useState<string | null>(null);
   const [yearOverride, setYearOverride] = useState<number | null>(null);
   const term = termOverride ?? lookups.active_term ?? lookups.terms[1] ?? lookups.terms[0] ?? 'Spring';
-  const year = yearOverride ?? lookups.active_tx_year ?? Number(lookups.years[0] || 2026);
+  const year = yearOverride ?? lookups.active_tx_year ?? Number(lookups.years[0] || currentTxYear());
 
   const [activeTermBanks, setActiveTermBanks] = useState<string[]>(['ADIB64']);
   const [newBankInput, setNewBankInput] = useState('');

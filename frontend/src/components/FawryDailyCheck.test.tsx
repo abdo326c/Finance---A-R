@@ -1,6 +1,6 @@
 import { fireEvent, screen, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
-import FawryDailyCheck, { type FawryDailyCheckResult } from './FawryDailyCheck';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import FawryDailyCheck, { type FawryDailyCheckResult, type LastDailyCheckRun } from './FawryDailyCheck';
 import { renderWithProviders } from '../test/renderWithProviders';
 
 vi.mock('../utils/api', () => ({ api: { get: vi.fn() } }));
@@ -14,9 +14,43 @@ const base: FawryDailyCheckResult = {
   no_student_id_count: 0, vanished_count: 0, links_checked: 120,
 };
 
+let lastRuns: { scheduled: LastDailyCheckRun | null; manual: LastDailyCheckRun | null } = { scheduled: null, manual: null };
+
+/** The card asks for the stored last runs on mount and the live check on click. */
+function mockCheck(res: { data: unknown }) {
+  apiGet.mockImplementation(async (url: string) => (
+    url === '/api/reconciliation/daily-check/last' ? { data: lastRuns } : res
+  ) as never);
+}
+
 describe('FawryDailyCheck', () => {
+  beforeEach(() => {
+    lastRuns = { scheduled: null, manual: null };
+  });
+
+  it('shows the last automatic run before anyone clicks', async () => {
+    lastRuns = {
+      scheduled: {
+        run_at: '2026-12-18T05:00:00+00:00', source: 'scheduled', ok: false,
+        unposted_count: 4, unposted_amount: 2000, unposted_day_count: 2, bm_unposted_count: 1, vanished_count: 0,
+      },
+      manual: null,
+    };
+    mockCheck({ data: base });
+    renderWithProviders(<FawryDailyCheck />);
+    expect(await screen.findByText(/last automatic check/i)).toBeInTheDocument();
+    expect(screen.getByText(/4 fawry and 1 bm payment\(s\) not posted/i)).toBeInTheDocument();
+  });
+
+  it('says when the automatic check could not run', async () => {
+    lastRuns = { scheduled: { run_at: '2026-12-18T05:00:00+00:00', source: 'scheduled', ok: false, error: 'unavailable' }, manual: null };
+    mockCheck({ data: base });
+    renderWithProviders(<FawryDailyCheck />);
+    expect(await screen.findByText(/could not run/i)).toBeInTheDocument();
+  });
+
   it('says all is posted when Fawry and A/R agree', async () => {
-    apiGet.mockResolvedValueOnce({ data: base });
+    mockCheck({ data: base });
     renderWithProviders(<FawryDailyCheck />);
     fireEvent.click(screen.getByRole('button', { name: /check now/i }));
 
@@ -26,7 +60,7 @@ describe('FawryDailyCheck', () => {
   });
 
   it('lists the days with unposted payments and asks for the chosen window', async () => {
-    apiGet.mockResolvedValueOnce({
+    mockCheck({
       data: {
         ...base, ok: false, unposted_count: 3, unposted_amount: 1500, vanished_count: 2,
         unposted_days: [
@@ -48,7 +82,7 @@ describe('FawryDailyCheck', () => {
   });
 
   it('reports BM deposits not posted, and unmatched ones separately', async () => {
-    apiGet.mockResolvedValueOnce({
+    mockCheck({
       data: {
         ...base, ok: false,
         bm: {

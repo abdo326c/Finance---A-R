@@ -362,12 +362,24 @@ def bulk_update_dimensions(file: UploadFile = File(...), current_user = Depends(
         logger.exception("Bulk update dimensions failed")
         raise HTTPException(status_code=500, detail="Failed to process bulk dimensions upload.")
 
+@router.get("/audit-logs/facets")
+def get_audit_log_facets(
+    current_user = Depends(require_admin),
+    db: Session = Depends(get_db)
+):
+    """Distinct users and actions, for the Audit Logs filter dropdowns."""
+    users = [r[0] for r in db.query(AuditLog.username).distinct().order_by(AuditLog.username).all() if r[0]]
+    actions = [r[0] for r in db.query(AuditLog.action).distinct().order_by(AuditLog.action).all() if r[0]]
+    return {"users": users, "actions": actions}
+
+
 @router.get("/audit-logs")
 def get_audit_logs(
     username: Optional[str] = None,
     action: Optional[str] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    search: Optional[str] = Query(None, max_length=200),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=1000),
     current_user = Depends(require_admin), 
@@ -379,6 +391,12 @@ def get_audit_logs(
         q = q.filter(AuditLog.username == username)
     if action:
         q = q.filter(AuditLog.action == action)
+    if search and search.strip():
+        # Free text over target and detail (e.g. a student ID or a batch number).
+        needle = "%" + search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        q = q.filter(
+            AuditLog.target.ilike(needle, escape="\\") | AuditLog.detail.ilike(needle, escape="\\")
+        )
     if start_date:
         try:
             start_dt = datetime.strptime(start_date, "%Y-%m-%d")

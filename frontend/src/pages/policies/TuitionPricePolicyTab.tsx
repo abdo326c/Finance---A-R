@@ -4,6 +4,7 @@ import { api, BULK_TIMEOUT_MS } from '../../utils/api';
 import { getActiveWorkspace } from '../../utils/workspace';
 import { useToast } from '../../context/useToast';
 import { getApiErrorMessage } from '../../utils/apiError';
+import { currentAcademicYear } from '../../utils/academicYear';
 
 interface PricingRow {
   id: number;
@@ -92,7 +93,7 @@ export default function TuitionPricePolicyTab({
   const workspace = getActiveWorkspace();
   const isUgWorkspace = workspace === 'ug';
   const [pricingYears, setPricingYears] = useState<string[]>([]);
-  const [selectedAy, setSelectedAy] = useState<string>(activeAcademicYear || '2025/2026');
+  const [selectedAy, setSelectedAy] = useState<string>(activeAcademicYear || currentAcademicYear());
   const [currencyTab, setCurrencyTab] = useState<'EGP' | 'USD'>('EGP');
   const [usdRateDraft, setUsdRateDraft] = useState<string | null>(null);
   const [savingUsdRate, setSavingUsdRate] = useState(false);
@@ -206,7 +207,7 @@ export default function TuitionPricePolicyTab({
     const cleaned = newYearInput.trim().replace('-', '/');
     const match = cleaned.match(/^(\d{4})\/(\d{4})$/);
     if (!match || Number(match[2]) !== Number(match[1]) + 1) {
-      toast.warning('Enter Academic Year as YYYY/YYYY+1 (e.g. 2026/2027).');
+      toast.warning(`Enter Academic Year as YYYY/YYYY+1 (e.g. ${currentAcademicYear()}).`);
       return;
     }
     if (!pricingYears.includes(cleaned)) {
@@ -440,7 +441,7 @@ export default function TuitionPricePolicyTab({
                 <div className="row-gap" style={{ flexWrap: 'nowrap' }}>
                   <input
                     type="text"
-                    placeholder="e.g. 2026/2027"
+                    placeholder={`e.g. ${currentAcademicYear()}`}
                     value={newYearInput}
                     onChange={(e) => setNewYearInput(e.target.value)}
                     onKeyDown={(e) => e.key === 'Enter' && handleAddYear()}

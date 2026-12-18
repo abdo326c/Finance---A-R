@@ -64,7 +64,7 @@ function formatDate(raw: string | null): string {
 }
 
 export default function StudentAttachments({ studentId, canEdit, onCountChange }: StudentAttachmentsProps) {
-  const { toast } = useToast();
+  const { toast, confirm } = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [loading, setLoading] = useState(true);
@@ -250,9 +250,13 @@ export default function StudentAttachments({ studentId, canEdit, onCountChange }
   };
 
   const handleDelete = async (item: StudentAttachmentItem) => {
-    if (!window.confirm(`Delete "${item.original_filename}"? This removes the file from storage.`)) {
-      return;
-    }
+    const ok = await confirm({
+      title: 'Delete attachment?',
+      message: `Delete "${item.original_filename}"? This removes the file from storage and cannot be undone.`,
+      confirmLabel: 'Delete',
+      variant: 'danger',
+    });
+    if (!ok) return;
     try {
       setBusyId(item.id);
       await api.delete(`/api/attachments/${item.id}`);

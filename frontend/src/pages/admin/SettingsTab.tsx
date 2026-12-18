@@ -5,6 +5,7 @@ import { api } from '../../utils/api';
 import { useLookups } from '../../context/useLookups';
 import { useToast } from '../../context/useToast';
 import { getApiErrorMessage } from '../../utils/apiError';
+import { currentAcademicYear } from '../../utils/academicYear';
 
 type LookupKey = 'VALID_COLLEGES' | 'VALID_TERMS' | 'VALID_STATUSES';
 type LookupSettings = Record<LookupKey, string[]>;
@@ -280,7 +281,7 @@ export default function SettingsTab() {
             <label>Academic Year</label>
             <input
               type="text"
-              placeholder="e.g. 2025/2026"
+              placeholder={`e.g. ${currentAcademicYear()}`}
               value={currentAyValue}
               onChange={e => setActiveAyInput(e.target.value)}
             />

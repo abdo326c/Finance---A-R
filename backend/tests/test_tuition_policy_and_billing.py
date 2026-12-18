@@ -2618,6 +2618,26 @@ class TuitionPolicyAndBillingTests(unittest.TestCase):
                 self.assertEqual(r.status_code, 200, r.content)
                 self.assertIn("ok", r.json())
                 self.assertNotIn("days", r.json())
+
+            # Each scheduled run is stored (totals only) for the Reconciliation page;
+            # a back-dated manual check (as_of) is a what-if and is not stored.
+            last = self.client.get("/api/reconciliation/daily-check/last", headers=editor_hdr)
+            self.assertEqual(last.status_code, 200, last.content)
+            sched = last.json()["scheduled"]
+            self.assertIsNotNone(sched)
+            self.assertEqual(sched["source"], "scheduled")
+            self.assertIn("run_at", sched)
+            self.assertIn("unposted_count", sched)
+            self.assertNotIn(str(sid), json.dumps(last.json()))
+            self.assertIsNone(last.json()["manual"])
+
+            with patch("api.reconciliation.fawry_daily_check.run_check", side_effect=RuntimeError("db down")):
+                with patch.dict(os.environ, {"DAILY_CHECK_TOKEN": "right-token"}):
+                    r = self.client.get("/api/reconciliation/daily-check/scheduled", headers={"X-Check-Token": "right-token"})
+                self.assertEqual(r.status_code, 503)
+            failed = self.client.get("/api/reconciliation/daily-check/last", headers=editor_hdr).json()["scheduled"]
+            self.assertFalse(failed["ok"])
+            self.assertIn("error", failed)
         finally:
             with SessionLocal() as db:
                 db.query(PaymentLink).filter(PaymentLink.batch_id == "DC-BATCH").delete(synchronize_session=False)

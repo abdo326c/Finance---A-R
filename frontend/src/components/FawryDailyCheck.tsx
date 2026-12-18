@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CalendarCheck, CheckCircle, RefreshCw } from 'lucide-react';
+import { AlertTriangle, CalendarCheck, CheckCircle, Clock, RefreshCw, XCircle } from 'lucide-react';
 import { api } from '../utils/api';
 import { useToast } from '../context/useToast';
 import { getApiErrorMessage } from '../utils/apiError';
@@ -54,6 +54,40 @@ export interface FawryDailyCheckResult {
   bm?: BmCheckResult;
 }
 
+/** Stored summary of a past run (GET /api/reconciliation/daily-check/last). */
+export interface LastDailyCheckRun {
+  run_at: string;
+  source: 'scheduled' | 'manual';
+  user?: string | null;
+  ok: boolean;
+  error?: string;
+  start_date?: string;
+  end_date?: string;
+  unposted_count?: number;
+  unposted_amount?: number;
+  unposted_day_count?: number;
+  bm_unposted_count?: number;
+  vanished_count?: number;
+  workspace_errors?: number;
+}
+
+function describeRun(run: LastDailyCheckRun): string {
+  if (run.error) return 'Could not run: the Student Payments Database was unavailable.';
+  if (run.ok) return 'All Fawry and BM payments in the window are posted.';
+  const parts: string[] = [];
+  const fawry = run.unposted_count || 0;
+  const bm = run.bm_unposted_count || 0;
+  if (fawry || bm) parts.push(`${fawry} Fawry and ${bm} BM payment(s) not posted`);
+  if (run.vanished_count) parts.push(`${run.vanished_count} linked payment(s) no longer valid`);
+  if (run.workspace_errors) parts.push('a workspace could not be read');
+  return (parts.join('; ') || 'Needs attention') + '.';
+}
+
+const when = (iso: string) => {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+};
+
 const money = (n: number) => n.toLocaleString('en-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 /**
@@ -65,6 +99,17 @@ export default function FawryDailyCheck() {
   const [loading, setLoading] = useState(false);
   const [days, setDays] = useState(30);
   const [result, setResult] = useState<FawryDailyCheckResult | null>(null);
+  const [lastScheduled, setLastScheduled] = useState<LastDailyCheckRun | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    api.get<{ scheduled?: LastDailyCheckRun | null }>('/api/reconciliation/daily-check/last')
+      .then((res) => {
+        if (active) setLastScheduled(res?.data?.scheduled ?? null);
+      })
+      .catch(() => { /* older servers have no stored runs; "Check now" still works */ });
+    return () => { active = false; };
+  }, []);
 
   const check = async () => {
     setLoading(true);
@@ -105,6 +150,29 @@ export default function FawryDailyCheck() {
         few days are left out because payments are posted by hand. Post missing ones from{' '}
         <Link to="/bulk">Bulk Operations → Fawry Live Sync</Link> (Source: Fawry or BM) using the same dates.
       </p>
+
+      {!result && lastScheduled && (
+        <div
+          className={`alert ${lastScheduled.error ? 'alert-danger' : lastScheduled.ok ? 'alert-success' : 'alert-warning'}`}
+          style={{ marginBottom: 0 }}
+          role="status"
+        >
+          <div className="alert-body">
+            {lastScheduled.error ? <XCircle size={16} /> : lastScheduled.ok ? <CheckCircle size={16} /> : <AlertTriangle size={16} />}
+            <span>
+              <strong>Last automatic check</strong> ({when(lastScheduled.run_at)}
+              {lastScheduled.start_date && lastScheduled.end_date ? `, ${lastScheduled.start_date} to ${lastScheduled.end_date}` : ''}
+              ): {describeRun(lastScheduled)}
+              {!lastScheduled.ok && !lastScheduled.error && ' Click "Check now" for the day-by-day list.'}
+            </span>
+          </div>
+        </div>
+      )}
+      {!result && !lastScheduled && (
+        <p className="text-muted" style={{ margin: 0, fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: 6 }}>
+          <Clock size={13} /> No automatic check has been recorded for this workspace yet.
+        </p>
+      )}
 
       {result && (
         <>

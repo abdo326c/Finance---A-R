@@ -26,6 +26,7 @@ import { switchToFawryApp } from '../utils/sso';
 import { api, clearApiCache } from '../utils/api';
 import { getApiErrorMessage } from '../utils/apiError';
 import './Topbar.css';
+import { currentAcademicYear } from '../utils/academicYear';
 
 interface StudentResult {
   id: number;
@@ -45,21 +46,23 @@ interface RouteMeta {
   adminOnly?: boolean;
 }
 
+// Same groups and order as the sidebar, so the palette and the menu read alike.
 const ROUTES: RouteMeta[] = [
-  { path: '/dashboard', title: 'Dashboard', section: 'Analytics' },
-  { path: '/explorer', title: 'Student Explorer', section: 'Analytics' },
-  { path: '/statement', title: 'Student Statement', section: 'Analytics' },
-  { path: '/reports', title: 'Reports', section: 'Analytics' },
-  { path: '/registration', title: 'Registration', section: 'Operations', writeOnly: true },
-  { path: '/scholarships', title: 'Scholarships', section: 'Operations' },
-  { path: '/payment-plans', title: 'Payment Plans & PowerCampus Holds', section: 'Operations' },
-  { path: '/policies', title: 'Policies', section: 'Operations' },
-  { path: '/operations', title: 'Operations & Billing', section: 'Operations', writeOnly: true },
-  { path: '/bulk', title: 'Bulk Operations', section: 'Operations', writeOnly: true },
-  { path: '/d365', title: 'D365 Export', section: 'Integrations' },
-  { path: '/reconciliation', title: 'Reconciliation', section: 'Integrations' },
-  { path: '/batches', title: 'Batch Management', section: 'System', accountantOnly: true },
-  { path: '/admin', title: 'System Admin', section: 'System', adminOnly: true },
+  { path: '/dashboard', title: 'Dashboard', section: 'Overview' },
+  { path: '/explorer', title: 'Student Explorer', section: 'Students' },
+  { path: '/statement', title: 'Statement of Account', section: 'Students' },
+  { path: '/registration', title: 'Student Registration', section: 'Students', writeOnly: true },
+  { path: '/operations', title: 'Post Transaction', section: 'Billing & Aid', writeOnly: true },
+  { path: '/bulk', title: 'Bulk Operations & Fawry Live Sync', section: 'Billing & Aid', writeOnly: true },
+  { path: '/scholarships', title: 'Scholarships', section: 'Billing & Aid' },
+  { path: '/sponsors', title: 'Sponsor Accounts', section: 'Billing & Aid' },
+  { path: '/payment-plans', title: 'Payment Plans & PowerCampus Holds', section: 'Billing & Aid' },
+  { path: '/reports', title: 'Reports', section: 'Reporting' },
+  { path: '/reconciliation', title: 'Reconciliation', section: 'Reporting' },
+  { path: '/d365', title: 'D365 Export', section: 'Reporting' },
+  { path: '/policies', title: 'Tuition Policies', section: 'Administration' },
+  { path: '/batches', title: 'Batch Management', section: 'Administration', accountantOnly: true },
+  { path: '/admin', title: 'System Admin', section: 'Administration', adminOnly: true },
 ];
 
 export default function Topbar({
@@ -99,7 +102,9 @@ export default function Topbar({
   const [query, setQuery] = useState('');
   const [students, setStudents] = useState<StudentResult[]>([]);
   const [searching, setSearching] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const resultsRef = useRef<HTMLDivElement>(null);
 
   const [switchingApp, setSwitchingApp] = useState(false);
   const [pwOpen, setPwOpen] = useState(false);
@@ -164,6 +169,7 @@ export default function Topbar({
     setPaletteOpen(false);
     setQuery('');
     setStudents([]);
+    setActiveIndex(0);
   };
 
   useEffect(() => {
@@ -222,6 +228,7 @@ export default function Topbar({
           { signal: controller.signal }
         );
         setStudents(res.data.slice(0, 6));
+        setActiveIndex(0);
       } catch (err) {
         if (!controller.signal.aborted) {
           console.error('Quick search failed', err);
@@ -251,6 +258,52 @@ export default function Topbar({
     clearApiCache();
     void refreshLookups();
     navigate(to);
+  };
+
+  // Every row the arrow keys can land on, in display order: students first, then pages.
+  // Enter runs a student's first action (or opens a page).
+  const shownStudents = query.trim().length >= 2 && !searching ? students : [];
+  const paletteItems = useMemo(() => {
+    const items: Array<{ key: string; run: () => void }> = [];
+    for (const s of shownStudents) {
+      if (s.other_workspace) {
+        if (canAccessWorkspace(s.other_workspace)) {
+          const ws = s.other_workspace;
+          items.push({ key: `s-${s.id}`, run: () => goOtherModule(ws, `/explorer?sid=${s.id}`) });
+        }
+      } else {
+        items.push({ key: `s-${s.id}`, run: () => go(`/statement?sid=${s.id}`) });
+      }
+    }
+    for (const r of filteredRoutes) {
+      items.push({ key: `r-${r.path}`, run: () => go(r.path) });
+    }
+    return items;
+    // go/goOtherModule only close the palette and navigate
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shownStudents, filteredRoutes]);
+
+  const activeKey = paletteItems[Math.min(activeIndex, paletteItems.length - 1)]?.key;
+
+  useEffect(() => {
+    if (!activeKey) return;
+    resultsRef.current
+      ?.querySelector<HTMLElement>(`[data-cmd-key="${CSS.escape(activeKey)}"]`)
+      ?.scrollIntoView({ block: 'nearest' });
+  }, [activeKey]);
+
+  const onPaletteKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (paletteItems.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveIndex((i) => (i + 1) % paletteItems.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIndex((i) => (i - 1 + paletteItems.length) % paletteItems.length);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      paletteItems[Math.min(activeIndex, paletteItems.length - 1)]?.run();
+    }
   };
 
   const handleLogout = async () => {
@@ -294,7 +347,7 @@ export default function Topbar({
   const togglePeriodPopover = () => {
     if (!isAdmin) return;
     if (!periodOpen) {
-      setPeriodYear(lookups.active_academic_year || '2025/2026');
+      setPeriodYear(lookups.active_academic_year || currentAcademicYear());
       setPeriodTerm(lookups.active_term || 'Spring');
       setPwOpen(false);
     }
@@ -427,7 +480,7 @@ export default function Topbar({
                   <input
                     id="tb-ay"
                     type="text"
-                    placeholder="e.g. 2025/2026"
+                    placeholder={`e.g. ${currentAcademicYear()}`}
                     value={periodYear}
                     onChange={(e) => setPeriodYear(e.target.value)}
                     required
@@ -588,10 +641,16 @@ export default function Topbar({
                 className="cmd-input"
                 placeholder="Type a student ID, name, email, or page..."
                 value={query}
+                onKeyDown={onPaletteKeyDown}
+                role="combobox"
+                aria-expanded="true"
+                aria-controls="cmd-results"
+                aria-activedescendant={activeKey ? `cmd-item-${activeKey}` : undefined}
                 onChange={(e) => {
                   const val = e.target.value;
                   if (val.trim().length < 2) setStudents([]);
                   setQuery(val);
+                  setActiveIndex(0);
                 }}
               />
               {query && (
@@ -613,7 +672,7 @@ export default function Topbar({
               </button>
             </div>
 
-            <div className="cmd-results">
+            <div className="cmd-results" id="cmd-results" role="listbox" ref={resultsRef}>
               {query.trim().length >= 2 && (
                 <div className="cmd-group">
                   <div className="cmd-group-label">
@@ -624,7 +683,14 @@ export default function Topbar({
                     <div className="cmd-empty">No matching students found for &ldquo;{query.trim()}&rdquo;</div>
                   ) : (
                     students.map((s) => (
-                      <div key={s.id} className="cmd-student-row">
+                      <div
+                        key={s.id}
+                        id={`cmd-item-s-${s.id}`}
+                        data-cmd-key={`s-${s.id}`}
+                        role="option"
+                        aria-selected={activeKey === `s-${s.id}`}
+                        className={`cmd-student-row${activeKey === `s-${s.id}` ? ' is-active' : ''}`}
+                      >
                         <div className="cmd-student-meta">
                           <span className="cmd-student-id">{s.id}</span>
                           <div>
@@ -685,7 +751,20 @@ export default function Topbar({
                   <div className="cmd-empty">No matching pages</div>
                 ) : (
                   filteredRoutes.map((r) => (
-                    <button key={r.path} type="button" className="cmd-route-row" onClick={() => go(r.path)}>
+                    <button
+                      key={r.path}
+                      id={`cmd-item-r-${r.path}`}
+                      data-cmd-key={`r-${r.path}`}
+                      type="button"
+                      role="option"
+                      aria-selected={activeKey === `r-${r.path}`}
+                      className={`cmd-route-row${activeKey === `r-${r.path}` ? ' is-active' : ''}`}
+                      onClick={() => go(r.path)}
+                      onMouseEnter={() => {
+                        const idx = paletteItems.findIndex((it) => it.key === `r-${r.path}`);
+                        if (idx >= 0) setActiveIndex(idx);
+                      }}
+                    >
                       <span className="cmd-route-left">
                         <span className="cmd-route-section">{r.section}</span>
                         <span className="cmd-route-title">{r.title}</span>
@@ -695,6 +774,11 @@ export default function Topbar({
                   ))
                 )}
               </div>
+            </div>
+            <div className="cmd-footer" aria-hidden="true">
+              <span><kbd>↑</kbd><kbd>↓</kbd> move</span>
+              <span><kbd>Enter</kbd> open (students: statement)</span>
+              <span><kbd>Esc</kbd> close</span>
             </div>
           </div>
         </div>

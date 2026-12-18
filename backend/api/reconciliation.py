@@ -1,5 +1,6 @@
 import hmac
 import io
+import json
 import datetime
 import logging
 import os
@@ -11,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, H
 from sqlalchemy.orm import Session
 from sqlalchemy import func, case, and_
 
-from models import get_db, Student, Transaction, write_audit, next_ref_block, DisputeLog, PaymentLink
+from models import get_db, Student, Transaction, write_audit, next_ref_block, DisputeLog, PaymentLink, SystemConfig
 from api.auth import get_current_user, require_editor
 import fawry_bridge
 from helpers import normalize_currency
@@ -386,6 +387,56 @@ def missing_fawry_payments(current_user = Depends(get_current_user), db: Session
     return {"count": len(items), "items": items, "links_checked": len(links)}
 
 
+# The latest daily-check run of each kind, kept so the Reconciliation page can show
+# "Last automatic check: …" without re-running it. Totals only, no student data.
+DAILY_CHECK_LAST_KEYS = {
+    "scheduled": "fawry_daily_check.last_scheduled",
+    "manual": "fawry_daily_check.last_manual",
+}
+
+
+def _record_daily_check_run(db: Session, source: str, result: Optional[dict] = None,
+                            error: Optional[str] = None, user: Optional[str] = None) -> None:
+    """Store a short summary of this run. Never lets a storage problem fail the check."""
+    key = DAILY_CHECK_LAST_KEYS[source]
+    summary: Dict[str, Any] = {
+        "run_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        "source": source,
+        "user": user,
+    }
+    if error is not None:
+        summary.update({"ok": False, "error": error})
+    else:
+        r = result or {}
+        bm = r.get("bm") or {}
+        summary.update({
+            "ok": bool(r.get("ok")),
+            "start_date": r.get("start_date"),
+            "end_date": r.get("end_date"),
+            "modules": r.get("modules"),
+            "fawry_count": r.get("fawry_count", 0),
+            "unposted_count": r.get("unposted_count", 0),
+            "unposted_amount": r.get("unposted_amount", 0.0),
+            "unposted_day_count": len(r.get("unposted_days") or []),
+            "bm_unposted_count": bm.get("unposted_count", 0),
+            "bm_unposted_amount": bm.get("unposted_amount", 0.0),
+            "bm_currency": bm.get("currency"),
+            "vanished_count": r.get("vanished_count", 0),
+            "workspace_errors": len(r.get("workspace_errors") or []),
+        })
+    try:
+        row = db.query(SystemConfig).filter(SystemConfig.key == key).first()
+        value = json.dumps(summary)
+        if row:
+            row.value = value
+        else:
+            db.add(SystemConfig(key=key, value=value))
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.warning("Could not record the Fawry daily check run", exc_info=True)
+
+
 def _daily_check(db: Session, as_of: Optional[datetime.date], days: int, grace_days: int, modules=None) -> dict:
     try:
         return fawry_daily_check.run_check(db, today=as_of, days=days, grace_days=grace_days, modules=modules)
@@ -406,7 +457,28 @@ def fawry_daily_check_report(
     db: Session = Depends(get_db),
 ):
     """Per payment day: settled Fawry Tuition payments vs the ones posted to A/R."""
-    return _daily_check(db, as_of, days, grace_days)
+    result = _daily_check(db, as_of, days, grace_days)
+    if as_of is None:
+        # A back-dated check is a what-if, not the current state; don't record it.
+        _record_daily_check_run(db, "manual", result=result, user=getattr(current_user, "username", None))
+    return result
+
+
+@router.get("/daily-check/last")
+def fawry_daily_check_last(
+    current_user = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The latest automatic (scheduled) and manual daily-check runs, as stored summaries."""
+    out: Dict[str, Any] = {}
+    rows = db.query(SystemConfig).filter(SystemConfig.key.in_(list(DAILY_CHECK_LAST_KEYS.values()))).all()
+    by_key = {r.key: r.value for r in rows}
+    for source, key in DAILY_CHECK_LAST_KEYS.items():
+        try:
+            out[source] = json.loads(by_key[key]) if key in by_key else None
+        except (TypeError, ValueError):
+            out[source] = None
+    return out
 
 
 @router.get("/daily-check/scheduled", include_in_schema=False)
@@ -425,9 +497,14 @@ def fawry_daily_check_scheduled(
         raise HTTPException(status_code=401, detail="Invalid check token")
     # Only modules that are live in A/R (posting Fawry payments) can fail the check.
     modules = [m for m in os.getenv("DAILY_CHECK_MODULES", "pg").replace(" ", "").lower().split(",") if m in ("pg", "ug")]
-    result = _daily_check(
-        db, None, fawry_daily_check.DEFAULT_DAYS, fawry_daily_check.DEFAULT_GRACE_DAYS, modules=modules or ["pg"]
-    )
+    try:
+        result = _daily_check(
+            db, None, fawry_daily_check.DEFAULT_DAYS, fawry_daily_check.DEFAULT_GRACE_DAYS, modules=modules or ["pg"]
+        )
+    except HTTPException as exc:
+        _record_daily_check_run(db, "scheduled", error=str(exc.detail))
+        raise
+    _record_daily_check_run(db, "scheduled", result=result)
     return {k: v for k, v in result.items() if k != "days"}
 
 

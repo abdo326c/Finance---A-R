@@ -10,6 +10,7 @@ import { switchToFawryApp } from '../utils/sso';
 import { getApiErrorMessage } from '../utils/apiError';
 import PageHeader from '../components/PageHeader';
 import StudentAttachments from '../components/StudentAttachments';
+import { currentTerm, currentTxYear } from '../utils/academicYear';
 
 interface StudentSearchItem {
   id: number;
@@ -113,8 +114,8 @@ export default function StudentExplorer() {
   const [editMode, setEditMode] = useState(false);
   
   const [editData, setEditData] = useState<Partial<StudentMasterData>>({});
-  const [newStatus, setNewStatus] = useState({ term: lookups.active_term || 'Spring', year: lookups.active_tx_year || 2026, status: 'Active' });
-  const [newFinStatus, setNewFinStatus] = useState({ term: lookups.active_term || 'Spring', year: lookups.active_tx_year || 2026, status: 'Good Standing', comment: '' });
+  const [newStatus, setNewStatus] = useState({ term: lookups.active_term || currentTerm(), year: lookups.active_tx_year || currentTxYear(), status: 'Active' });
+  const [newFinStatus, setNewFinStatus] = useState({ term: lookups.active_term || currentTerm(), year: lookups.active_tx_year || currentTxYear(), status: 'Good Standing', comment: '' });
 
   const validColleges = lookups.colleges;
   const validTerms = lookups.terms;

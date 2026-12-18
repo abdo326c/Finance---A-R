@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react';
+import { currentAcademicYear, currentTerm, currentTxYear } from '../utils/academicYear';
 
 export interface SystemLookups {
   years: number[];
@@ -26,9 +27,9 @@ export const EMPTY_LOOKUPS: SystemLookups = {
   terms: ['Fall', 'Spring', 'Summer'],
   statuses: ['Active', 'Inactive', 'Graduated', 'Program Withdraw', 'Semester Withdraw'],
   scholarships: {},
-  active_academic_year: '2025/2026',
-  active_term: 'Spring',
-  active_tx_year: 2026,
+  active_academic_year: currentAcademicYear(),
+  active_term: currentTerm(),
+  active_tx_year: currentTxYear(),
   usd_to_egp: 50,
 };
 

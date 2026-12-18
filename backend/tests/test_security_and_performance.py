@@ -1590,5 +1590,50 @@ class SecurityAndPerformanceTests(unittest.TestCase):
                     os.environ[k] = val
 
 
+    def test_26_audit_logs_search_paging_and_facets(self):
+        from models import write_audit
+        db = SessionLocal()
+        try:
+            for i in range(7):
+                write_audit(db, "audit_filter_a@nu.edu.eg", "AUDIT_FILTER_TEST", f"student_id=99887{i}", f"batch 50_{i}% done")
+            write_audit(db, "audit_filter_b@nu.edu.eg", "AUDIT_FILTER_OTHER", "student_id=1", "unrelated")
+            db.commit()
+        finally:
+            db.close()
+        admin_tok = self._login("admin_tester@nu.edu.eg", "AdminPass123!").json()["access_token"]
+        hdrs = {"Authorization": f"Bearer {admin_tok}"}
+
+        facets = self.client.get("/api/admin/audit-logs/facets", headers=hdrs)
+        self.assertEqual(facets.status_code, 200)
+        self.assertIn("audit_filter_a@nu.edu.eg", facets.json()["users"])
+        self.assertIn("AUDIT_FILTER_TEST", facets.json()["actions"])
+
+        page = self.client.get(
+            "/api/admin/audit-logs?" + urlencode({"action": "AUDIT_FILTER_TEST", "skip": 5, "limit": 5}),
+            headers=hdrs,
+        ).json()
+        self.assertEqual(page["total"], 7)
+        self.assertEqual(len(page["items"]), 2)
+
+        found = self.client.get("/api/admin/audit-logs?" + urlencode({"search": "998873"}), headers=hdrs).json()
+        self.assertEqual(found["total"], 1)
+        self.assertEqual(found["items"][0]["target"], "student_id=998873")
+
+        # % and _ are matched literally, not as wildcards
+        literal = self.client.get("/api/admin/audit-logs?" + urlencode({"search": "50_2%"}), headers=hdrs).json()
+        self.assertEqual(literal["total"], 1)
+        none = self.client.get("/api/admin/audit-logs?" + urlencode({"search": "5%_"}), headers=hdrs).json()
+        self.assertEqual(none["total"], 0)
+
+        # Own viewer account: earlier tests change the shared ones.
+        store = get_auth_store()
+        if not store.get_user_by_id_or_email("audit_viewer@nu.edu.eg"):
+            store.create_user("audit_viewer@nu.edu.eg", hash_pw("AuditView123!"), "viewer", "test_seed")
+        viewer_tok = self._login("audit_viewer@nu.edu.eg", "AuditView123!").json()["access_token"]
+        self.assertEqual(
+            self.client.get("/api/admin/audit-logs/facets", headers={"Authorization": f"Bearer {viewer_tok}"}).status_code,
+            403,
+        )
+
 if __name__ == "__main__":
     unittest.main()

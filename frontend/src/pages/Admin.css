@@ -45,3 +45,51 @@
     grid-template-columns: 1fr;
   }
 }
+
+.adm-audit-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 12px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.adm-audit-filters label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.adm-audit-filters select,
+.adm-audit-filters input {
+  min-width: 140px;
+  font-size: 0.85rem;
+}
+
+.adm-audit-search {
+  flex: 1 1 220px;
+}
+
+.adm-audit-search input {
+  width: 100%;
+}
+
+.adm-audit-pager {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border-color);
+  font-size: 0.82rem;
+}
+
+.adm-audit-pager-buttons {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}

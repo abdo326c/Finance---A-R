@@ -23,6 +23,7 @@ import { getApiErrorMessage } from '../utils/apiError';
 import { isAccountantOrAdmin, isAdmin } from '../utils/auth';
 import { WORKSPACE_CHANGE_EVENT, getActiveWorkspace } from '../utils/workspace';
 import './PaymentPlans.css';
+import { currentAcademicYear } from '../utils/academicYear';
 
 export const PAYMENT_PLAN_ALARMS_EVENT = 'ar-payment-plan-alarms-refresh';
 
@@ -232,7 +233,7 @@ function notifyAlarmsChanged() {
 
 export default function PaymentPlans() {
   const { lookups } = useLookups();
-  const { toast } = useToast();
+  const { toast, confirm } = useToast();
   const showToast = useCallback((msg: string, type: 'success' | 'error' | 'warning' | 'info' = 'info') => {
     toast[type](msg);
   }, [toast]);
@@ -272,7 +273,7 @@ export default function PaymentPlans() {
   // Plan editor state
   const [editingPlanId, setEditingPlanId] = useState<number | 'new' | null>(null);
   const [draft, setDraft] = useState<Omit<PaymentPlanConfig, 'id'>>(() =>
-    emptyDraftPlan(lookups.active_term || 'Fall', lookups.active_academic_year || '2026/2027')
+    emptyDraftPlan(lookups.active_term || 'Fall', lookups.active_academic_year || currentAcademicYear())
   );
   const [newDraftOverrides, setNewDraftOverrides] = useState<{
     name?: string;
@@ -283,7 +284,7 @@ export default function PaymentPlans() {
 
   const isCreatingPlan = editingPlanId === 'new' || editingPlanId === null;
   const defaultTerm = lookups.active_term || 'Fall';
-  const defaultAy = lookups.active_academic_year || '2026/2027';
+  const defaultAy = lookups.active_academic_year || currentAcademicYear();
   const effectiveTerm = isCreatingPlan ? (newDraftOverrides.term ?? defaultTerm) : draft.term;
   const effectiveAy = isCreatingPlan ? (newDraftOverrides.academic_year ?? defaultAy) : draft.academic_year;
   const effectiveName = isCreatingPlan
@@ -319,7 +320,7 @@ export default function PaymentPlans() {
         setTab('setup');
         setEditingPlanId('new');
         setNewDraftOverrides({});
-        setDraft(emptyDraftPlan(lookups.active_term || 'Fall', lookups.active_academic_year || '2026/2027'));
+        setDraft(emptyDraftPlan(lookups.active_term || 'Fall', lookups.active_academic_year || currentAcademicYear()));
       } else {
         const activePeriodMatch = list.find(
           (p) => p.term === lookups.active_term && p.academic_year === lookups.active_academic_year
@@ -390,7 +391,7 @@ export default function PaymentPlans() {
   const handleStartNewPlan = () => {
     setEditingPlanId('new');
     setNewDraftOverrides({});
-    setDraft(emptyDraftPlan(lookups.active_term || 'Fall', lookups.active_academic_year || '2026/2027'));
+    setDraft(emptyDraftPlan(lookups.active_term || 'Fall', lookups.active_academic_year || currentAcademicYear()));
     setTab('setup');
   };
 
@@ -439,9 +440,13 @@ export default function PaymentPlans() {
 
   const handleDeletePlan = async (planId: number) => {
     if (!adminUser) return;
-    if (!window.confirm('Delete this payment plan configuration and its overrides? Applied fee ledger transactions stay in Batch Management.')) {
-      return;
-    }
+    const ok = await confirm({
+      title: 'Delete payment plan?',
+      message: 'Delete this payment plan configuration and its overrides? Applied fee ledger transactions stay in Batch Management.',
+      confirmLabel: 'Delete plan',
+      variant: 'danger',
+    });
+    if (!ok) return;
     try {
       await api.delete(`/api/payment-plans/${planId}`);
       showToast('Payment plan deleted.', 'success');
@@ -810,7 +815,7 @@ export default function PaymentPlans() {
             } else {
               setEditingPlanId('new');
               setNewDraftOverrides({});
-              setDraft(emptyDraftPlan(lookups.active_term || 'Fall', lookups.active_academic_year || '2026/2027'));
+              setDraft(emptyDraftPlan(lookups.active_term || 'Fall', lookups.active_academic_year || currentAcademicYear()));
             }
             setTab('setup');
           }}
