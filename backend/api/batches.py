@@ -7,7 +7,7 @@ from fastapi.responses import Response
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
-from models import get_db, Transaction, DeletedBatchLog, PaymentLink, PaymentPlanFeeLog, write_audit, Student, StudentScholarship
+from models import get_db, Transaction, DeletedBatchLog, PaymentLink, PaymentPlanFeeLog, write_audit, Student, StudentScholarship, get_current_workspace
 from linked_payments import LINKED_PAYMENT_TYPE, get_linked_payments, query_links, resolve_links
 from api.auth import require_accountant, require_admin
 import fawry_bridge
@@ -183,7 +183,7 @@ def delete_batch(
         raise HTTPException(status_code=500, detail="Failed to delete batch.")
         
     notifications.add_notification(
-        category="batch", severity="warning", audience="ar",
+        category="batch", severity="warning", audience=notifications.module_audience(get_current_workspace()),
         title=f"Batch {batch_id} deleted",
         body=f"{total_records} record(s) removed by {current_user.username}. Payments it posted show as unposted again.",
         link_app="ar", link_path="/batches", actor=current_user.username,

@@ -593,7 +593,7 @@ class CrossAppIntegrationTests(unittest.TestCase):
         body = json.loads(raw)
         titles = [i["title"] for i in body["items"]]
         self.assertEqual(titles, [
-            "Daily Fawry check found gaps",
+            "Daily Fawry check found gaps (PG)",
             "Student 9910001 flagged as disputed",
             "Weekly backup failed",
             "New Fawry import: orders.csv",
@@ -609,6 +609,29 @@ class CrossAppIntegrationTests(unittest.TestCase):
         after = json.loads(self.client.request("GET", "/api/notifications", headers=self.admin_hdr)[1])
         self.assertEqual(after["unread_count"], 1)
         self.assertEqual([i["unread"] for i in after["items"]], [True, False, False, False])
+
+        # Module notices stay inside their module: a UG-only A/R user sees neither the PG
+        # dispute (with its note) nor the PG daily check; a Payments-only user sees no A/R
+        # notices at all, and an unknown audience falls back to admins only.
+        from auth_store import AuthUser
+        notifications.add_notification(category="x", title="Bad audience", audience="everyone")
+        ug_only = AuthUser(id="u1", username="ug@nu.edu.eg", email="ug@nu.edu.eg", role="viewer", is_active=True,
+                           ar_role="viewer", ug_role="viewer")
+        pay_only = AuthUser(id="u2", username="pay@nu.edu.eg", email="pay@nu.edu.eg", role="viewer", is_active=True,
+                            payments_role="operator")
+        pg_no_login = AuthUser(id="u3", username="pg@nu.edu.eg", email="pg@nu.edu.eg", role="viewer", is_active=True,
+                               pg_role="viewer")
+        self.assertEqual(notifications.audiences_for(ug_only), ["all", "ar", "ar:ug"])
+        self.assertEqual(notifications.audiences_for(pay_only), ["all", "payments"])
+        self.assertNotIn("ar:pg", notifications.audiences_for(pg_no_login))
+        self.assertEqual([i["title"] for i in notifications.list_notifications(ug_only)["items"]],
+                         ["New Fawry import: orders.csv"])
+        self.assertEqual([i["title"] for i in notifications.list_notifications(pay_only)["items"]],
+                         ["New Fawry import: orders.csv"])
+        owner_titles = [i["title"] for i in json.loads(self.client.request("GET", "/api/notifications", headers=self.admin_hdr)[1])["items"]]
+        self.assertEqual(owner_titles[0], "Bad audience")
+        rows = fb.query("SELECT audience FROM notifications WHERE title = 'Bad audience'")
+        self.assertEqual(rows[0]["audience"], "admin")
 
         # Signed-out requests are refused
         st, _ = self.client.request("GET", "/api/notifications")

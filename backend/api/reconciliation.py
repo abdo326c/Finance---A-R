@@ -445,8 +445,8 @@ def _notify_daily_check(result: Optional[dict] = None, error: Optional[str] = No
     link = f"/reconciliation?workspace={ws}"
     if error is not None:
         notifications.add_notification(
-            category="daily_check", severity="error", audience="all",
-            title="Daily Fawry check could not run",
+            category="daily_check", severity="error", audience=notifications.module_audience(ws),
+            title=f"Daily Fawry check could not run ({ws.upper()})",
             body=error, link_app="ar", link_path=link, actor="Daily check",
             dedupe_key=f"daily-check:{ws}:{day}",
         )
@@ -465,8 +465,8 @@ def _notify_daily_check(result: Optional[dict] = None, error: Optional[str] = No
     if r.get("workspace_errors"):
         parts.append("An A/R module could not be read.")
     notifications.add_notification(
-        category="daily_check", severity="warning", audience="all",
-        title="Daily Fawry check found gaps",
+        category="daily_check", severity="warning", audience=notifications.module_audience(ws),
+        title=f"Daily Fawry check found gaps ({ws.upper()})",
         body=" ".join(parts) or "The check needs attention.",
         link_app="ar", link_path=link, actor="Daily check",
         dedupe_key=f"daily-check:{ws}:{day}",
@@ -575,7 +575,7 @@ def update_dispute(
     if newly_flagged:
         ws = get_current_workspace()
         notifications.add_notification(
-            category="dispute", severity="warning", audience="ar",
+            category="dispute", severity="warning", audience=notifications.module_audience(ws),
             title=f"Student {student_id} flagged as disputed",
             body=(req.notes or "").strip()[:300] or None,
             link_app="ar", link_path=f"/statement?sid={student_id}&workspace={ws}",

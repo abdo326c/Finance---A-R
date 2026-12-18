@@ -21,7 +21,13 @@ from auth_store import AuthUser, get_auth_store, role_level
 logger = logging.getLogger(__name__)
 
 SEVERITIES = ("info", "success", "warning", "error")
-AUDIENCES = ("all", "payments", "ar", "admin")
+# "ar" is every A/R user; "ar:pg" / "ar:ug" only users of that module, for anything
+# that names a module's students, batches or gaps.
+AUDIENCES = ("all", "payments", "ar", "ar:pg", "ar:ug", "admin")
+
+
+def module_audience(workspace: str) -> str:
+    return "ar:ug" if str(workspace).lower() == "ug" else "ar:pg"
 MAX_LIST = 50
 
 _SCHEMA = (
@@ -98,7 +104,7 @@ def add_notification(
                 _clip(source, 20) or "ar",
                 _clip(category, 40) or "general",
                 severity if severity in SEVERITIES else "info",
-                audience if audience in AUDIENCES else "all",
+                audience if audience in AUDIENCES else "admin",  # unknown -> narrowest
                 _clip(title, 200) or "Notification",
                 _clip(body, 1000),
                 link_app if link_app in ("ar", "payments") else None,
@@ -122,6 +128,12 @@ def audiences_for(user: AuthUser) -> list[str]:
         out.append("payments")
     if ar > 0:
         out.append("ar")
+    # Module notices follow A/R's own rule: an A/R login and a role in that module.
+    if role_level(user.ar_role) > 0:
+        if role_level(user.pg_role) > 0:
+            out.append("ar:pg")
+        if role_level(user.ug_role) > 0:
+            out.append("ar:ug")
     if pay >= role_level("admin") or ar >= role_level("admin") or user.is_primary_admin:
         out.append("admin")
     return out
