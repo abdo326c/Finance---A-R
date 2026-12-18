@@ -26,6 +26,7 @@ from api import (  # noqa: E402
     lookups,
     operations,
     payment_plans,
+    payments_status,
     policies,
     sponsors,
     reconciliation,
@@ -168,6 +169,7 @@ app.include_router(student_sync.router, prefix="/api/admin/student-sync", tags=[
 app.include_router(explorer.router, prefix="/api/explorer", tags=["explorer"])
 app.include_router(payment_plans.router, prefix="/api/payment-plans", tags=["payment-plans"])
 app.include_router(fawry_sync.router, prefix="/api/fawry-sync", tags=["fawry-sync"])
+app.include_router(payments_status.router, prefix="/api/payments-status", tags=["payments-status"])
 app.include_router(sponsors.router, prefix="/api/sponsors", tags=["sponsors"])
 app.include_router(attachments.router, prefix="/api/attachments", tags=["attachments"])
 

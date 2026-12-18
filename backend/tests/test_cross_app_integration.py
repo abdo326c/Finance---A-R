@@ -473,5 +473,91 @@ class CrossAppIntegrationTests(unittest.TestCase):
         self.assertAlmostEqual(snap["next_installment"]["remaining"], 10000.0)
 
 
+    def _bridge(self, email: str, purpose: str = "fawry-bridge-status") -> str:
+        login = get_auth_store().get_login_by_email(email)
+        now_ts = datetime.datetime.now(datetime.timezone.utc)
+        return jwt.encode(
+            {
+                "purpose": purpose,
+                "sub": str(login.id),
+                "email": login.email,
+                "tv": int(login.token_version or 0),
+                "iat": now_ts.timestamp(),
+                "exp": (now_ts + datetime.timedelta(seconds=60)).timestamp(),
+            },
+            get_sso_secret(),
+            algorithm=ALGORITHM,
+        )
+
+    def test_04_posting_status_and_summary_for_the_payments_app(self):
+        fb = get_auth_store()._backend
+        fb.execute_write(
+            "INSERT INTO student_master (student_id, full_name, college, program, source) VALUES (?, ?, ?, ?, ?)",
+            ["9910001", "Status PG Student", "MOT", "MBA", "Master"],
+        )
+        for tx_id, ref, price in ((301, "FWR-S1", 12000.0), (302, "FWR-S2", 5000.0)):
+            fb.execute_write(
+                """INSERT INTO transactions
+                   (id, reference_number, student_id, id_status, item_name, item_price, total_amount,
+                    mapping, bank, payment_status, payment_date, is_settled)
+                   VALUES (?, ?, '9910001', 'Valid', 'Tuition', ?, ?, 'Tuition', 'ADIB64', 'PAID', '2026-09-10', 1)""",
+                [tx_id, ref, price, price],
+            )
+        with workspace_context("pg", explicit=True):
+            with open_workspace_session("pg") as db:
+                db.add(Student(id=9910001, name="Status PG Student", level="PG", college="MOT", program="MBA"))
+                for pc_ref, ref_no in (("FAWRY:FWR-COPY", "PAY-COPY"), ("PGMIG:BM-OLD", "PAY-MIG")):
+                    db.add(Transaction(reference_no=ref_no, student_id=9910001, transaction_type="Payment Receipt",
+                                       description="old", debit=0.0, credit=100.0, currency="EGP",
+                                       entry_date=datetime.date(2026, 9, 1), term="Fall", academic_year=2026,
+                                       pc_receipt_number=pc_ref, batch_id="XAPP-STATUS"))
+                db.commit()
+
+        st_post, post_raw = self.client.request(
+            "POST", "/api/fawry-sync/post", headers=self.admin_hdr,
+            json_body={"source": "fawry", "term": "Fall", "year": 2026, "reference_numbers": ["FWR-S1"],
+                       "currency": "EGP", "allocation_mode": "manual"},
+        )
+        self.assertEqual(st_post, 200, post_raw)
+
+        bridge = {"X-Fawry-Bridge-Token": self._bridge("xapp_admin@nu.edu.eg")}
+        st, raw = self.client.request(
+            "POST", "/api/payments-status/posting-status", headers=bridge,
+            json_body={"fawry_refs": ["FWR-S1", "FWR-S2", "FWR-COPY", " "], "bm_refs": ["BM-OLD", "BM-NONE"]},
+        )
+        self.assertEqual(st, 200, raw)
+        body = json.loads(raw)
+        self.assertEqual(body["fawry"]["FWR-S1"], {
+            "posted": True, "workspace": "pg", "kind": "linked",
+            "statement_path": "/statement?sid=9910001&workspace=pg",
+        })
+        self.assertEqual(body["fawry"]["FWR-S2"], {"posted": False})
+        self.assertEqual(body["fawry"]["FWR-COPY"]["kind"], "copied")
+        self.assertNotIn(" ", body["fawry"])
+        self.assertEqual(body["bm"]["BM-OLD"]["kind"], "migrated")
+        self.assertEqual(body["bm"]["BM-NONE"], {"posted": False})
+        self.assertEqual(body["workspace_errors"], [])
+
+        invalidate_inbox_cache()
+        st_sum, raw_sum = self.client.request("GET", "/api/payments-status/summary", headers=bridge)
+        self.assertEqual(st_sum, 200, raw_sum)
+        pg = json.loads(raw_sum)["modules"]["pg"]
+        self.assertEqual(pg["unposted_fawry_count"], 1)  # FWR-S2
+        self.assertAlmostEqual(pg["unposted_fawry_amount_egp"], 5000.0)
+        self.assertIn("daily_check", pg)
+
+        # Too many refs, wrong token purpose, no A/R access
+        st_big, _ = self.client.request(
+            "POST", "/api/payments-status/posting-status", headers=bridge,
+            json_body={"fawry_refs": [f"R{i}" for i in range(201)]},
+        )
+        self.assertEqual(st_big, 413)
+        wrong = {"X-Fawry-Bridge-Token": self._bridge("xapp_admin@nu.edu.eg", purpose="fawry-bridge-360")}
+        st_bad, _ = self.client.request("GET", "/api/payments-status/summary", headers=wrong)
+        self.assertEqual(st_bad, 401)
+        pay_only = {"X-Fawry-Bridge-Token": self._bridge("xapp_payonly@nu.edu.eg")}
+        st_403, _ = self.client.request("GET", "/api/payments-status/summary", headers=pay_only)
+        self.assertEqual(st_403, 403)
+
 if __name__ == "__main__":
     unittest.main()
