@@ -248,6 +248,17 @@ class SharedStudentMasterTests(unittest.TestCase):
             self.assertEqual((row["program"], row["level"], row["college"]), clean, sid)
         self.assertEqual((self._master(987024)["full_name"], self._master(987024)["mobile"]), ("Kept", "0100"))
 
+    def test_06d_a_lost_level_column_is_added_back(self):
+        sid = 987030
+        self._put_master(sid, program="Computer Science", level="UG")
+        self.assertTrue(fawry_bridge._has_level_column())
+        get_auth_store()._backend.execute_write("ALTER TABLE student_master DROP COLUMN level")
+        fawry_bridge.invalidate_student_cache()
+        found = fawry_bridge.get_students_by_ids([sid])
+        self.assertEqual(found[sid].program, "Computer Science")
+        self.assertIn("level", self._master(sid))
+        self.assertTrue(fawry_bridge._OPTIONAL_COLS_SUPPORTED)
+
     def test_07_a_bare_tag_does_not_override_the_ar_level(self):
         sid = 987006
         self._put_master(sid, full_name="Bare Tag", program="(PG)")

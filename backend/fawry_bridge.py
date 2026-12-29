@@ -192,13 +192,22 @@ def _student_cols(include_optional: bool) -> str:
 def _run_student_master_select(
     build_sql_and_args: Callable[[bool], tuple[str, list[Any]]],
 ) -> tuple[list[dict[str, Any]], bool]:
-    global _OPTIONAL_COLS_SUPPORTED
+    global _LEVEL_COLUMN_BACKEND, _OPTIONAL_COLS_SUPPORTED
     backend = get_auth_store()._backend
     with _CACHE_LOCK:
         include_opt = _OPTIONAL_COLS_SUPPORTED
     sql, args = build_sql_and_args(include_opt)
     try:
-        return backend.query(sql, args), True
+        try:
+            return backend.query(sql, args), True
+        except Exception as exc:
+            if _LEVEL_COLUMN_BACKEND is None or not _is_missing_column_error(exc):
+                raise
+            # The table was replaced (e.g. restored from an old backup) since the level
+            # column was last seen: look again, which adds it back, then retry once.
+            _LEVEL_COLUMN_BACKEND = None
+            sql, args = build_sql_and_args(include_opt)
+            return backend.query(sql, args), True
     except Exception as exc:
         if include_opt and _is_missing_column_error(exc):
             with _CACHE_LOCK:
@@ -1505,6 +1514,8 @@ def bm_deposit_currency(row: dict[str, Any]) -> str:
 
 def init_local_fawry_tables_for_tests() -> None:
     """Create local Fawry tables in test SQLite DB (only when using a separate AUTH_DB_URL)."""
+    global _LEVEL_COLUMN_BACKEND
+    _LEVEL_COLUMN_BACKEND = None  # the database file may be a new one
     store = get_auth_store()
     if store.is_remote_turso:
         return
