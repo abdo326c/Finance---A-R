@@ -33,13 +33,13 @@ import fawry_bridge  # noqa: E402
 import main  # noqa: E402
 from api.auth import hash_pw  # noqa: E402
 from auth_store import get_auth_store  # noqa: E402
-from helpers import infer_student_level, program_level_tag, with_program_level_tag  # noqa: E402
+from helpers import infer_student_level, program_level_tag  # noqa: E402
 from models import SessionLocal, Student, init_db, workspace_context  # noqa: E402
 
 ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
 IDENTITY_KEYS = (
     "name", "arabic_name", "college", "program", "email",
-    "personal_email", "mobile", "guardian_name", "guardian_mobile",
+    "personal_email", "mobile", "national_id", "guardian_name", "guardian_mobile",
 )
 
 
@@ -160,8 +160,8 @@ class SharedStudentMasterTests(unittest.TestCase):
         self.assertIsNone(program_level_tag("(PG)"))  # bare tag left by an empty program
         self.assertEqual(infer_student_level("UG", "(PG) Master of Business"), "PG")
         self.assertEqual(infer_student_level("UG", "(PG)"), "UG")
-        self.assertEqual(with_program_level_tag("(PG) Business", "UG"), "(UG) Business")
-        self.assertIsNone(with_program_level_tag("(PG)", "UG"))
+        self.assertEqual(infer_student_level("UG", "Executive MBA"), "PG")  # a known program decides
+        self.assertEqual(infer_student_level("UG", "Robotics"), "UG")
 
     def test_02_payments_edit_shows_in_ar_at_once(self):
         sid = 987001
@@ -176,7 +176,7 @@ class SharedStudentMasterTests(unittest.TestCase):
     def test_03_ar_edit_writes_only_changed_fields_with_iso_time(self):
         sid = 987002
         self._put_master(sid, full_name="Hala Test", college="BBA-Integrated Marketing Communication20",
-                         program="(UG) Business", mobile="0100", email="old@nu.edu.eg")
+                         program="(PG) Business Studies", mobile="0100", email="old@nu.edu.eg")
         self._edit(sid, email="new@nu.edu.eg")
         row = self._master(sid)
         self.assertEqual(row["email"], "new@nu.edu.eg")
@@ -187,7 +187,7 @@ class SharedStudentMasterTests(unittest.TestCase):
 
     def test_04_stale_ar_form_does_not_undo_a_newer_payments_edit(self):
         sid = 987003
-        self._put_master(sid, full_name="Stale Test", program="(UG) Business", mobile="0111")
+        self._put_master(sid, full_name="Stale Test", program="(PG) Business Studies", mobile="0111")
         opened = self._profile(sid)
         self._set_master(sid, mobile="0199")  # Student Payments, after the A/R form opened
         self._edit(sid, opened=opened, email="x@nu.edu.eg")
@@ -197,16 +197,56 @@ class SharedStudentMasterTests(unittest.TestCase):
 
     def test_05_clearing_a_field_in_ar_clears_it_in_payments(self):
         sid = 987004
-        self._put_master(sid, full_name="Clear Test", program="(UG) Business", guardian_name="Parent")
+        self._put_master(sid, full_name="Clear Test", program="(PG) Business Studies", guardian_name="Parent")
         self._edit(sid, guardian_name="")
         self.assertIsNone(self._master(sid)["guardian_name"])
 
-    def test_06_level_change_in_ar_sets_the_program_tag(self):
+    def test_06_level_is_saved_beside_a_clean_program(self):
         sid = 987005
         self._put_master(sid, full_name="Level Test", program="(PG) Business Administration")
         self._edit(sid, level="UG")
-        self.assertEqual(self._master(sid)["program"], "(UG) Business Administration")
+        # Business Administration is on the clean list as UG.
+        self.assertEqual((self._master(sid)["program"], self._master(sid)["level"]), ("Business Administration", "UG"))
         self.assertEqual(self._profile(sid)["level"], "UG")
+
+        self._edit(sid, program="Executive MBA", level="UG", college="BBA", national_id="29901010000000")
+        row = self._master(sid)
+        self.assertEqual((row["program"], row["level"]), ("Executive MBA", "PG"))  # the program decides
+        self.assertEqual(row["college"], "Business Administration")
+        self.assertEqual(row["national_id"], "29901010000000")
+
+        # A program that is not on the list takes the level chosen in the form.
+        self._edit(sid, program="Robotics", level="UG")
+        self.assertEqual((self._master(sid)["program"], self._master(sid)["level"]), ("Robotics", "UG"))
+        self._edit(sid, level="PG")
+        self.assertEqual((self._master(sid)["program"], self._master(sid)["level"]), ("Robotics", "PG"))
+        self.assertEqual(self._profile(sid)["level"], "PG")
+
+    def test_06b_old_names_open_clean_and_opening_is_not_a_change(self):
+        sid = 987007
+        old = "(PG) Graduate / Master / Exec Master of Business Administration"
+        self._put_master(sid, full_name="Old Name", college="Business Administration", program=old)
+        prof = self._profile(sid)
+        self.assertEqual((prof["program"], prof["level"], prof["college"]), ("Executive MBA", "PG", "BBA"))
+        self._edit(sid, email="a@nu.edu.eg")
+        self.assertEqual(self._master(sid)["program"], old)
+
+    def test_06c_every_write_path_saves_clean_names(self):
+        old = "Undergraduate / Bachelor of Science / Artificial_Intelligence-27"
+        clean = ("Artificial Intelligence", "UG", "Information Technology and Computer Science")
+        rows = [{"student_id": s, "full_name": "New", "program": old, "college": "Artificial_Intelligence-25"}
+                for s in (987020, 987021)]
+        self.assertEqual(fawry_bridge.insert_student_master_strict_many(rows[:1]), {987020})
+        self.assertEqual(fawry_bridge.bulk_upsert_student_master_missing(rows[1:]), 1)
+        self.assertTrue(fawry_bridge.insert_student_master_strict(987022, "New", program=old, college="IT_CS"))
+        self.assertFalse(fawry_bridge.insert_student_master_strict(987022, "Again"))
+        fawry_bridge.upsert_student_master(987023, "New", program=old, college="IT_CS")
+        self._put_master(987024, full_name="Kept", mobile="0100")
+        fawry_bridge.bulk_update_student_master([{"student_id": 987024, "program": old, "college": "IT_CS"}])
+        for sid in range(987020, 987025):
+            row = self._master(sid)
+            self.assertEqual((row["program"], row["level"], row["college"]), clean, sid)
+        self.assertEqual((self._master(987024)["full_name"], self._master(987024)["mobile"]), ("Kept", "0100"))
 
     def test_07_a_bare_tag_does_not_override_the_ar_level(self):
         sid = 987006

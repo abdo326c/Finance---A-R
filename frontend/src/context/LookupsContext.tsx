@@ -17,6 +17,8 @@ export function LookupsProvider({ children }: { children: React.ReactNode }) {
       setLookups({
         years: data.years || [],
         colleges: data.colleges || [],
+        college_names: data.college_names || {},
+        programs: data.programs || [],
         levels: data.levels?.length ? data.levels : EMPTY_LOOKUPS.levels,
         terms: data.terms?.length ? data.terms : EMPTY_LOOKUPS.terms,
         statuses: data.statuses?.length ? data.statuses : EMPTY_LOOKUPS.statuses,
@@ -44,6 +46,8 @@ export function LookupsProvider({ children }: { children: React.ReactNode }) {
         setLookups({
           years: data.years || [],
           colleges: data.colleges || [],
+          college_names: data.college_names || {},
+          programs: data.programs || [],
           levels: data.levels?.length ? data.levels : EMPTY_LOOKUPS.levels,
           terms: data.terms?.length ? data.terms : EMPTY_LOOKUPS.terms,
           statuses: data.statuses?.length ? data.statuses : EMPTY_LOOKUPS.statuses,

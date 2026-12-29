@@ -36,10 +36,11 @@ from models import (
     open_workspace_session,
     write_audit,
 )
+from program_catalog import college_options, program_options
 from security import read_upload_bounded, with_db_retry
 from workspace_guard import (
-    infer_explicit_program_level,
     is_strict_workspace_mode,
+    master_program_level,
     other_workspace,
     workspace_expected_level,
 )
@@ -117,6 +118,8 @@ def get_lookups(current_user=Depends(get_current_user), db: Session = Depends(ge
     return {
         "years": years,
         "colleges": colleges,
+        "college_names": {c["code"]: c["name"] for c in college_options()},
+        "programs": program_options(),
         "levels": levels,
         "terms": terms,
         "statuses": statuses,
@@ -319,7 +322,7 @@ def search_students(q: str, current_user=Depends(get_current_user), db: Session 
         by_id[fs.student_id] = {
             "id": fs.student_id,
             "name": fs.full_name or f"Student {fs.student_id}",
-            "level": infer_student_level(None, program=fs.program),
+            "level": infer_student_level(fs.level, program=fs.program),
             "college": fs.college,
             "email": fs.email or f"student{fs.student_id}@nu.edu.eg",
         }
@@ -418,7 +421,7 @@ def search_students(q: str, current_user=Depends(get_current_user), db: Session 
         in_curr = sid_k in local_by_id
         in_sib = sid_k in sib_students
         fs_obj = fawry_by_id.get(sid_k) or extra_fawry.get(sid_k) or extra_sib_fawry.get(sid_k)
-        prog_lvl = infer_explicit_program_level(getattr(fs_obj, "program", None)) if fs_obj else None
+        prog_lvl = master_program_level(fs_obj)
 
         if not in_curr and (in_sib or prog_lvl == sib_code):
             item["in_current_workspace"] = False

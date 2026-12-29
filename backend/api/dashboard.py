@@ -207,7 +207,7 @@ def get_dashboard_data(
         if st is None:
             fs = fawry_dir.get(sid)
             eff_college = (fs.college if fs and fs.college else None) or r["local_college"]
-            eff_level = infer_student_level(r["local_level"], program=fs.program if fs else None)
+            eff_level = infer_student_level((fs.level if fs else None) or r["local_level"], program=fs.program if fs else None)
             eff_name = (fs.full_name if fs and fs.full_name else None) or r["local_name"] or f"Student {sid}"
             st = {
                 "sid": sid,

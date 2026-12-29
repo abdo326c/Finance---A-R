@@ -8,6 +8,7 @@
 import re
 from sqlalchemy import insert
 from sqlalchemy.sql import func
+from program_catalog import college_options, known_program_level
 from models import (
     Student, StudentScholarship, ScholarshipType,
     Transaction, SystemConfig, TuitionPricePolicy, next_ref_block,
@@ -340,6 +341,8 @@ STANDARD_COLLEGE_CODES = [
 ]
 
 COLLEGE_EXACT_MAP = {
+    # Clean college names, as saved in student_master
+    **{c["name"].lower(): c["code"] for c in college_options()},
     # Short-name / external aliases
     "itcs": "IT_CS",
     "it-cs": "IT_CS",
@@ -468,28 +471,18 @@ def program_level_tag(program) -> str | None:
     return m.group(1).upper()
 
 
-def with_program_level_tag(program, level) -> str | None:
-    """The program with its leading '(PG)'/'(UG)' tag set to `level` (the format the
-    Student Payments app uses). An empty program stays empty: the tag alone says nothing
-    about the programme, and the level is then kept in A/R only."""
-    lvl = normalize_student_level(level)
-    body = _LEADING_LEVEL_TAG_RE.sub("", str(program or "")).strip()
-    if not body:
-        return None
-    return f"({lvl}) {body}" if lvl else body
-
-
 def infer_student_level(raw_level=None, program=None) -> str | None:
     """
     Resolve a student's academic level ('PG' or 'UG'):
       1) A leading '(PG)'/'(UG)' tag on the program (Student Payments master data, the
          shared source of truth, so both apps always agree)
-      2) Explicit stored/provided `raw_level` if valid
-      3) Program keywords (e.g. 'Exec Master of Business Administration', 'Ph.D:...')
+      2) The clean program list (program_catalog.py): a known program decides the level
+      3) Explicit stored/provided `raw_level` if valid
+      4) Program keywords (e.g. 'Exec Master of Business Administration', 'Ph.D:...')
     """
-    tagged = program_level_tag(program)
-    if tagged:
-        return tagged
+    decided = program_level_tag(program) or known_program_level(program)
+    if decided:
+        return decided
     explicit = normalize_student_level(raw_level)
     if explicit:
         return explicit

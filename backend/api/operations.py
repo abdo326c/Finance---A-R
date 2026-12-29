@@ -127,7 +127,7 @@ def preview_student(
         })
 
     ay_label = tx_year_to_academic_year_label(term, year)
-    eff_level = infer_student_level(local_student.level if local_student else None, program=merged.get("program"))
+    eff_level = merged.get("level")
     rate_target = local_student
     if rate_target is None or not rate_target.college or not getattr(rate_target, "level", None):
         from types import SimpleNamespace
@@ -240,7 +240,7 @@ def process_transaction(
             if fs:
                 eff_college = eff_college or fs.college
                 eff_program = eff_program or fs.program
-                eff_level = infer_student_level(student.level, program=eff_program)
+                eff_level = infer_student_level(fs.level or student.level, program=eff_program)
             if eff_college != student.college or eff_level != student.level or eff_program != student.program:
                 from types import SimpleNamespace
                 rate_target = SimpleNamespace(

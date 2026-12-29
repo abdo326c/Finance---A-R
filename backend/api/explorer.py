@@ -45,9 +45,8 @@ from helpers import (
     infer_student_level,
     map_college_code,
     normalize_student_level,
-    program_level_tag,
-    with_program_level_tag,
 )
+from program_catalog import known_program_level, recognize_program
 from security import escape_pdf_text, safe_filename, sanitize_dataframe_for_excel
 from workspace_guard import assert_students_in_workspace, is_strict_workspace_mode, other_workspace, workspace_expected_level
 
@@ -61,8 +60,9 @@ class MasterDataUpdate(BaseModel):
     name: str
     level: Optional[str] = None
     arabic_name: Optional[str] = None
-    college: str
+    college: Optional[str] = None
     program: Optional[str] = None
+    national_id: Optional[str] = None
     email: Optional[str] = None
     personal_email: Optional[str] = None
     mobile: Optional[str] = None
@@ -120,7 +120,7 @@ def get_student_profile(student_id: int, current_user = Depends(get_current_user
     sch_rows = db.query(StudentScholarship, ScholarshipType).join(ScholarshipType).filter(StudentScholarship.student_id == student_id).order_by(StudentScholarship.academic_year.desc()).all()
 
     active_period = get_active_academic_period(db)
-    eff_level = infer_student_level(local_student.level if local_student else None, program=merged.get("program"))
+    eff_level = merged.get("level")
     if local_student is not None and eff_level and local_student.level != eff_level:
         # Reports and dashboards read the A/R copy of the level; keep it in step
         # with the shared master's (PG)/(UG) program tag.
@@ -153,7 +153,8 @@ def get_student_profile(student_id: int, current_user = Depends(get_current_user
     merged["active_academic_year"] = active_period["academic_year"]
 
     return {
-        "student": merged,
+        # The clean program name, also for a record saved before the names were cleaned.
+        "student": {**merged, "program": recognize_program(merged.get("program")).program},
         "status": status_val,
         "financial_status": current_fin_status,
         "status_history": [{"term": s.term, "year": s.academic_year, "status": s.status} for s in statuses],
@@ -217,7 +218,7 @@ def _collect_workspace_360(ws: str, student_id: int, fawry_student) -> dict:
 
             has_activity = bool(local_student or tx_count or link_count or pc_hold or latest_status or latest_fin)
             eff_level = (
-                infer_student_level(local_student.level if local_student else None, program=merged.get("program"))
+                merged.get("level")
                 or ws.upper()
             )
             fin_status = latest_fin.status if latest_fin else "Good Standing"
@@ -280,7 +281,7 @@ def get_student_360(student_id: int, request: Request):
 # Form field -> student_master column, for the identity fields A/R lets you edit.
 _IDENTITY_FIELDS = (
     ("name", "full_name"), ("arabic_name", "arabic_name"), ("college", "college"),
-    ("program", "program"), ("email", "email"), ("personal_email", "personal_email"),
+    ("program", "program"), ("national_id", "national_id"), ("email", "email"), ("personal_email", "personal_email"),
     ("mobile", "mobile"), ("guardian_name", "guardian_name"), ("guardian_mobile", "guardian_mobile"),
 )
 
@@ -292,13 +293,15 @@ def _norm_text(value) -> Optional[str]:
 
 def _save_identity_to_master(student_id: int, data: "MasterDataUpdate", norm_college: Optional[str]) -> None:
     """Write the identity fields the user changed to the shared student master
-    (Student Payments). A changed level becomes the program's (PG)/(UG) tag there."""
+    (Student Payments). The program decides the level; the level chosen here counts when
+    the program is empty or not on the clean list."""
     current = fawry_bridge.get_student(student_id, force_refresh=True)
     current_view = {
         "name": current.full_name if current else None,
         "arabic_name": current.arabic_name if current else None,
         "college": current.college if current else None,  # already the mapped code
         "program": current.program if current else None,
+        "national_id": current.national_id if current else None,
         "email": current.email if current else None,
         "personal_email": current.personal_email if current else None,
         "mobile": current.mobile if current else None,
@@ -309,26 +312,30 @@ def _save_identity_to_master(student_id: int, data: "MasterDataUpdate", norm_col
 
     changes: dict[str, Optional[str]] = {}
     for field, column in _IDENTITY_FIELDS:
+        if field == "national_id" and field not in data.model_fields_set:
+            continue  # sent by a page opened before the form had this field
         submitted = norm_college if field == "college" else _norm_text(getattr(data, field, None))
         before = baseline.get(field)
         before = (
             map_college_code(before, STANDARD_COLLEGE_CODES) if field == "college" and before else _norm_text(before)
         )
+        if field == "program":
+            # An old name and its clean one are the same program, not a change.
+            submitted, before = recognize_program(submitted).program, recognize_program(before).program
         if submitted != before:
             changes[column] = submitted
 
-    new_level = normalize_student_level(data.level) if data.level else None
-    if new_level:
-        program = changes.get("program", current.program if current else None)
-        if infer_student_level(None, program=program) != new_level or program_level_tag(program) is None:
-            tagged = with_program_level_tag(program, new_level)
-            if tagged and tagged != (current.program if current else None):
-                changes["program"] = tagged
-    elif "program" in changes:
-        # Keep the level tag the program already had when only its name changed.
-        old_tag = program_level_tag(current.program if current else None)
-        if old_tag and program_level_tag(changes["program"]) is None:
-            changes["program"] = with_program_level_tag(changes["program"], old_tag)
+    # No level chosen: a new program that does not state one keeps the student's level.
+    new_level = normalize_student_level(data.level) or (
+        infer_student_level(current.level, program=current.program) if current else None
+    )
+    program = changes.get("program", current.program if current else None)
+    if new_level and infer_student_level(current.level if current else None, program=program) != new_level:
+        # Writing the program too replaces an old "(UG) name" whose tag says otherwise.
+        # A known program still decides: the bridge then saves that program's level.
+        if recognize_program(program).program:
+            changes["program"] = recognize_program(program).program
+        changes["level"] = new_level
 
     if changes or current is None:
         if current is None and "full_name" not in changes:
@@ -347,7 +354,7 @@ def update_student_profile(student_id: int, data: MasterDataUpdate, current_user
         norm_level = normalize_student_level(data.level)
         if not norm_level:
             raise HTTPException(status_code=400, detail="Invalid academic level. Must be UG or PG.")
-        student.level = norm_level
+        student.level = known_program_level(data.program) or norm_level
     elif data.level == "":
         student.level = None
 
@@ -384,7 +391,9 @@ def update_student_profile(student_id: int, data: MasterDataUpdate, current_user
     else:
         student.name = data.name
         student.college = norm_college
-        student.program = data.program
+        student.program = recognize_program(data.program).program
+        if "national_id" in data.model_fields_set:
+            student.national_id = clean_excel_str(data.national_id)
         student.email = clean_excel_str(data.email)
         student.mobile = clean_excel_str(data.mobile)
         if data.arabic_name is not None:
@@ -547,7 +556,7 @@ def export_all_students(current_user = Depends(get_current_user), db: Session = 
                 filtered_ids.append(sid)
                 continue
             fs = fawry_dir.get(sid)
-            inferred = infer_student_level(None, program=fs.program if fs else None)
+            inferred = infer_student_level(fs.level, program=fs.program) if fs else None
             if inferred is None or inferred == expected_lvl:
                 filtered_ids.append(sid)
         all_ids = filtered_ids

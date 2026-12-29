@@ -27,7 +27,7 @@ from security import sanitize_dataframe_for_excel
 BRIDGE_SYNC_PURPOSE = "fawry-bridge-student-sync"
 COLUMNS = ["workspace", "student_id", "kind", "field", "ar_value", "master_value", "action"]
 KIND_LABELS = {
-    "level_mismatch": "A/R level differs from the program's (PG)/(UG) tag",
+    "level_mismatch": "A/R level differs from the level in Student Payments",
     "fill_master": "Empty in Student Payments, A/R has a value",
     "stale_copy": "Old A/R copy of a Student Payments field",
     "missing_master": "In A/R but not in Student Payments",

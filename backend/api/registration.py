@@ -13,6 +13,7 @@ from api.lookups import get_db_config_list
 import fawry_bridge
 from config import VALID_COLLEGES, VALID_LEVELS, get_config_value
 from helpers import clean_excel_str, infer_admit_year_from_student_id, infer_student_level, map_college_code, normalize_student_level
+from program_catalog import recognize_program
 from security import read_upload_bounded
 from workspace_guard import (
     build_rejection_payload,
@@ -108,6 +109,8 @@ def lookup_student_for_registration(
             "mobile": (master_student.mobile if master_student else local_student.mobile) or "",
             "national_id": (master_student.national_id if master_student else local_student.national_id) or "",
         }
+        found = recognize_program(student_payload["program"])
+        student_payload["program"] = found.program or ""
 
     return {
         "student_id": student_id,
@@ -168,7 +171,7 @@ def register_student(req: RegisterStudentRequest, current_user = Depends(require
                 if mismatch:
                     raise HTTPException(status_code=400, detail=mismatch)
             # Already in Student Payments Database: link Finance A/R billing only without overwriting master
-            effective_level = norm_level or infer_student_level(None, program=master_student.program)
+            effective_level = norm_level or infer_student_level(master_student.level, program=master_student.program)
             new_student = Student(
                 id=req.id,
                 level=effective_level,
@@ -211,6 +214,7 @@ def register_student(req: RegisterStudentRequest, current_user = Depends(require
             full_name=clean_name,
             college=clean_college,
             program=req.program,
+            level=norm_level,
             email=req.email,
             mobile=req.mobile,
             national_id=req.national_id,
@@ -266,7 +270,7 @@ def register_student(req: RegisterStudentRequest, current_user = Depends(require
         level=norm_level,
         arabic_name=clean_excel_str(req.arabic_name),
         college=clean_college,
-        program=req.program,
+        program=recognize_program(req.program).program,
         price_per_hr=req.price_per_hr or 0.0,
         use_custom_rate=bool(req.use_custom_rate),
         email=clean_excel_str(req.email),
@@ -450,7 +454,7 @@ def bulk_register(file: UploadFile = File(...), current_user = Depends(require_e
                 level = workspace_expected_level()
             else:
                 master_prog = fawry_dir[sid].program if in_master else None
-                level = infer_student_level(None, program=prog_val or master_prog)
+                level = infer_student_level(fawry_dir[sid].level if in_master else None, program=prog_val or master_prog)
 
         if in_master:
             # Already in Student Payments Database: Name & College are optional and master row is never overwritten
@@ -495,7 +499,7 @@ def bulk_register(file: UploadFile = File(...), current_user = Depends(require_e
                 level=level,
                 arabic_name=arabic_name_val,
                 college=None if use_fawry_master else college,
-                program=None if use_fawry_master else (prog_val or ""),
+                program=None if use_fawry_master else (recognize_program(prog_val).program or ""),
                 price_per_hr=price,
                 email=None if use_fawry_master else email_val,
                 personal_email=personal_email_val,
@@ -514,7 +518,7 @@ def bulk_register(file: UploadFile = File(...), current_user = Depends(require_e
             seen_in_file.add(sid)
             if use_fawry_master:
                 pending_master.append(({
-                    "student_id": sid, "full_name": name_val, "college": college, "program": prog_val,
+                    "student_id": sid, "full_name": name_val, "college": college, "program": prog_val, "level": level,
                     "email": email_val, "mobile": mobile_val, "national_id": nid_val,
                     "arabic_name": arabic_name_val, "personal_email": personal_email_val,
                     "guardian_name": guardian_name_val, "guardian_mobile": guardian_mobile_val,

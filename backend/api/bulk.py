@@ -199,7 +199,7 @@ def process_bulk_upload(
             else [
                 {
                     "id": int(sid),
-                    "level": infer_student_level(None, program=fawry_dir[int(sid)].program),
+                    "level": infer_student_level(fawry_dir[int(sid)].level, program=fawry_dir[int(sid)].program),
                     "price_per_hr": 0.0,
                     "admit_year": infer_admit_year_from_student_id(int(sid)),
                 }

@@ -1290,7 +1290,7 @@ class SecurityAndPerformanceTests(unittest.TestCase):
                 "ziad.master@nu.edu.eg",
                 "ziad.personal@gmail.com",
                 "BBA",
-                "Finance",
+                "Unlisted Program",
                 "Fawry Import",
             ],
         )

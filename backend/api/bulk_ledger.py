@@ -224,7 +224,7 @@ def handle_tuition_invoices(ctx: BulkContext) -> None:
         fs = fawry_dir.get(sid)
         eff_college = student.college or (fs.college if fs else None)
         eff_program = student.program or (fs.program if fs else None)
-        eff_level = infer_student_level(student.level, program=eff_program)
+        eff_level = infer_student_level((fs.level if fs else None) or student.level, program=eff_program)
         eff_nationality = student.nationality or (getattr(fs, "nationality", None) if fs else None)
         rate_target = student
         if (
@@ -490,7 +490,7 @@ def handle_ledger_rows(ctx: BulkContext) -> None:
             fs = fawry_dir.get(sid)
             eff_college = st_obj.college or (fs.college if fs else None)
             eff_program = st_obj.program or (fs.program if fs else None)
-            eff_level = infer_student_level(st_obj.level, program=eff_program)
+            eff_level = infer_student_level((fs.level if fs else None) or st_obj.level, program=eff_program)
             rate_target = st_obj
             if eff_college != st_obj.college or eff_level != st_obj.level or eff_program != st_obj.program:
                 from types import SimpleNamespace

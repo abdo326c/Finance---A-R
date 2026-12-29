@@ -3,11 +3,12 @@ import { useNavigate } from 'react-router-dom';
 import { UserPlus, Upload, FileSpreadsheet, Download, AlertTriangle, CheckCircle2, Info, ExternalLink } from 'lucide-react';
 import './Registration.css';
 import { api, BULK_TIMEOUT_MS } from '../utils/api';
-import { useLookups } from '../context/useLookups';
+import { useLookups, type ProgramOption } from '../context/useLookups';
 import { useToast } from '../context/useToast';
 import { downloadRowsAsExcel } from '../utils/exportExcel';
 import { getApiErrorMessage, getApiRejectedRows } from '../utils/apiError';
 import { getActiveWorkspace } from '../utils/workspace';
+import ProgramSelect from '../components/ProgramSelect';
 import PageHeader from '../components/PageHeader';
 
 export default function Registration() {
@@ -34,7 +35,7 @@ export default function Registration() {
       </div>
 
       <div className="card">
-        {activeTab === 'manual' && <ManualEntryTab colleges={colleges} defaultAdmitYear={lookups.active_tx_year} showFlash={showFlash} />}
+        {activeTab === 'manual' && <ManualEntryTab colleges={colleges} collegeNames={lookups.college_names} programs={lookups.programs} defaultAdmitYear={lookups.active_tx_year} showFlash={showFlash} />}
         {activeTab === 'bulk' && <BulkUploadTab showFlash={showFlash} />}
       </div>
     </div>
@@ -71,7 +72,7 @@ function inferAdmitYearFromStudentId(rawId: string): string | null {
   return null;
 }
 
-function ManualEntryTab({ colleges, defaultAdmitYear, showFlash }: { colleges: string[], defaultAdmitYear: number, showFlash: (m: string, t: 'success'|'error') => void }) {
+function ManualEntryTab({ colleges, collegeNames, programs, defaultAdmitYear, showFlash }: { colleges: string[], collegeNames: Record<string, string>, programs: ProgramOption[], defaultAdmitYear: number, showFlash: (m: string, t: 'success'|'error') => void }) {
   const navigate = useNavigate();
   const expectedLevel = getActiveWorkspace() === 'ug' ? 'UG' : 'PG';
   const [formData, setFormData] = useState({
@@ -321,19 +322,25 @@ function ManualEntryTab({ colleges, defaultAdmitYear, showFlash }: { colleges: s
             onChange={handleChange}
           >
             <option value="">Select College</option>
-            {collegeOptions.map(c => <option key={c} value={c}>{c}</option>)}
+            {collegeOptions.map(c => <option key={c} value={c}>{collegeNames[c] || c}</option>)}
           </select>
         </div>
         <div className="form-group">
-          <label>Program</label>
-          <input
-            type="text"
-            name="program"
-            readOnly={isExistingMaster}
-            className={isExistingMaster ? 'reg-readonly-input' : ''}
-            value={formData.program}
-            onChange={handleChange}
-          />
+          <label htmlFor="reg-program">Program</label>
+          {isExistingMaster ? (
+            <input id="reg-program" type="text" name="program" readOnly className="reg-readonly-input" value={formData.program} />
+          ) : (
+            <ProgramSelect
+              id="reg-program"
+              programs={programs.filter(p => p.level === expectedLevel)}
+              value={formData.program}
+              onChange={(program, option) => setFormData(prev => ({
+                ...prev,
+                program,
+                college: option?.college && colleges.includes(option.college) ? option.college : prev.college,
+              }))}
+            />
+          )}
         </div>
         <div className="form-group">
           <label>Custom / Fallback Price / Hr (EGP)</label>
@@ -374,7 +381,7 @@ function ManualEntryTab({ colleges, defaultAdmitYear, showFlash }: { colleges: s
           />
         </div>
         <div className="form-group">
-          <label>National ID</label>
+          <label>National ID / Passport</label>
           <input
             type="text"
             name="national_id"
@@ -440,8 +447,8 @@ function BulkUploadTab({ showFlash }: { showFlash: (m: string, t: 'success'|'err
             Level: expectedLevel,
             Name: 'Ahmed Ali',
             'Arabic Name': 'أحمد علي',
-            College: 'ENG',
-            Program: expectedLevel === 'UG' ? 'Computer Eng' : 'MBA',
+            College: expectedLevel === 'UG' ? 'IT_CS' : 'BBA',
+            Program: expectedLevel === 'UG' ? 'Computer Science' : 'Executive MBA',
             'Price Per Hr': 4600,
             Email: 'ahmed@nu.edu.eg',
             'Personal Email': 'ahmed.personal@gmail.com',

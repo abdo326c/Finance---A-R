@@ -7,7 +7,8 @@ from typing import Iterable, Optional
 
 from sqlalchemy.orm import Session
 
-from helpers import normalize_student_level
+from helpers import normalize_student_level, program_level_tag
+from program_catalog import known_program_level
 from models import (
     Student,
     get_configured_workspaces,
@@ -58,6 +59,9 @@ def infer_explicit_program_level(program: Optional[str]) -> Optional[str]:
     text = str(program or "").strip()
     if not text:
         return None
+    known, tag = known_program_level(text), program_level_tag(text)
+    if (known or tag) and (not known or not tag or known == tag):
+        return known or tag
     is_pg = bool(_PG_PROGRAM_RE.search(text))
     is_ug = bool(_UG_PROGRAM_RE.search(text))
     if is_pg and not is_ug:
@@ -65,6 +69,13 @@ def infer_explicit_program_level(program: Optional[str]) -> Optional[str]:
     if is_ug and not is_pg:
         return "UG"
     return None
+
+
+def master_program_level(fs) -> Optional[str]:
+    """The level Student Payments records for a student: from the program, else the level field."""
+    if fs is None:
+        return None
+    return infer_explicit_program_level(getattr(fs, "program", None)) or getattr(fs, "level", None)
 
 
 def validate_registration_for_workspace(
@@ -176,7 +187,7 @@ def check_students_for_workspace(
                     "reason": f"Student {sid} has level '{loc_level}', which does not match {curr_code} module.",
                 })
             else:
-                prog_lvl = infer_explicit_program_level(loc_prog or fs_prog)
+                prog_lvl = infer_explicit_program_level(loc_prog) or master_program_level(fs)
                 if prog_lvl and prog_lvl != expected:
                     violations.append({
                         "student_id": sid,
@@ -200,7 +211,7 @@ def check_students_for_workspace(
             })
             continue
 
-        prog_lvl = infer_explicit_program_level(fs_prog)
+        prog_lvl = master_program_level(fs)
         if prog_lvl and prog_lvl != expected:
             violations.append({
                 "student_id": sid,

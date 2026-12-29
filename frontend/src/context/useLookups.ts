@@ -1,9 +1,19 @@
 import { createContext, useContext } from 'react';
 import { currentAcademicYear, currentTerm, currentTxYear } from '../utils/academicYear';
 
+/** A program on the clean list, shared with Student Payments. `college` is its usual college code. */
+export interface ProgramOption {
+  name: string;
+  level: 'UG' | 'PG';
+  college: string | null;
+}
+
 export interface SystemLookups {
   years: number[];
   colleges: string[];
+  /** College code -> full name. */
+  college_names: Record<string, string>;
+  programs: ProgramOption[];
   levels: string[];
   terms: string[];
   statuses: string[];
@@ -23,6 +33,8 @@ export interface LookupsContextValue {
 export const EMPTY_LOOKUPS: SystemLookups = {
   years: [],
   colleges: [],
+  college_names: {},
+  programs: [],
   levels: ['UG', 'PG'],
   terms: ['Fall', 'Spring', 'Summer'],
   statuses: ['Active', 'Inactive', 'Graduated', 'Program Withdraw', 'Semester Withdraw'],

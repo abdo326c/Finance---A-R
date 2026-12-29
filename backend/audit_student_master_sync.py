@@ -2,7 +2,7 @@
 
 Student Payments' student_master is the single source of a student's identity
 (name, Arabic name, IDs, emails, phones, guardian, college, program and the
-(PG)/(UG) level tag on the program). A/R keeps only its own billing details. Older
+level, which its program decides). A/R keeps only its own billing details. Older
 A/R rows still hold their own copies, which can disagree with the master.
 
 Dry run (default): reads both databases, writes a review workbook, prints counts.
@@ -11,7 +11,7 @@ Nothing is changed.
     python audit_student_master_sync.py [--workspace pg|ug|all] [--out file.xlsx]
 
 --apply makes these changes, and only these:
-  * level_mismatch   - A/R's stored level is set to the master's (PG)/(UG) tag.
+  * level_mismatch   - A/R's stored level is set to the master's level.
   * fill_master      - a field empty in the master is filled from A/R's copy.
   * missing_master   - a student with no master row gets one from A/R's copy.
   * stale_copy       - A/R's own copies of identity fields are cleared (the
@@ -33,7 +33,7 @@ load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 import pandas as pd  # noqa: E402
 
 import fawry_bridge  # noqa: E402
-from helpers import normalize_student_level, program_level_tag  # noqa: E402
+from helpers import infer_student_level, normalize_student_level  # noqa: E402
 from models import Student, get_configured_workspaces, init_db, open_workspace_session, write_audit  # noqa: E402
 
 # A/R column -> student_master column (FawryStudent attribute)
@@ -69,10 +69,12 @@ def build_audit(workspace: str) -> list[dict]:
             continue
 
         program = _txt(fs.program)
-        if program and program.upper() in _BARE_TAGS:
+        bare = bool(program) and program.upper() in _BARE_TAGS
+        if bare:
             rows.append({**base, "kind": "bare_tag", "field": "program", "ar_value": st.level or "",
                          "master_value": program, "action": "review: set a real program in Student Payments"})
-        tag = program_level_tag(program)
+        # The master's own level: from its program, else its level field. None = it does not say.
+        tag = infer_student_level(fs.level, program=None if bare else program)
         local_level = normalize_student_level(st.level)
         if tag and local_level != tag:
             rows.append({**base, "kind": "level_mismatch", "field": "level", "ar_value": local_level or "",

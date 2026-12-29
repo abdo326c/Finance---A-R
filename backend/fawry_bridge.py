@@ -17,7 +17,8 @@ from sqlalchemy.orm import Session
 
 from auth_store import _is_missing_column_error, _is_missing_table_error, get_auth_store
 from concurrency import in_background
-from helpers import STANDARD_COLLEGE_CODES, escape_like, map_college_code
+from helpers import STANDARD_COLLEGE_CODES, escape_like, map_college_code, normalize_student_level
+from program_catalog import college_name, recognize_program
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +60,7 @@ class FawryStudent:
     guardian_mobile: Optional[str] = None
     college: Optional[str] = None
     program: Optional[str] = None
+    level: Optional[str] = None
     source: Optional[str] = None
     updated_at: Optional[str] = None
 
@@ -154,8 +156,37 @@ def _is_dir_cache_fresh_unlocked(now: float) -> bool:
     return _STUDENT_CACHE["ts"] > 0.0 and (now - _STUDENT_CACHE["ts"]) < _CACHE_TTL_SECONDS
 
 
+# The database object whose student_master is known to have the level column.
+_LEVEL_COLUMN_BACKEND: Any = None
+
+
+def _has_level_column() -> bool:
+    """True when student_master has its level column, adding it the first time if needed
+    (the Student Payments app adds the same column). Never raises: without the column A/R
+    works as before, with the level read from the program."""
+    global _LEVEL_COLUMN_BACKEND
+    backend = get_auth_store()._backend
+    if _LEVEL_COLUMN_BACKEND is backend:
+        return True
+    try:
+        backend.query("SELECT level FROM student_master LIMIT 1")
+    except Exception as exc:
+        if not _is_missing_column_error(exc):
+            return False
+        try:
+            backend.execute_write("ALTER TABLE student_master ADD COLUMN level TEXT", [])
+        except Exception as alter_exc:
+            text = str(alter_exc).lower()
+            if "duplicate column" not in text and "already exists" not in text:
+                logger.warning("Could not add student_master.level: %s", alter_exc)
+                return False
+    _LEVEL_COLUMN_BACKEND = backend
+    return True
+
+
 def _student_cols(include_optional: bool) -> str:
-    return _FULL_STUDENT_COLS if include_optional else _CORE_STUDENT_COLS
+    cols = _FULL_STUDENT_COLS if include_optional else _CORE_STUDENT_COLS
+    return f"{cols}, level" if _has_level_column() else cols
 
 
 def _run_student_master_select(
@@ -213,6 +244,7 @@ def _row_to_fawry_student(row: dict[str, Any]) -> Optional[FawryStudent]:
         guardian_mobile=str(row["guardian_mobile"]).strip() if row.get("guardian_mobile") else None,
         college=_normalize_college(row.get("college")),
         program=str(row["program"]).strip() if row.get("program") else None,
+        level=normalize_student_level(row.get("level")),
         source=str(row["source"]).strip() if row.get("source") else None,
         updated_at=str(row["updated_at"]).strip() if row.get("updated_at") else None,
     )
@@ -512,10 +544,17 @@ def _execute_student_master_write(full_sql: str, full_args: list[Any], core_sql:
     backend.execute_write(core_sql, core_args)
 
 
+def _clean_program_level(program: Any, level: Any = None) -> tuple[Optional[str], Optional[str]]:
+    """The clean program name and the level it decides. A program that is not on the clean
+    list keeps its name and takes the given level, or the one its text states."""
+    r = recognize_program(program)
+    return r.program, (r.level if r.known else normalize_student_level(level) or r.level)
+
+
 # Identity columns A/R may change in student_master (the shared source of truth).
 STUDENT_MASTER_EDITABLE = (
     "full_name", "arabic_name", "national_id", "email", "personal_email",
-    "mobile", "guardian_name", "guardian_mobile", "college", "program",
+    "mobile", "guardian_name", "guardian_mobile", "college", "program", "level",
 )
 _OPTIONAL_MASTER_COLS = {"arabic_name", "personal_email", "guardian_name", "guardian_mobile"}
 
@@ -531,6 +570,14 @@ def update_student_master_fields(student_id: int, changes: dict[str, Optional[st
         clean[col] = _opt_str(val)
     if not clean:
         return False
+    if "college" in clean:
+        clean["college"] = college_name(_normalize_college(clean["college"]))
+    if clean.get("program") or "level" in clean:
+        program, level = _clean_program_level(clean.get("program"), clean.get("level"))
+        if clean.get("program"):
+            clean["program"] = program
+        if level or "level" in clean:
+            clean["level"] = level
     if clean.get("full_name") is None and "full_name" in clean:
         clean.pop("full_name")  # a student always keeps a name
     if not clean:
@@ -548,8 +595,12 @@ def update_student_master_fields(student_id: int, changes: dict[str, Optional[st
             national_id=clean.get("national_id"), source=source,
             arabic_name=clean.get("arabic_name"), personal_email=clean.get("personal_email"),
             guardian_name=clean.get("guardian_name"), guardian_mobile=clean.get("guardian_mobile"),
+            level=clean.get("level"),
         )
         return True
+
+    if "level" in clean and not _has_level_column():
+        clean.pop("level")
 
     def _sql(include_optional: bool) -> tuple[str, list[Any]]:
         cols = [c for c in clean if include_optional or c not in _OPTIONAL_MASTER_COLS]
@@ -566,6 +617,62 @@ def update_student_master_fields(student_id: int, changes: dict[str, Optional[st
     return True
 
 
+_MASTER_VALUE_COLS = (
+    "full_name", "arabic_name", "national_id", "email", "personal_email", "mobile",
+    "guardian_name", "guardian_mobile", "college", "program", "level",
+)
+
+
+def _master_values(r: dict[str, Any]) -> dict[str, Optional[str]]:
+    """A student_master row's values as they are saved: empty is NULL, the college is its full
+    name, and an old program name becomes the clean one with its level."""
+    vals = {c: _opt_str(r.get(c)) for c in _MASTER_VALUE_COLS}
+    vals["college"] = college_name(_normalize_college(r.get("college")))
+    vals["program"], vals["level"] = _clean_program_level(r.get("program"), r.get("level"))
+    return vals
+
+
+def _master_value_cols(include_optional: bool) -> list[str]:
+    has_level = _has_level_column()
+    return [
+        c for c in _MASTER_VALUE_COLS
+        if (include_optional or c not in _OPTIONAL_MASTER_COLS) and (c != "level" or has_level)
+    ]
+
+
+def _insert_parts(rows: list[dict[str, Any]], include_optional: bool, source: str) -> tuple[str, list[list[Any]]]:
+    """The column list and one list of values per new student_master row."""
+    cols = _master_value_cols(include_optional)
+    now_str = _utc_now_str()
+    out = []
+    for r in rows:
+        sid_str = str(int(r["student_id"]))
+        vals = _master_values(r)
+        vals["full_name"] = vals["full_name"] or f"Student {sid_str}"
+        out.append([sid_str, *(vals[c] for c in cols), str(r.get("source") or source), now_str])
+    return ", ".join(["student_id", *cols, "source", "updated_at"]), out
+
+
+def _with_optional_cols(run: Callable[[bool], Any]) -> Any:
+    """run(True), or run(False) on an old student_master without the optional columns."""
+    global _OPTIONAL_COLS_SUPPORTED
+    with _CACHE_LOCK:
+        include_opt = _OPTIONAL_COLS_SUPPORTED
+    if include_opt:
+        try:
+            return run(True)
+        except Exception as exc:
+            if not _is_missing_column_error(exc):
+                raise
+            with _CACHE_LOCK:
+                _OPTIONAL_COLS_SUPPORTED = False
+    return run(False)
+
+
+def _placeholders(count: int) -> str:
+    return "(" + ", ".join("?" for _ in range(count)) + ")"
+
+
 def upsert_student_master(
     student_id: int,
     full_name: str,
@@ -580,205 +687,75 @@ def upsert_student_master(
     personal_email: Optional[str] = None,
     guardian_name: Optional[str] = None,
     guardian_mobile: Optional[str] = None,
+    level: Optional[str] = None,
 ) -> None:
-    sid_str = str(int(student_id))
-    now_str = _utc_now_str()
-    clean_name = str(full_name or "").strip() or f"Student {sid_str}"
-    clean_college = _normalize_college(college)
-    clean_program = _opt_str(program)
-    clean_email = _opt_str(email)
-    clean_mobile = _opt_str(mobile)
-    clean_nid = _opt_str(national_id)
-    clean_arabic = _opt_str(arabic_name)
-    clean_personal_email = _opt_str(personal_email)
-    clean_guardian_name = _opt_str(guardian_name)
-    clean_guardian_mobile = _opt_str(guardian_mobile)
+    row = {
+        "student_id": student_id, "full_name": full_name, "college": college, "program": program,
+        "email": email, "mobile": mobile, "national_id": national_id, "arabic_name": arabic_name,
+        "personal_email": personal_email, "guardian_name": guardian_name,
+        "guardian_mobile": guardian_mobile, "level": level,
+    }
 
-    core_args = [sid_str, clean_name, clean_nid, clean_email, clean_mobile, clean_college, clean_program, source, now_str]
-    full_args = [
-        sid_str, clean_name, clean_arabic, clean_nid, clean_email, clean_personal_email,
-        clean_mobile, clean_guardian_name, clean_guardian_mobile, clean_college, clean_program, source, now_str,
-    ]
-    if only_if_missing:
-        full_sql = """
-            INSERT INTO student_master
-                (student_id, full_name, arabic_name, national_id, email, personal_email,
-                 mobile, guardian_name, guardian_mobile, college, program, source, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(student_id) DO NOTHING
-        """
-        core_sql = """
-            INSERT INTO student_master
-                (student_id, full_name, national_id, email, mobile, college, program, source, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(student_id) DO NOTHING
-        """
-    else:
-        full_sql = """
-            INSERT INTO student_master
-                (student_id, full_name, arabic_name, national_id, email, personal_email,
-                 mobile, guardian_name, guardian_mobile, college, program, source, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(student_id) DO UPDATE SET
-                full_name = COALESCE(NULLIF(excluded.full_name, ''), student_master.full_name),
-                arabic_name = COALESCE(NULLIF(excluded.arabic_name, ''), student_master.arabic_name),
-                college = COALESCE(NULLIF(excluded.college, ''), student_master.college),
-                program = COALESCE(excluded.program, student_master.program),
-                email = COALESCE(excluded.email, student_master.email),
-                personal_email = COALESCE(NULLIF(excluded.personal_email, ''), student_master.personal_email),
-                mobile = COALESCE(excluded.mobile, student_master.mobile),
-                guardian_name = COALESCE(NULLIF(excluded.guardian_name, ''), student_master.guardian_name),
-                guardian_mobile = COALESCE(NULLIF(excluded.guardian_mobile, ''), student_master.guardian_mobile),
-                national_id = COALESCE(excluded.national_id, student_master.national_id),
-                updated_at = excluded.updated_at
-        """
-        core_sql = """
-            INSERT INTO student_master
-                (student_id, full_name, national_id, email, mobile, college, program, source, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(student_id) DO UPDATE SET
-                full_name = COALESCE(NULLIF(excluded.full_name, ''), student_master.full_name),
-                college = COALESCE(NULLIF(excluded.college, ''), student_master.college),
-                program = COALESCE(excluded.program, student_master.program),
-                email = COALESCE(excluded.email, student_master.email),
-                mobile = COALESCE(excluded.mobile, student_master.mobile),
-                national_id = COALESCE(excluded.national_id, student_master.national_id),
-                updated_at = excluded.updated_at
-        """
+    def _run(include_opt: bool) -> None:
+        cols, values = _insert_parts([row], include_opt, source)
+        if only_if_missing:
+            conflict = "DO NOTHING"
+        else:
+            # A value that is not given keeps the saved one.
+            sets = ", ".join(f"{c} = COALESCE(excluded.{c}, student_master.{c})" for c in _master_value_cols(include_opt))
+            conflict = f"DO UPDATE SET {sets}, updated_at = excluded.updated_at"
+        get_auth_store()._backend.execute_write(
+            f"INSERT INTO student_master ({cols}) VALUES {_placeholders(len(values[0]))} ON CONFLICT(student_id) {conflict}",
+            values[0],
+        )
 
-    _execute_student_master_write(full_sql, full_args, core_sql, core_args)
+    _with_optional_cols(_run)
     invalidate_student_cache()
 
 
 def insert_student_master_strict_many(rows: list[dict[str, Any]], source: str = "Finance A/R") -> set[int]:
-    """Batch form of insert_student_master_strict: one multi-row insert per 100
+    """Batch form of insert_student_master_strict: one multi-row insert per 70
     students instead of one request each. Existing rows are never touched; the
     returned set holds the IDs that were actually inserted, so any ID missing
     from it already existed (a duplicate)."""
-    global _OPTIONAL_COLS_SUPPORTED
     if not rows:
         return set()
-    backend = get_auth_store()._backend
-    now_str = _utc_now_str()
 
-    def _run_insert(include_opt: bool) -> set[int]:
-        values = []
-        for r in rows:
-            sid_str = str(int(r["student_id"]))
-            if include_opt:
-                values.append([
-                    sid_str,
-                    str(r.get("full_name") or "").strip() or f"Student {sid_str}",
-                    _opt_str(r.get("arabic_name")),
-                    _opt_str(r.get("national_id")),
-                    _opt_str(r.get("email")),
-                    _opt_str(r.get("personal_email")),
-                    _opt_str(r.get("mobile")),
-                    _opt_str(r.get("guardian_name")),
-                    _opt_str(r.get("guardian_mobile")),
-                    _normalize_college(r.get("college")),
-                    _opt_str(r.get("program")),
-                    source,
-                    now_str,
-                ])
-            else:
-                values.append([
-                    sid_str,
-                    str(r.get("full_name") or "").strip() or f"Student {sid_str}",
-                    _opt_str(r.get("national_id")),
-                    _opt_str(r.get("email")),
-                    _opt_str(r.get("mobile")),
-                    _normalize_college(r.get("college")),
-                    _opt_str(r.get("program")),
-                    source,
-                    now_str,
-                ])
-        col_list = (
-            "(student_id, full_name, arabic_name, national_id, email, personal_email, mobile, guardian_name, guardian_mobile, college, program, source, updated_at)"
-            if include_opt
-            else "(student_id, full_name, national_id, email, mobile, college, program, source, updated_at)"
-        )
-        tuple_ph = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)" if include_opt else "(?, ?, ?, ?, ?, ?, ?, ?, ?)"
-        out_set: set[int] = set()
-        chunk_size = 70 if include_opt else 100
-        for i in range(0, len(values), chunk_size):
-            chunk = values[i : i + chunk_size]
+    def _run(include_opt: bool) -> set[int]:
+        cols, values = _insert_parts(rows, include_opt, source)
+        out: set[int] = set()
+        for i in range(0, len(values), 70):
+            chunk = values[i : i + 70]
             sql = (
-                f"INSERT OR IGNORE INTO student_master {col_list} VALUES "
-                + ", ".join(tuple_ph for _ in chunk)
+                f"INSERT OR IGNORE INTO student_master ({cols}) VALUES "
+                + ", ".join(_placeholders(len(v)) for v in chunk)
                 + " RETURNING student_id"
             )
-            out_rows, _ = backend.execute_write(sql, [v for row in chunk for v in row])
-            out_set.update(int(str(r.get("student_id"))) for r in out_rows if r.get("student_id") is not None)
-        return out_set
+            out_rows, _ = get_auth_store()._backend.execute_write(sql, [v for row in chunk for v in row])
+            out.update(int(str(r.get("student_id"))) for r in out_rows if r.get("student_id") is not None)
+        return out
 
-    with _CACHE_LOCK:
-        include_opt = _OPTIONAL_COLS_SUPPORTED
-    if include_opt:
-        try:
-            inserted = _run_insert(True)
-        except Exception as exc:
-            if not _is_missing_column_error(exc):
-                raise
-            with _CACHE_LOCK:
-                _OPTIONAL_COLS_SUPPORTED = False
-            inserted = _run_insert(False)
-    else:
-        inserted = _run_insert(False)
+    inserted = _with_optional_cols(_run)
     if inserted:
         invalidate_student_cache()
     return inserted
 
 
-def insert_student_master_strict(
-    student_id: int,
-    full_name: str,
-    college: Optional[str] = None,
-    program: Optional[str] = None,
-    email: Optional[str] = None,
-    mobile: Optional[str] = None,
-    national_id: Optional[str] = None,
-    source: str = "Finance A/R",
-    arabic_name: Optional[str] = None,
-    personal_email: Optional[str] = None,
-    guardian_name: Optional[str] = None,
-    guardian_mobile: Optional[str] = None,
-) -> bool:
+def insert_student_master_strict(student_id: int, full_name: str, source: str = "Finance A/R", **fields: Any) -> bool:
     """
     Strictly insert a brand-new row into student_master.
     Returns False (without modifying the existing row) if student_id already exists.
     """
-    sid_str = str(int(student_id))
-    now_str = _utc_now_str()
-    clean_name = str(full_name or "").strip() or f"Student {sid_str}"
-    clean_college = _normalize_college(college)
-    clean_program = _opt_str(program)
-    clean_email = _opt_str(email)
-    clean_mobile = _opt_str(mobile)
-    clean_nid = _opt_str(national_id)
-    clean_arabic = _opt_str(arabic_name)
-    clean_personal_email = _opt_str(personal_email)
-    clean_guardian_name = _opt_str(guardian_name)
-    clean_guardian_mobile = _opt_str(guardian_mobile)
+    row = {**fields, "student_id": student_id, "full_name": full_name}
 
-    full_sql = """
-        INSERT INTO student_master
-            (student_id, full_name, arabic_name, national_id, email, personal_email,
-             mobile, guardian_name, guardian_mobile, college, program, source, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """
-    core_sql = """
-        INSERT INTO student_master
-            (student_id, full_name, national_id, email, mobile, college, program, source, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """
-    full_args = [
-        sid_str, clean_name, clean_arabic, clean_nid, clean_email, clean_personal_email,
-        clean_mobile, clean_guardian_name, clean_guardian_mobile, clean_college, clean_program, source, now_str,
-    ]
-    core_args = [sid_str, clean_name, clean_nid, clean_email, clean_mobile, clean_college, clean_program, source, now_str]
+    def _run(include_opt: bool) -> None:
+        cols, values = _insert_parts([row], include_opt, source)
+        get_auth_store()._backend.execute_write(
+            f"INSERT INTO student_master ({cols}) VALUES {_placeholders(len(values[0]))}", values[0]
+        )
+
     try:
-        _execute_student_master_write(full_sql, full_args, core_sql, core_args)
+        _with_optional_cols(_run)
     except Exception as exc:
         err_lower = str(exc).lower()
         if "unique" in err_lower or "primary key" in err_lower or "constraint" in err_lower:
@@ -788,87 +765,24 @@ def insert_student_master_strict(
     return True
 
 
+def _run_master_batches(stmts: list[tuple[str, list[Any]]]) -> int:
+    backend = get_auth_store()._backend
+    total = 0
+    for i in range(0, len(stmts), 100):
+        total += sum(int(aff or 0) for _, aff in backend.execute_batch_tx(stmts[i : i + 100]))
+    return total
+
+
 def bulk_upsert_student_master_missing(records: list[dict[str, Any]]) -> int:
-    global _OPTIONAL_COLS_SUPPORTED
     if not records:
         return 0
-    backend = get_auth_store()._backend
-    now_str = _utc_now_str()
-    full_sql = """
-        INSERT INTO student_master
-            (student_id, full_name, arabic_name, national_id, email, personal_email,
-             mobile, guardian_name, guardian_mobile, college, program, source, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(student_id) DO NOTHING
-    """
-    core_sql = """
-        INSERT INTO student_master
-            (student_id, full_name, national_id, email, mobile, college, program, source, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(student_id) DO NOTHING
-    """
 
-    def _run_batch(include_opt: bool) -> int:
-        total = 0
-        for i in range(0, len(records), 100):
-            chunk = records[i : i + 100]
-            if include_opt:
-                stmts = [
-                    (
-                        full_sql,
-                        [
-                            str(int(r["student_id"])),
-                            str(r.get("full_name") or "").strip() or f"Student {r['student_id']}",
-                            _opt_str(r.get("arabic_name")),
-                            _opt_str(r.get("national_id")),
-                            _opt_str(r.get("email")),
-                            _opt_str(r.get("personal_email")),
-                            _opt_str(r.get("mobile")),
-                            _opt_str(r.get("guardian_name")),
-                            _opt_str(r.get("guardian_mobile")),
-                            _normalize_college(r.get("college")),
-                            _opt_str(r.get("program")),
-                            str(r.get("source") or "Finance A/R"),
-                            now_str,
-                        ],
-                    )
-                    for r in chunk
-                ]
-            else:
-                stmts = [
-                    (
-                        core_sql,
-                        [
-                            str(int(r["student_id"])),
-                            str(r.get("full_name") or "").strip() or f"Student {r['student_id']}",
-                            _opt_str(r.get("national_id")),
-                            _opt_str(r.get("email")),
-                            _opt_str(r.get("mobile")),
-                            _normalize_college(r.get("college")),
-                            _opt_str(r.get("program")),
-                            str(r.get("source") or "Finance A/R"),
-                            now_str,
-                        ],
-                    )
-                    for r in chunk
-                ]
-            results = backend.execute_batch_tx(stmts)
-            total += sum(int(aff or 0) for _, aff in results)
-        return total
+    def _run(include_opt: bool) -> int:
+        cols, values = _insert_parts(records, include_opt, "Finance A/R")
+        sql = f"INSERT INTO student_master ({cols}) VALUES {_placeholders(len(values[0]))} ON CONFLICT(student_id) DO NOTHING"
+        return _run_master_batches([(sql, v) for v in values])
 
-    with _CACHE_LOCK:
-        include_opt = _OPTIONAL_COLS_SUPPORTED
-    if include_opt:
-        try:
-            inserted = _run_batch(True)
-        except Exception as exc:
-            if not _is_missing_column_error(exc):
-                raise
-            with _CACHE_LOCK:
-                _OPTIONAL_COLS_SUPPORTED = False
-            inserted = _run_batch(False)
-    else:
-        inserted = _run_batch(False)
+    inserted = _with_optional_cols(_run)
     invalidate_student_cache()
     return inserted
 
@@ -878,97 +792,24 @@ def bulk_update_student_master(records: list[dict[str, Any]]) -> int:
     Partially update existing rows in student_master using COALESCE so omitted/None
     fields remain untouched.
     """
-    global _OPTIONAL_COLS_SUPPORTED
     if not records:
         return 0
-    backend = get_auth_store()._backend
     now_str = _utc_now_str()
-    full_sql = """
-        UPDATE student_master SET
-            full_name = COALESCE(?, full_name),
-            arabic_name = COALESCE(?, arabic_name),
-            national_id = COALESCE(?, national_id),
-            email = COALESCE(?, email),
-            personal_email = COALESCE(?, personal_email),
-            mobile = COALESCE(?, mobile),
-            guardian_name = COALESCE(?, guardian_name),
-            guardian_mobile = COALESCE(?, guardian_mobile),
-            college = COALESCE(?, college),
-            program = COALESCE(?, program),
-            updated_at = ?
-        WHERE student_id = ?
-    """
-    core_sql = """
-        UPDATE student_master SET
-            full_name = COALESCE(?, full_name),
-            national_id = COALESCE(?, national_id),
-            email = COALESCE(?, email),
-            mobile = COALESCE(?, mobile),
-            college = COALESCE(?, college),
-            program = COALESCE(?, program),
-            updated_at = ?
-        WHERE student_id = ?
-    """
 
-    def _run_upd(include_opt: bool) -> int:
-        total = 0
-        for i in range(0, len(records), 100):
-            chunk = records[i : i + 100]
-            if include_opt:
-                stmts = [
-                    (
-                        full_sql,
-                        [
-                            _opt_str(r.get("full_name")),
-                            _opt_str(r.get("arabic_name")),
-                            _opt_str(r.get("national_id")),
-                            _opt_str(r.get("email")),
-                            _opt_str(r.get("personal_email")),
-                            _opt_str(r.get("mobile")),
-                            _opt_str(r.get("guardian_name")),
-                            _opt_str(r.get("guardian_mobile")),
-                            _normalize_college(r.get("college")) if r.get("college") else None,
-                            _opt_str(r.get("program")),
-                            now_str,
-                            str(int(r["student_id"])),
-                        ],
-                    )
-                    for r in chunk
-                ]
-            else:
-                stmts = [
-                    (
-                        core_sql,
-                        [
-                            _opt_str(r.get("full_name")),
-                            _opt_str(r.get("national_id")),
-                            _opt_str(r.get("email")),
-                            _opt_str(r.get("mobile")),
-                            _normalize_college(r.get("college")) if r.get("college") else None,
-                            _opt_str(r.get("program")),
-                            now_str,
-                            str(int(r["student_id"])),
-                        ],
-                    )
-                    for r in chunk
-                ]
-            results = backend.execute_batch_tx(stmts)
-            total += sum(int(aff or 0) for _, aff in results)
-        return total
+    def _run(include_opt: bool) -> int:
+        cols = _master_value_cols(include_opt)
+        sql = (
+            "UPDATE student_master SET "
+            + ", ".join(f"{c} = COALESCE(?, {c})" for c in cols)
+            + ", updated_at = ? WHERE student_id = ?"
+        )
+        stmts = []
+        for r in records:
+            vals = _master_values(r)
+            stmts.append((sql, [*(vals[c] for c in cols), now_str, str(int(r["student_id"]))]))
+        return _run_master_batches(stmts)
 
-    with _CACHE_LOCK:
-        include_opt = _OPTIONAL_COLS_SUPPORTED
-    if include_opt:
-        try:
-            updated = _run_upd(True)
-        except Exception as exc:
-            if not _is_missing_column_error(exc):
-                raise
-            with _CACHE_LOCK:
-                _OPTIONAL_COLS_SUPPORTED = False
-            updated = _run_upd(False)
-    else:
-        updated = _run_upd(False)
+    updated = _with_optional_cols(_run)
     invalidate_student_cache()
     return updated
 
@@ -1001,7 +842,7 @@ def merge_student_view(
         inferred_admit = int(local_admit)
 
     eff_program = _pick(fs.program if fs else None, getattr(ls, "program", None) if ls else None)
-    eff_level = infer_student_level(getattr(ls, "level", None) if ls else None, program=eff_program)
+    eff_level = infer_student_level((fs.level if fs else None) or getattr(ls, "level", None), program=eff_program)
 
     return {
         "id": sid,
@@ -1047,7 +888,7 @@ def ensure_ar_student_stub(db: Session, student_id: int, default_price: float = 
     if fs is None:
         return None
 
-    inferred_lvl = infer_student_level(None, program=fs.program)
+    inferred_lvl = infer_student_level(fs.level, program=fs.program)
     stub = Student(id=sid, level=inferred_lvl, price_per_hr=default_price, admit_year=inferred_admit)
     db.add(stub)
     db.flush()
@@ -1081,7 +922,7 @@ def ensure_ar_student_stubs(db: Session, student_ids: Iterable[int], default_pri
         stub_rows = [
             {
                 "id": sid,
-                "level": infer_student_level(None, program=found[sid].program),
+                "level": infer_student_level(found[sid].level, program=found[sid].program),
                 "price_per_hr": default_price,
                 "admit_year": infer_admit_year_from_student_id(sid),
             }

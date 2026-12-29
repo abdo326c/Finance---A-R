@@ -445,7 +445,7 @@ def generate_report_df(
                 sid_int = int(sid_val) if pd.notna(sid_val) else 0
                 fs = fawry_dir.get(sid_int)
                 eff_prog = (fs.program if fs and fs.program else None) or r.get("_local_program")
-                eff_lvl = infer_student_level(r.get("Level"), program=eff_prog)
+                eff_lvl = infer_student_level((fs.level if fs else None) or r.get("Level"), program=eff_prog)
                 eff_nat = getattr(fs, "nationality", None) or r.get("_local_nationality")
                 admit_raw = r.get("_admit_year")
                 admit_val = int(admit_raw) if pd.notna(admit_raw) else None

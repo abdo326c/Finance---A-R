@@ -8,6 +8,7 @@ from api.lookups import get_db_config_list
 import fawry_bridge
 from config import VALID_COLLEGES
 from helpers import clean_excel_str, map_college_code, normalize_student_level
+from program_catalog import known_program_level, recognize_program
 
 from api.bulk_common import BulkContext, _default_term, _default_year, _safe_float
 
@@ -222,8 +223,13 @@ def handle_update_student_master_data(ctx: BulkContext) -> None:
             if raw_program is not None:
                 if has_master:
                     master_fields["program"] = raw_program
+                    if local_fields.get("level"):
+                        master_fields["level"] = local_fields["level"]
                 else:
-                    local_fields["program"] = raw_program
+                    local_fields["program"] = recognize_program(raw_program).program
+                decided = known_program_level(raw_program)
+                if decided:
+                    local_fields["level"] = decided
 
             raw_email = clean_excel_str(_get_cell(row, ("email", "university_email")))
             if raw_email is not None:

@@ -25,7 +25,6 @@ from concurrency import in_background
 from helpers import (
     new_batch_id,
     bulk_insert_transactions,
-    infer_student_level,
     load_policy_map_for_year,
     resolve_student_tuition_rate,
     tx_year_to_academic_year_label,
@@ -247,7 +246,7 @@ def preview_power_campus(
                 rate_target = SimpleNamespace(
                     id=sid,
                     college=merged_student["college"],
-                    level=infer_student_level(student.level if student else None, program=merged_student.get("program")),
+                    level=merged_student.get("level"),
                     program=merged_student.get("program"),
                     nationality=student.nationality if student else None,
                     admit_year=merged_student.get("admit_year"),

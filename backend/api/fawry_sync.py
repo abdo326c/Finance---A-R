@@ -48,7 +48,7 @@ from models import (
 )
 from workspace_guard import (
     find_students_in_other_workspace,
-    infer_explicit_program_level,
+    master_program_level,
     is_strict_workspace_mode,
     other_workspace,
     workspace_expected_level,
@@ -601,7 +601,7 @@ def _classify_students_by_module(
             out[sid] = "other"
         else:
             fs = fawry_dir.get(sid)
-            prog_lvl = infer_explicit_program_level(getattr(fs, "program", None)) if fs else None
+            prog_lvl = master_program_level(fs)
             out[sid] = "other" if prog_lvl == other_level else "unregistered"
     return out, sib
 

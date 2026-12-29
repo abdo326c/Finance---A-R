@@ -502,7 +502,7 @@ def recalculate_term_from_policy(
         fs = fawry_dir.get(sid)
         eff_college = student.college or (fs.college if fs else None)
         eff_program = student.program or (fs.program if fs else None)
-        eff_level = infer_student_level(student.level, program=eff_program)
+        eff_level = infer_student_level((fs.level if fs else None) or student.level, program=eff_program)
         rate_target = student
         if eff_college != student.college or eff_level != student.level or eff_program != student.program:
             from types import SimpleNamespace

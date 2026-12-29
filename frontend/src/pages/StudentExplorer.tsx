@@ -9,6 +9,7 @@ import { hasPaymentsAccess, isEditorOrAdmin } from '../utils/auth';
 import { switchToFawryApp } from '../utils/sso';
 import { getApiErrorMessage } from '../utils/apiError';
 import PageHeader from '../components/PageHeader';
+import ProgramSelect from '../components/ProgramSelect';
 import StudentAttachments from '../components/StudentAttachments';
 import { currentTerm, currentTxYear } from '../utils/academicYear';
 
@@ -118,6 +119,10 @@ export default function StudentExplorer() {
   const [newFinStatus, setNewFinStatus] = useState({ term: lookups.active_term || currentTerm(), year: lookups.active_tx_year || currentTxYear(), status: 'Good Standing', comment: '' });
 
   const validColleges = lookups.colleges;
+  const collegeName = (code: string | null | undefined) => (code ? lookups.college_names[code] || code : '');
+  // The program decides the level; it can be chosen only when the program is not on the list.
+  const editProgram = lookups.programs.find(p => p.name === editData.program);
+  const editLevel = editProgram?.level || editData.level || '';
   const validTerms = lookups.terms;
   const validStatuses = lookups.statuses;
 
@@ -183,10 +188,11 @@ export default function StudentExplorer() {
     try {
       const payload = {
         name: editData.name || '',
-        level: editData.level || '',
+        level: editLevel,
         arabic_name: editData.arabic_name || '',
         college: editData.college || '',
         program: editData.program || '',
+        national_id: editData.national_id || '',
         email: editData.email || '',
         personal_email: editData.personal_email || '',
         mobile: editData.mobile || '',
@@ -207,6 +213,7 @@ export default function StudentExplorer() {
           arabic_name: profile.student.arabic_name ?? null,
           college: profile.student.college ?? null,
           program: profile.student.program ?? null,
+          national_id: profile.student.national_id ?? null,
           email: profile.student.email ?? null,
           personal_email: profile.student.personal_email ?? null,
           mobile: profile.student.mobile ?? null,
@@ -355,7 +362,7 @@ export default function StudentExplorer() {
               <div className="exp-kpi-strip">
                 <div className="exp-kpi-box">
                   <span className="exp-kpi-box-label"><GraduationCap size={12} /> College</span>
-                  <div className="exp-kpi-box-value">{profile.student.college || '—'}</div>
+                  <div className="exp-kpi-box-value">{collegeName(profile.student.college) || '—'}</div>
                 </div>
                 <div className="exp-kpi-box">
                   <span className="exp-kpi-box-label"><FileText size={12} /> Program</span>
@@ -548,56 +555,81 @@ export default function StudentExplorer() {
                     <div className="exp-edit-panel stack-md animate-fade-in">
                       <h3 className="card-title"><Edit3 size={17} /> Edit Master Data</h3>
 
-                      <div className="form-grid cols-3">
+                      {/* Same fields, names and order as Edit Student in Student Payments. */}
+                      <div className="form-grid cols-2">
                         <div className="form-group">
-                          <label>Full Name</label>
-                          <input type="text" value={editData.name || ''} onChange={e => setEditData({...editData, name: e.target.value})} />
+                          <label htmlFor="edit-id">Student ID</label>
+                          <input id="edit-id" type="text" value={profile.student.id} disabled />
                         </div>
                         <div className="form-group">
-                          <label>Academic Level</label>
-                          <select value={editData.level || ''} onChange={e => setEditData({...editData, level: e.target.value})}>
+                          <label htmlFor="edit-national_id">National ID / Passport</label>
+                          <input id="edit-national_id" type="text" value={editData.national_id || ''} onChange={e => setEditData({...editData, national_id: e.target.value})} />
+                        </div>
+                        <div className="form-group">
+                          <label htmlFor="edit-name">Full Name</label>
+                          <input id="edit-name" type="text" value={editData.name || ''} onChange={e => setEditData({...editData, name: e.target.value})} />
+                        </div>
+                        <div className="form-group">
+                          <label htmlFor="edit-arabic_name">Arabic Name</label>
+                          <input id="edit-arabic_name" type="text" dir="rtl" value={editData.arabic_name || ''} onChange={e => setEditData({...editData, arabic_name: e.target.value})} />
+                        </div>
+                        <div className="form-group" style={{ gridColumn: '1 / -1' }}>
+                          <label htmlFor="edit-program">Program</label>
+                          <ProgramSelect
+                            id="edit-program"
+                            programs={lookups.programs}
+                            value={editData.program || ''}
+                            onChange={(program, option) => setEditData({
+                              ...editData,
+                              program,
+                              level: option?.level || editData.level,
+                              college: editData.college || option?.college || '',
+                            })}
+                          />
+                        </div>
+                        <div className="form-group">
+                          <label htmlFor="edit-level">Academic Level</label>
+                          <select id="edit-level" value={editLevel} disabled={Boolean(editProgram)} onChange={e => setEditData({...editData, level: e.target.value})}>
                             <option value="">-- Unset --</option>
                             <option value="UG">UG — Undergraduate</option>
                             <option value="PG">PG — Postgraduate</option>
                           </select>
+                          <small className="text-muted">Filled from the program</small>
                         </div>
                         <div className="form-group">
-                          <label>Arabic Name</label>
-                          <input type="text" dir="rtl" value={editData.arabic_name || ''} onChange={e => setEditData({...editData, arabic_name: e.target.value})} />
-                        </div>
-                        <div className="form-group">
-                          <label>College</label>
-                          <select value={editData.college || ''} onChange={e => setEditData({...editData, college: e.target.value})}>
-                            <option value="">-- Select --</option>
-                            {validColleges.map(c => <option key={c} value={c}>{c}</option>)}
+                          <label htmlFor="edit-college">College</label>
+                          <select id="edit-college" value={editData.college || ''} onChange={e => setEditData({...editData, college: e.target.value})}>
+                            <option value="">-- Not recorded --</option>
+                            {validColleges.map(c => <option key={c} value={c}>{collegeName(c)}</option>)}
+                            {editData.college && !validColleges.includes(editData.college) && (
+                              <option value={editData.college}>{collegeName(editData.college)}</option>
+                            )}
                           </select>
                         </div>
                         <div className="form-group">
-                          <label>Custom / Fallback Price/Hr (EGP)</label>
-                          <input type="number" value={editData.price_per_hr || ''} onChange={e => setEditData({...editData, price_per_hr: parseFloat(e.target.value)})} />
-                        </div>
-                        <div className="form-group" style={{ justifyContent: 'flex-end' }}>
-                          <label className="checkbox-label">
-                            <input type="checkbox" checked={Boolean(editData.use_custom_rate)} onChange={e => setEditData({...editData, use_custom_rate: e.target.checked})} />
-                            Use Custom Override Rate
-                          </label>
+                          <label htmlFor="edit-email">University Email</label>
+                          <input id="edit-email" type="email" value={editData.email || ''} onChange={e => setEditData({...editData, email: e.target.value})} />
                         </div>
                         <div className="form-group">
-                          <label>University Email</label>
-                          <input type="email" value={editData.email || ''} onChange={e => setEditData({...editData, email: e.target.value})} />
+                          <label htmlFor="edit-personal_email">Personal Email</label>
+                          <input id="edit-personal_email" type="email" value={editData.personal_email || ''} onChange={e => setEditData({...editData, personal_email: e.target.value})} />
                         </div>
                         <div className="form-group">
-                          <label>Personal Email</label>
-                          <input type="email" value={editData.personal_email || ''} onChange={e => setEditData({...editData, personal_email: e.target.value})} />
+                          <label htmlFor="edit-mobile">Mobile</label>
+                          <input id="edit-mobile" type="text" value={editData.mobile || ''} onChange={e => setEditData({...editData, mobile: e.target.value})} />
                         </div>
                         <div className="form-group">
-                          <label>Mobile</label>
-                          <input type="text" value={editData.mobile || ''} onChange={e => setEditData({...editData, mobile: e.target.value})} />
+                          <label htmlFor="edit-guardian_name">Guardian Name</label>
+                          <input id="edit-guardian_name" type="text" value={editData.guardian_name || ''} onChange={e => setEditData({...editData, guardian_name: e.target.value})} />
                         </div>
                         <div className="form-group">
-                          <label>Program</label>
-                          <input type="text" value={editData.program || ''} onChange={e => setEditData({...editData, program: e.target.value})} />
+                          <label htmlFor="edit-guardian_mobile">Guardian Mobile</label>
+                          <input id="edit-guardian_mobile" type="text" value={editData.guardian_mobile || ''} onChange={e => setEditData({...editData, guardian_mobile: e.target.value})} />
                         </div>
+                      </div>
+
+                      <h4 className="card-title">Finance A/R only</h4>
+                      <div className="form-grid cols-3">
                         <div className="form-group">
                           <label>Nationality</label>
                           <select
@@ -621,12 +653,14 @@ export default function StudentExplorer() {
                           />
                         </div>
                         <div className="form-group">
-                          <label>Guardian Name</label>
-                          <input type="text" value={editData.guardian_name || ''} onChange={e => setEditData({...editData, guardian_name: e.target.value})} />
+                          <label>Custom / Fallback Price/Hr (EGP)</label>
+                          <input type="number" value={editData.price_per_hr || ''} onChange={e => setEditData({...editData, price_per_hr: parseFloat(e.target.value)})} />
                         </div>
-                        <div className="form-group">
-                          <label>Guardian Mobile</label>
-                          <input type="text" value={editData.guardian_mobile || ''} onChange={e => setEditData({...editData, guardian_mobile: e.target.value})} />
+                        <div className="form-group" style={{ justifyContent: 'flex-end' }}>
+                          <label className="checkbox-label">
+                            <input type="checkbox" checked={Boolean(editData.use_custom_rate)} onChange={e => setEditData({...editData, use_custom_rate: e.target.checked})} />
+                            Use Custom Override Rate
+                          </label>
                         </div>
                         <div className="form-group" style={{ justifyContent: 'flex-end' }}>
                           <label className="checkbox-label">
