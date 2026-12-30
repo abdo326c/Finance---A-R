@@ -59,8 +59,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _INBOX_CACHE_LOCK = threading.Lock()
+_INBOX_COMPUTE_LOCKS: dict[str, threading.Lock] = {}
 _INBOX_CACHE: dict[str, tuple[float, dict]] = {}
-_INBOX_CACHE_TTL_SECONDS = 30.0
+_INBOX_CACHE_TTL_SECONDS = 180.0
 
 
 def invalidate_inbox_cache(workspace: Optional[str] = None) -> None:
@@ -178,16 +179,21 @@ def _legacy_blocked_refs(db: Session, fawry_rows: list[dict]) -> set[str]:
         if ref and sid.isdigit() and day and day < cutover:
             early[ref] = int(sid)
     if early:
-        sids = sorted(set(early.values()))
-        migrated: set[int] = set()
-        for i in range(0, len(sids), 500):
-            migrated.update(
-                r[0] for r in db.query(Transaction.student_id)
-                .filter(Transaction.student_id.in_(sids[i:i + 500]),
-                        Transaction.batch_id.like(f"{LEGACY_BATCH_PREFIX}%"))
-                .distinct().all()
-            )
-        blocked.update(ref for ref, sid in early.items() if sid in migrated)
+        from read_cache import get_or_compute
+        migrated_list = get_or_compute(
+            get_current_workspace(),
+            "pgmig_student_ids",
+            300.0,
+            lambda: [
+                int(r[0])
+                for r in db.query(Transaction.student_id)
+                .filter(Transaction.student_id.isnot(None), Transaction.batch_id.like(f"{LEGACY_BATCH_PREFIX}%"))
+                .distinct()
+                .all()
+            ],
+        )
+        migrated_all = set(migrated_list)
+        blocked.update(ref for ref, sid in early.items() if sid in migrated_all)
     return blocked
 
 
@@ -434,6 +440,21 @@ def _compute_inbox_summary(db: Session) -> dict:
         cached = _INBOX_CACHE.get(ws)
         if cached and (now - cached[0]) < _INBOX_CACHE_TTL_SECONDS:
             return dict(cached[1])
+        compute_lock = _INBOX_COMPUTE_LOCKS.get(ws)
+        if compute_lock is None:
+            compute_lock = threading.Lock()
+            _INBOX_COMPUTE_LOCKS[ws] = compute_lock
+
+    with compute_lock:
+        now = time.monotonic()
+        with _INBOX_CACHE_LOCK:
+            cached = _INBOX_CACHE.get(ws)
+            if cached and (now - cached[0]) < _INBOX_CACHE_TTL_SECONDS:
+                return dict(cached[1])
+        return _compute_inbox_summary_uncached(db, ws)
+
+
+def _compute_inbox_summary_uncached(db: Session, ws: str) -> dict:
 
     bm_future = in_background(fawry_bridge.fetch_bm_deposits, limit=2000)
     fawry_rows = fawry_bridge.fetch_fawry_payments(settled_only=True, mapping="Tuition", limit=2000)

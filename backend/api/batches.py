@@ -20,57 +20,62 @@ router = APIRouter()
 
 @router.get("/active")
 def get_active_batches(current_user = Depends(require_accountant), db: Session = Depends(get_db)):
-    summaries = (
-        db.query(
-            Transaction.batch_id,
-            Transaction.transaction_type,
-            func.count(Transaction.id).label("records"),
-            func.sum(Transaction.debit).label("total_debit"),
-            func.sum(Transaction.credit).label("total_credit"),
-            func.max(Transaction.created_at).label("uploaded_at"),
-        )
-        .filter(Transaction.batch_id.isnot(None))
-        .group_by(Transaction.batch_id, Transaction.transaction_type)
-        .order_by(func.max(Transaction.created_at).desc())
-        .all()
-    )
-    
-    out = [
-        {
-            "batch_id": b.batch_id,
-            "type": b.transaction_type,
-            "records": b.records,
-            "total_debit": b.total_debit,
-            "total_credit": b.total_credit,
-            "uploaded_at": b.uploaded_at
-        } for b in summaries
-    ]
+    from read_cache import get_or_compute
 
-    # Linked Fawry payments (amounts read live from Fawry). Only links that belong to
-    # a batch are resolved, not every payment link in the system.
-    batch_links = db.query(PaymentLink).filter(PaymentLink.batch_id.isnot(None)).all()
-    if batch_links:
-        uploaded: dict[str, object] = {}
-        for link in batch_links:
-            prev = uploaded.get(link.batch_id)
-            if prev is None or (link.created_at is not None and link.created_at > prev):
-                uploaded[link.batch_id] = link.created_at
-        by_batch: dict[str, list] = {}
-        for p in resolve_links(batch_links):
-            if p.batch_id:
-                by_batch.setdefault(p.batch_id, []).append(p)
-        for bid, uploaded_at in uploaded.items():
-            pays = by_batch.get(bid, [])
-            out.append({
-                "batch_id": bid,
-                "type": LINKED_PAYMENT_TYPE,
-                "records": len(pays),
-                "total_debit": 0.0,
-                "total_credit": round(sum(p.credit for p in pays), 2),
-                "uploaded_at": uploaded_at,
-            })
-        out.sort(key=lambda b: str(b["uploaded_at"] or ""), reverse=True)
-    return out
+    def _compute():
+        summaries = (
+            db.query(
+                Transaction.batch_id,
+                Transaction.transaction_type,
+                func.count(Transaction.id).label("records"),
+                func.sum(Transaction.debit).label("total_debit"),
+                func.sum(Transaction.credit).label("total_credit"),
+                func.max(Transaction.created_at).label("uploaded_at"),
+            )
+            .filter(Transaction.batch_id.isnot(None))
+            .group_by(Transaction.batch_id, Transaction.transaction_type)
+            .order_by(func.max(Transaction.created_at).desc())
+            .all()
+        )
+
+        out = [
+            {
+                "batch_id": b.batch_id,
+                "type": b.transaction_type,
+                "records": b.records,
+                "total_debit": b.total_debit,
+                "total_credit": b.total_credit,
+                "uploaded_at": b.uploaded_at
+            } for b in summaries
+        ]
+
+        # Linked Fawry payments (amounts read live from Fawry). Only links that belong to
+        # a batch are resolved, not every payment link in the system.
+        batch_links = db.query(PaymentLink).filter(PaymentLink.batch_id.isnot(None)).all()
+        if batch_links:
+            uploaded: dict[str, object] = {}
+            for link in batch_links:
+                prev = uploaded.get(link.batch_id)
+                if prev is None or (link.created_at is not None and link.created_at > prev):
+                    uploaded[link.batch_id] = link.created_at
+            by_batch: dict[str, list] = {}
+            for p in resolve_links(batch_links):
+                if p.batch_id:
+                    by_batch.setdefault(p.batch_id, []).append(p)
+            for bid, uploaded_at in uploaded.items():
+                pays = by_batch.get(bid, [])
+                out.append({
+                    "batch_id": bid,
+                    "type": LINKED_PAYMENT_TYPE,
+                    "records": len(pays),
+                    "total_debit": 0.0,
+                    "total_credit": round(sum(p.credit for p in pays), 2),
+                    "uploaded_at": uploaded_at,
+                })
+            out.sort(key=lambda b: str(b["uploaded_at"] or ""), reverse=True)
+        return out
+
+    return get_or_compute(get_current_workspace(), "active_batches", 60.0, _compute)
 
 @router.get("/export/{batch_id}")
 def export_batch(batch_id: str, current_user = Depends(require_accountant), db: Session = Depends(get_db)):

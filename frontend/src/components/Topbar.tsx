@@ -23,7 +23,7 @@ import { useLookups } from '../context/useLookups';
 import { COOKIE_SESSION_HEADERS, formatRoleLabel, getAvailableWorkspaces, getUserRole, hasPaymentsAccess, isAdmin as checkIsAdmin, isEditorOrAdmin, logoutSession, storeSession, type SessionResponse } from '../utils/auth';
 import { canAccessWorkspace, getActiveWorkspace, setActiveWorkspace, WORKSPACE_CHANGE_EVENT, WORKSPACE_META, type WorkspaceId } from '../utils/workspace';
 import { switchToFawryApp } from '../utils/sso';
-import { api, clearApiCache } from '../utils/api';
+import { api, cachedGet, clearApiCache } from '../utils/api';
 import { getApiErrorMessage } from '../utils/apiError';
 import './Topbar.css';
 import NotificationBell from './NotificationBell';
@@ -128,23 +128,25 @@ export default function Topbar({
   useEffect(() => {
     if (!canWrite) return;
     let active = true;
-    const loadInbox = () => {
-      Promise.resolve(api.get<{ total_count?: number; fawry_count?: number; bm_count?: number }>('/api/fawry-sync/inbox-summary'))
-        .then((res) => {
-          if (!active || !res?.data) return;
+    const loadInbox = (force = false) => {
+      if (force) clearApiCache();
+      Promise.resolve(cachedGet<{ total_count?: number; fawry_count?: number; bm_count?: number }>('/api/fawry-sync/inbox-summary', undefined, 120_000))
+        .then((data) => {
+          if (!active || !data) return;
           setInboxSummary({
-            total: Number(res.data.total_count || 0),
-            fawry: Number(res.data.fawry_count || 0),
-            bm: Number(res.data.bm_count || 0),
+            total: Number(data.total_count || 0),
+            fawry: Number(data.fawry_count || 0),
+            bm: Number(data.bm_count || 0),
           });
         })
         .catch(() => {});
     };
-    loadInbox();
-    window.addEventListener('ar-payments-inbox-refresh', loadInbox);
+    const onRefresh = () => loadInbox(true);
+    loadInbox(false);
+    window.addEventListener('ar-payments-inbox-refresh', onRefresh);
     return () => {
       active = false;
-      window.removeEventListener('ar-payments-inbox-refresh', loadInbox);
+      window.removeEventListener('ar-payments-inbox-refresh', onRefresh);
     };
   }, [workspace, canWrite]);
   const visibleRoutes = useMemo(

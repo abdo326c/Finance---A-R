@@ -332,9 +332,15 @@ class RetryingSession(Session):
     def commit(self):
         self._acquire_write_lock()
         try:
-            return super().commit()
+            result = super().commit()
         finally:
             self._release_write_lock()
+        try:
+            from read_cache import invalidate_workspace_cache
+            invalidate_workspace_cache()
+        except Exception:
+            pass
+        return result
 
     def rollback(self):
         try:
@@ -505,7 +511,7 @@ class ScholarshipMapping(Base):
 class StudentScholarship(Base):
     __tablename__ = "student_scholarships"
     id                 = Column(Integer, primary_key=True, autoincrement=True)
-    student_id         = Column(Integer, ForeignKey("students.id"), nullable=False, index=True)
+    student_id         = Column(Integer, ForeignKey("students.id"), nullable=False)
     scholarship_type_id= Column(Integer, ForeignKey("scholarship_types.id"), nullable=False, index=True)
     # Always stored as 0–100 (percentage points, NOT a decimal fraction)
     percentage         = Column(Float, nullable=False)
@@ -527,7 +533,7 @@ class StudentStatus(Base):
 class FinancialStatusHistory(Base):
     __tablename__ = "financial_status_history"
     id            = Column(Integer, primary_key=True, autoincrement=True)
-    student_id    = Column(Integer, ForeignKey("students.id"), nullable=False, index=True)
+    student_id    = Column(Integer, ForeignKey("students.id"), nullable=False)
     status        = Column(String, nullable=False) # Good Standing, Financial Hold, Cleared
     comment       = Column(String, nullable=False)
     term          = Column(String, nullable=False)
@@ -541,7 +547,7 @@ class Transaction(Base):
     id               = Column(Integer, primary_key=True, autoincrement=True)
     reference_no     = Column(String, unique=True)
     batch_id         = Column(String, nullable=True)
-    student_id       = Column(Integer, ForeignKey("students.id"), index=True)
+    student_id       = Column(Integer, ForeignKey("students.id"))
     scholarship_type_id = Column(Integer, ForeignKey("scholarship_types.id"), nullable=True, index=True)
     transaction_type = Column(String, nullable=False)
     description      = Column(String)
@@ -651,7 +657,7 @@ class SponsorTransaction(Base):
     __tablename__ = "sponsor_transactions"
     id               = Column(Integer, primary_key=True, autoincrement=True)
     reference_no     = Column(String, nullable=False, unique=True)
-    sponsor_id       = Column(Integer, ForeignKey("sponsors.id"), nullable=False, index=True)
+    sponsor_id       = Column(Integer, ForeignKey("sponsors.id"), nullable=False)
     student_id       = Column(Integer, nullable=True, index=True)
     transaction_type = Column(String, nullable=False)   # Sponsor Charge | Sponsor Payment | Sponsor Adjustment
     description      = Column(String, nullable=True)
@@ -815,12 +821,11 @@ class StudentAttachment(Base):
 
 
 # ── Indexes (performance) ─────────────────────
-Index("ix_tx_student",  Transaction.student_id)
+# Single-column indexes already covered by composite leading columns
+# (ix_tx_student, ix_tx_term_yr, ix_ss_student, ix_stat_student) are omitted
+# to cut write amplification on Turso (dropped on existing DBs by migration 10).
 Index("ix_tx_batch",    Transaction.batch_id)
-Index("ix_tx_term_yr",  Transaction.term, Transaction.academic_year)
-Index("ix_tx_year",     Transaction.academic_year)  # DISTINCT years for the lookups
-Index("ix_ss_student",  StudentScholarship.student_id)
-Index("ix_stat_student",StudentStatus.student_id)
+Index("ix_tx_year",     Transaction.academic_year)  # DISTINCT years skip-scan for lookups
 
 # ⚡ Performance optimizations compound & search indices
 Index("ix_student_name",        Student.name)
@@ -1038,8 +1043,37 @@ def _get_static_lookups_for_workspace(ws: str):
     with workspace_context(ws):
         with open_workspace_session(ws) as s:
             sch_map = {sch.name: sch.id for sch in s.query(ScholarshipType).all()}
-            colleges = [c[0] for c in s.query(Student.college).distinct().all() if c[0]]
-            years = [y[0] for y in s.query(Transaction.academic_year).distinct().all() if y[0]]
+            bind = s.get_bind()
+            if bind is not None and bind.dialect.name == "sqlite":
+                # Loose index skip-scan over ix_student_college and ix_tx_year:
+                # reads ~15-20 rows instead of scanning all students/transactions.
+                colleges = [
+                    r[0]
+                    for r in s.execute(text("""
+                        WITH RECURSIVE cols(c) AS (
+                            SELECT MIN(college) FROM students WHERE college IS NOT NULL
+                            UNION ALL
+                            SELECT (SELECT MIN(college) FROM students WHERE college > c) FROM cols WHERE c IS NOT NULL
+                        )
+                        SELECT c FROM cols WHERE c IS NOT NULL
+                    """)).fetchall()
+                    if r[0]
+                ]
+                years = [
+                    r[0]
+                    for r in s.execute(text("""
+                        WITH RECURSIVE yrs(y) AS (
+                            SELECT MIN(academic_year) FROM transactions WHERE academic_year IS NOT NULL
+                            UNION ALL
+                            SELECT (SELECT MIN(academic_year) FROM transactions WHERE academic_year > y) FROM yrs WHERE y IS NOT NULL
+                        )
+                        SELECT y FROM yrs WHERE y IS NOT NULL
+                    """)).fetchall()
+                    if r[0]
+                ]
+            else:
+                colleges = [c[0] for c in s.query(Student.college).distinct().all() if c[0]]
+                years = [y[0] for y in s.query(Transaction.academic_year).distinct().all() if y[0]]
 
             if not years:
                 from config import get_config_value

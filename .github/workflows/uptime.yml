@@ -1,6 +1,6 @@
 name: Uptime check
 
-# Every 15 minutes, check that the site, the API and the A/R database answer.
+# Every hour, check that the site, the API and the A/R database answer.
 # A failed run makes GitHub email the repository's watchers (Settings ->
 # Notifications -> Actions: "Send notifications for failed workflows only").
 # Set the repository variable API_BASE_URL (Settings -> Secrets and variables
@@ -8,7 +8,7 @@ name: Uptime check
 
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "0 * * * *"
   workflow_dispatch:
 
 permissions:

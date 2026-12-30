@@ -22,9 +22,9 @@ from program_catalog import college_name, recognize_program
 
 logger = logging.getLogger(__name__)
 
-_CACHE_TTL_SECONDS = 300.0
-_ROW_CACHE_TTL_SECONDS = 60.0
-_CLOSED_PERIODS_TTL_SECONDS = 15.0
+_CACHE_TTL_SECONDS = 1800.0
+_ROW_CACHE_TTL_SECONDS = 300.0
+_CLOSED_PERIODS_TTL_SECONDS = 120.0
 _CACHE_LOCK = threading.Lock()
 _STUDENT_CACHE: dict[str, Any] = {"ts": 0.0, "data": {}}
 _ROW_CACHE: dict[int, tuple[float, "FawryStudent"]] = {}
@@ -422,6 +422,13 @@ def get_student_master_count() -> int:
             return len(_STUDENT_CACHE["data"])
 
     backend = get_auth_store()._backend
+    try:
+        fast_rows = backend.query("SELECT row_count AS cnt FROM student_master_stats WHERE id = 1")
+        if fast_rows:
+            return int(fast_rows[0].get("cnt") or 0)
+    except Exception as fast_exc:
+        if not _is_missing_table_error(fast_exc):
+            logger.debug("student_master_stats unavailable, falling back to COUNT(*): %s", fast_exc)
     try:
         rows = backend.query("SELECT COUNT(*) AS cnt FROM student_master")
         if rows:

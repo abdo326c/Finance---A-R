@@ -21,7 +21,7 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import './Sidebar.css';
-import { api } from '../utils/api';
+import { cachedGet, clearApiCache } from '../utils/api';
 import { isAccountantOrAdmin, isAdmin, isEditorOrAdmin } from '../utils/auth';
 import { getActiveWorkspace, WORKSPACE_CHANGE_EVENT, WORKSPACE_META, type WorkspaceId } from '../utils/workspace';
 
@@ -67,22 +67,24 @@ export default function Sidebar({
   }, []);
   useEffect(() => {
     let active = true;
-    const loadAlarms = () => {
-      Promise.resolve(api.get<{ apply_hold_count?: number; remove_hold_count?: number }>('/api/payment-plans/alarms/summary'))
-        .then((res) => {
-          if (!active || !res?.data) return;
+    const loadAlarms = (force = false) => {
+      if (force) clearApiCache();
+      Promise.resolve(cachedGet<{ apply_hold_count?: number; remove_hold_count?: number }>('/api/payment-plans/alarms/summary', undefined, 120_000))
+        .then((data) => {
+          if (!active || !data) return;
           setAlarmCounts({
-            apply: Number(res.data.apply_hold_count || 0),
-            remove: Number(res.data.remove_hold_count || 0),
+            apply: Number(data.apply_hold_count || 0),
+            remove: Number(data.remove_hold_count || 0),
           });
         })
         .catch(() => {});
     };
-    loadAlarms();
-    window.addEventListener('ar-payment-plan-alarms-refresh', loadAlarms);
+    const onRefresh = () => loadAlarms(true);
+    loadAlarms(false);
+    window.addEventListener('ar-payment-plan-alarms-refresh', onRefresh);
     return () => {
       active = false;
-      window.removeEventListener('ar-payment-plan-alarms-refresh', loadAlarms);
+      window.removeEventListener('ar-payment-plan-alarms-refresh', onRefresh);
     };
   }, [workspace]);
   const canWrite = isEditorOrAdmin();
@@ -91,19 +93,21 @@ export default function Sidebar({
   useEffect(() => {
     if (!canWrite) return;
     let active = true;
-    const loadInbox = () => {
-      Promise.resolve(api.get<{ total_count?: number }>('/api/fawry-sync/inbox-summary'))
-        .then((res) => {
-          if (!active || !res?.data) return;
-          setInboxCount(Number(res.data.total_count || 0));
+    const loadInbox = (force = false) => {
+      if (force) clearApiCache();
+      Promise.resolve(cachedGet<{ total_count?: number }>('/api/fawry-sync/inbox-summary', undefined, 120_000))
+        .then((data) => {
+          if (!active || !data) return;
+          setInboxCount(Number(data.total_count || 0));
         })
         .catch(() => {});
     };
-    loadInbox();
-    window.addEventListener('ar-payments-inbox-refresh', loadInbox);
+    const onRefresh = () => loadInbox(true);
+    loadInbox(false);
+    window.addEventListener('ar-payments-inbox-refresh', onRefresh);
     return () => {
       active = false;
-      window.removeEventListener('ar-payments-inbox-refresh', loadInbox);
+      window.removeEventListener('ar-payments-inbox-refresh', onRefresh);
     };
   }, [workspace, canWrite]);
   const { pathname } = useLocation();

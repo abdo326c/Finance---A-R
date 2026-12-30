@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 # How long an authenticated request may reuse the user's login/role row instead of
 # re-reading it from the Fawry Query DB. Changes made through this app clear it at
 # once; changes made elsewhere (the Fawry Query app) apply within this window.
-SESSION_CACHE_SECONDS = float(os.environ.get("AUTH_SESSION_CACHE_SECONDS", "20") or 0)
+SESSION_CACHE_SECONDS = float(os.environ.get("AUTH_SESSION_CACHE_SECONDS", "60") or 0)
 
 
 def _invalidates_login_cache(fn):

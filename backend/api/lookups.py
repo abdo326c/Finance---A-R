@@ -84,51 +84,56 @@ def get_db_config_list(db: Session, key: str, default_list: List[str]) -> List[s
 @router.get("")  # also without the slash: a redirect would lose the session cookie behind the proxy
 @router.get("/", include_in_schema=False)
 def get_lookups(current_user=Depends(get_current_user), db: Session = Depends(get_db)):
-    sch_map, db_colleges, db_years = with_db_retry(get_static_lookups)
+    from read_cache import get_or_compute
 
-    # One read for every setting this page needs (was six separate round trips).
-    keys = [
-        "VALID_COLLEGES", "VALID_LEVELS", "VALID_TERMS", "VALID_STATUSES",
-        "ACTIVE_ACADEMIC_YEAR", "ACTIVE_TERM", "USD_TO_EGP",
-    ]
-    cfg = {
-        r.key: r.value
-        for r in with_db_retry(lambda: db.query(SystemConfig).filter(SystemConfig.key.in_(keys)).all())
-    }
+    def _compute():
+        sch_map, db_colleges, db_years = with_db_retry(get_static_lookups)
 
-    def _cfg_list(key: str, default_list: List[str]) -> List[str]:
-        raw = cfg.get(key)
-        if raw is not None:
-            try:
-                return json.loads(raw)
-            except Exception as e:
-                logger.warning("Failed to parse config '%s' as JSON: %s", key, e)
-        return default_list
+        # One read for every setting this page needs (was six separate round trips).
+        keys = [
+            "VALID_COLLEGES", "VALID_LEVELS", "VALID_TERMS", "VALID_STATUSES",
+            "ACTIVE_ACADEMIC_YEAR", "ACTIVE_TERM", "USD_TO_EGP",
+        ]
+        cfg = {
+            r.key: r.value
+            for r in with_db_retry(lambda: db.query(SystemConfig).filter(SystemConfig.key.in_(keys)).all())
+        }
 
-    colleges = _cfg_list("VALID_COLLEGES", VALID_COLLEGES if VALID_COLLEGES else db_colleges)
-    levels = _cfg_list("VALID_LEVELS", VALID_LEVELS)
-    terms = _cfg_list("VALID_TERMS", VALID_TERMS)
-    statuses = _cfg_list("VALID_STATUSES", VALID_STATUSES)
-    active_period = active_period_from_config(cfg)
+        def _cfg_list(key: str, default_list: List[str]) -> List[str]:
+            raw = cfg.get(key)
+            if raw is not None:
+                try:
+                    return json.loads(raw)
+                except Exception as e:
+                    logger.warning("Failed to parse config '%s' as JSON: %s", key, e)
+            return default_list
 
-    years_set = {int(y) for y in (db_years or []) if y is not None}
-    years_set.add(int(active_period["tx_year"]))
-    years = sorted(years_set, reverse=True)
+        colleges = _cfg_list("VALID_COLLEGES", VALID_COLLEGES if VALID_COLLEGES else db_colleges)
+        levels = _cfg_list("VALID_LEVELS", VALID_LEVELS)
+        terms = _cfg_list("VALID_TERMS", VALID_TERMS)
+        statuses = _cfg_list("VALID_STATUSES", VALID_STATUSES)
+        active_period = active_period_from_config(cfg)
 
-    return {
-        "years": years,
-        "colleges": colleges,
-        "college_names": {c["code"]: c["name"] for c in college_options()},
-        "programs": program_options(),
-        "levels": levels,
-        "terms": terms,
-        "statuses": statuses,
-        "scholarships": sch_map,
-        "active_academic_year": active_period["academic_year"],
-        "active_term": active_period["term"],
-        "active_tx_year": active_period["tx_year"],
-        "usd_to_egp": usd_rate_from_config_value(cfg.get("USD_TO_EGP")),
-    }
+        years_set = {int(y) for y in (db_years or []) if y is not None}
+        years_set.add(int(active_period["tx_year"]))
+        years = sorted(years_set, reverse=True)
+
+        return {
+            "years": years,
+            "colleges": colleges,
+            "college_names": {c["code"]: c["name"] for c in college_options()},
+            "programs": program_options(),
+            "levels": levels,
+            "terms": terms,
+            "statuses": statuses,
+            "scholarships": sch_map,
+            "active_academic_year": active_period["academic_year"],
+            "active_term": active_period["term"],
+            "active_tx_year": active_period["tx_year"],
+            "usd_to_egp": usd_rate_from_config_value(cfg.get("USD_TO_EGP")),
+        }
+
+    return get_or_compute(get_current_workspace(), "lookups", 120.0, _compute)
 
 
 @router.get("/active-period")

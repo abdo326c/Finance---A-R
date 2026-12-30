@@ -21,7 +21,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import './Dashboard.css';
-import { api, cachedGet } from '../utils/api';
+import { cachedGet, clearApiCache } from '../utils/api';
 import { useLookups } from '../context/useLookups';
 import { useToast } from '../context/useToast';
 import { getApiErrorMessage } from '../utils/apiError';
@@ -178,24 +178,26 @@ export default function Dashboard() {
 
   useEffect(() => {
     let active = true;
-    const loadAlarms = () => {
-      Promise.resolve(api.get<{ apply_hold_count?: number; remove_hold_count?: number }>('/api/payment-plans/alarms/summary'))
-        .then((res) => {
-          if (!active || !res?.data) return;
+    const loadAlarms = (force = false) => {
+      if (force) clearApiCache();
+      Promise.resolve(cachedGet<{ apply_hold_count?: number; remove_hold_count?: number }>('/api/payment-plans/alarms/summary', undefined, 120_000))
+        .then((data) => {
+          if (!active || !data) return;
           setPpAlarms({
-            apply_hold_count: Number(res.data.apply_hold_count || 0),
-            remove_hold_count: Number(res.data.remove_hold_count || 0),
+            apply_hold_count: Number(data.apply_hold_count || 0),
+            remove_hold_count: Number(data.remove_hold_count || 0),
           });
         })
         .catch(() => {});
     };
-    loadAlarms();
-    window.addEventListener('ar-payment-plan-alarms-refresh', loadAlarms);
-    window.addEventListener(WORKSPACE_CHANGE_EVENT, loadAlarms);
+    const onRefresh = () => loadAlarms(true);
+    loadAlarms(false);
+    window.addEventListener('ar-payment-plan-alarms-refresh', onRefresh);
+    window.addEventListener(WORKSPACE_CHANGE_EVENT, onRefresh);
     return () => {
       active = false;
-      window.removeEventListener('ar-payment-plan-alarms-refresh', loadAlarms);
-      window.removeEventListener(WORKSPACE_CHANGE_EVENT, loadAlarms);
+      window.removeEventListener('ar-payment-plan-alarms-refresh', onRefresh);
+      window.removeEventListener(WORKSPACE_CHANGE_EVENT, onRefresh);
     };
   }, []);
 
@@ -223,7 +225,7 @@ export default function Dashboard() {
         const result = await cachedGet<DashboardData>(
           '/api/dashboard/metrics',
           { params: { term, year, college }, signal: controller.signal },
-          30_000,
+          60_000,
         );
         if (!controller.signal.aborted) setData(result);
       } catch (error: unknown) {

@@ -57,9 +57,10 @@ def _overlay_and_filter_report_df(
 ) -> pd.DataFrame:
     if df.empty or id_col not in df.columns:
         return df
-    fawry_dir = fawry_bridge.get_student_directory()
+    sids = pd.to_numeric(df[id_col], errors="coerce")
+    target_ids = sorted({int(x) for x in sids.dropna()})
+    fawry_dir = fawry_bridge.get_students_by_ids(target_ids) if target_ids else {}
     if fawry_dir:
-        sids = pd.to_numeric(df[id_col], errors="coerce")
         if name_col and name_col in df.columns:
             df[name_col] = [
                 (fawry_dir[int(sid)].full_name or cur) if pd.notna(sid) and int(sid) in fawry_dir else cur
@@ -432,7 +433,8 @@ def generate_report_df(
             else:
                 target_ay_label = get_active_academic_period(db)["academic_year"]
             policy_map = load_policy_map_for_year(db, target_ay_label)
-            fawry_dir = fawry_bridge.get_student_directory()
+            report_sids = sorted({int(x) for x in pd.to_numeric(df["ID"], errors="coerce").dropna()})
+            fawry_dir = fawry_bridge.get_students_by_ids(report_sids) if report_sids else {}
 
             resolved_levels: list[Optional[str]] = []
             resolved_prices: list[float] = []
@@ -646,33 +648,40 @@ def get_report_data(
 ):
     if format not in FORMATS:
         raise HTTPException(status_code=400, detail="Invalid report format.")
-        
-    try:
+
+    from models import get_current_workspace
+    from read_cache import get_or_compute
+
+    cache_key = f"report:{format}:{tuple(sorted(colleges or []))}:{tuple(sorted(terms or []))}:{tuple(sorted(years or []))}:{tuple(sorted(statuses or []))}:{tuple(sorted(levels or []))}:{start_date or ''}:{end_date or ''}:{VIEW_ROW_LIMIT}"
+
+    def _compute():
         df = generate_report_df(db, format, colleges, terms, years, statuses, levels, start_date, end_date)
+        total_rows = len(df)
+        extra = {}
+        if format in VIEW_CAPPED_FORMATS and total_rows > VIEW_ROW_LIMIT:
+            # The screen gets the first rows; the Excel download keeps them all.
+            extra = {
+                "truncated": True,
+                "row_limit": VIEW_ROW_LIMIT,
+                "totals": {
+                    c: round(float(pd.to_numeric(df[c], errors="coerce").fillna(0).sum()), 2)
+                    for c in ("Debit (EGP)", "Credit (EGP)") if c in df.columns
+                },
+            }
+            df = df.head(VIEW_ROW_LIMIT)
+
+        return {
+            "columns": df.columns.tolist() if not df.empty else [],
+            "data": df.fillna("").to_dict(orient="records") if not df.empty else [],
+            "usd_to_egp": get_usd_to_egp_rate(db),
+            "total_rows": total_rows,
+            **extra,
+        }
+
+    try:
+        return get_or_compute(get_current_workspace(), cache_key, 60.0, _compute)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-        
-    total_rows = len(df)
-    extra = {}
-    if format in VIEW_CAPPED_FORMATS and total_rows > VIEW_ROW_LIMIT:
-        # The screen gets the first rows; the Excel download keeps them all.
-        extra = {
-            "truncated": True,
-            "row_limit": VIEW_ROW_LIMIT,
-            "totals": {
-                c: round(float(pd.to_numeric(df[c], errors="coerce").fillna(0).sum()), 2)
-                for c in ("Debit (EGP)", "Credit (EGP)") if c in df.columns
-            },
-        }
-        df = df.head(VIEW_ROW_LIMIT)
-
-    return {
-        "columns": df.columns.tolist() if not df.empty else [],
-        "data": df.fillna("").to_dict(orient="records") if not df.empty else [],
-        "usd_to_egp": get_usd_to_egp_rate(db),
-        "total_rows": total_rows,
-        **extra,
-    }
 
 
 @router.get("/excel")

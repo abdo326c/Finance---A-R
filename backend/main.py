@@ -60,11 +60,6 @@ disable_docs = not docs_enabled()
 async def lifespan(_app: FastAPI):
     init_db()
     seed_default_users()
-    for ws in get_configured_workspaces():
-        factory = get_session_factory(ws)
-        if factory is not None:
-            with factory() as db:
-                sync_ref_counter(db)
     yield
 
 

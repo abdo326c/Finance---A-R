@@ -151,6 +151,22 @@ def _m9_policy_document_r2(conn: Connection) -> None:
     ])
 
 
+def _m10_drop_redundant_indexes(conn: Connection) -> None:
+    # Each index below is an exact leading prefix of a kept composite index, so dropping
+    # them cuts write amplification on every insert/update/delete without slowing queries.
+    for idx_name in (
+        "ix_transactions_student_id",
+        "ix_tx_student",
+        "ix_tx_term_yr",
+        "ix_ss_student",
+        "ix_student_scholarships_student_id",
+        "ix_stat_student",
+        "ix_financial_status_history_student_id",
+        "ix_sponsor_transactions_sponsor_id",
+    ):
+        conn.execute(text(f"DROP INDEX IF EXISTS {idx_name}"))
+
+
 MIGRATIONS: list[Migration] = [
     Migration(1, "system_users: password_changed_at, is_active, token_version", _m1_system_users),
     Migration(2, "students: level, Arabic name, contact columns, use_custom_rate", _m2_students),
@@ -161,6 +177,7 @@ MIGRATIONS: list[Migration] = [
     Migration(7, "PostgreSQL: trigram search indexes", _m7_postgres_trigram),
     Migration(8, "payment_links: allocations_json for multi-semester split allocation", _m8_payment_link_allocations),
     Migration(9, "policy_documents: storage_key, content_type, size_bytes for R2", _m9_policy_document_r2),
+    Migration(10, "drop redundant duplicate indexes to cut write amplification", _m10_drop_redundant_indexes),
 ]
 
 

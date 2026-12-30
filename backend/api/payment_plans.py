@@ -785,7 +785,9 @@ def list_payment_plans(current_user=Depends(get_current_user), db: Session = Dep
 
 @router.get("/alarms/summary")
 def get_alarms_summary(current_user=Depends(get_current_user), db: Session = Depends(get_db)):
-    return _compute_alarm_summary(db)
+    from models import get_current_workspace
+    from read_cache import get_or_compute
+    return get_or_compute(get_current_workspace(), "pp_alarms", 120.0, lambda: _compute_alarm_summary(db))
 
 
 @router.get("/{plan_id}")

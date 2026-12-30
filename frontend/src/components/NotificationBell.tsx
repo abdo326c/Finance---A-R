@@ -33,7 +33,7 @@ interface NotificationList {
 }
 
 const PAGE = 20;
-const POLL_MS = 120_000;
+const POLL_MS = 300_000;
 
 const CATEGORY_LABEL: Record<string, string> = {
   import: 'Import',
